@@ -943,8 +943,9 @@ def rekey_comment(slug: str, *, apply: bool = False) -> None:
     For a comment whose slug kept text the write guard redacted from its body,
     such as an email address, because it was slugged before the guard's text
     was used for slugs. The comment is written again under the new slug with
-    its task, body, author and time unchanged, then the old row is deleted.
-    Running it again after a failure finishes the move.
+    its task, author and time unchanged, then the old row is deleted. The copy
+    goes through the write guard, so a body the current policy redacts further
+    is stored redacted. Running it again after a failure finishes the move.
 
     Dry by default.
 
@@ -960,6 +961,9 @@ def rekey_comment(slug: str, *, apply: bool = False) -> None:
     except RuntimeError as exc:
         print_error(exc)
         raise SystemExit(1) from None
+    if result.get("error"):
+        print_error(f"{result['error']}.")
+        raise SystemExit(1)
     if result.get("reason"):
         console.print(f"Nothing to do: {esc(result['reason'])}.")
         return

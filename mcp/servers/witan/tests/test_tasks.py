@@ -2461,7 +2461,22 @@ def test_rekey_leaves_a_comment_already_keyed_from_its_text(server):
 def test_rekey_of_an_unknown_comment_writes_nothing(server):
     res = server.task_comment_rekey(slug="tc-nope-000000", apply=True)
     assert res["applied"] is False
-    assert "no task comment" in res["reason"]
+    assert "no task comment" in res["error"]
+
+
+@requires_omnigraph
+def test_rekey_refuses_a_body_the_guard_could_not_scan(server, monkeypatch):
+    from witan import server as srv
+
+    t = server.task_create(title="unscannable", description="x")
+    old = _leaky_comment(t["slug"])
+    monkeypatch.setattr(srv, "_slug_text", lambda *_: srv.scan.enforce.UNSCANNED)
+
+    res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
+    assert res["applied"] is False
+    assert "could not scan" in res["error"]
+    [comment] = server.task_get(t["slug"])["comments"]
+    assert (comment["slug"], comment["body"]) == (_LEAKY_SLUG, old["body"])
 
 
 @requires_omnigraph

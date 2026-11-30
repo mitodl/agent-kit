@@ -8073,11 +8073,19 @@ def task_comment_rekey(slug: str, apply: bool = False) -> dict:
     """
     rows = client.read("read.gq", "get_task_comment", {"slug": slug})
     if not rows:
-        return {"applied": False, "slug": slug, "reason": f"no task comment {slug!r}"}
+        return {"applied": False, "slug": slug, "error": f"no task comment {slug!r}"}
     old = rows[0]
     task_rows = client.read("read.gq", "get_task", {"slug": old["task_slug"]})
     repo = task_rows[0].get("repo") if task_rows else None
     body = _slug_text("insert_task_comment", "body", old["body"], repo)
+    # A scanner that failed returns a placeholder only fit for a slug; stored
+    # as the body, it would replace the comment's text once the old row goes.
+    if body == scan.enforce.UNSCANNED != old["body"]:
+        return {
+            "applied": False,
+            "slug": slug,
+            "error": "the write guard could not scan its body; run it again",
+        }
     new_slug = _make_slug("task_comment", body)
     # Everything but the random suffix `_make_slug` appends.
     keyed = new_slug.rsplit("-", 1)[0] + "-"

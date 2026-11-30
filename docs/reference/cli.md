@@ -1797,8 +1797,9 @@ Move a task comment to a slug built from the text it stores.
 For a comment whose slug kept text the write guard redacted from its body,
 such as an email address, because it was slugged before the guard's text
 was used for slugs. The comment is written again under the new slug with
-its task, body, author and time unchanged, then the old row is deleted.
-Running it again after a failure finishes the move.
+its task, author and time unchanged, then the old row is deleted. The copy
+goes through the write guard, so a body the current policy redacts further
+is stored redacted. Running it again after a failure finishes the move.
 
 Dry by default.
 
