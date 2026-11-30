@@ -49,8 +49,8 @@ observability = [
 # from that extra — and a deployment that already ships Loki/Tempo via OTel may
 # not want a second, SaaS error-tracking dependency pulled in by default.
 #
-# Floor 3.0: configure_sentry passes `data_collection` and the renamed
-# LoggingIntegration options, which 2.x rejects.
+# Floor 3.0: configure_sentry passes LoggingIntegration's `breadcrumb_level`,
+# which 2.x rejects, and in 2.x `level=None` would turn breadcrumbs off.
 sentry = ["sentry-sdk>=3,<4"]
 # lsp/server.py and lsp/testing.py: the editor language server (ADR 0012). The
 # plugin interface in lsp/plugin.py stays stdlib-only, so witan-council and

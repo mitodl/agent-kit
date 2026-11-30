@@ -200,9 +200,19 @@ _OTLP_DROPPED_BATCH_SUFFIX = "due to timeout, max retries or shutdown."
 # defaults collect more: user identity, HTTP bodies, MCP tool inputs and outputs
 # (for witan, the memory and task text agents write) and unscrubbed stack-frame
 # locals. This is the SDK migration guide's equivalent of the 2.x setting, plus
-# 3.x's sensitive-name denylist on frame locals, which 2.x's default
-# EventScrubber scrubbed and 3.x otherwise sends as-is.
+# a denylist on frame locals, which 2.x's default EventScrubber scrubbed and 3.x
+# otherwise sends as-is. 3.x's built-in list (auth, token, key, session, ...)
+# lacks the client-address and cookie names 2.x also scrubbed, so those are
+# added; 3.x matches each term as a case-insensitive substring.
 _SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
+_SENTRY_FRAME_VARIABLE_TERMS = [
+    "forwarded",
+    "real_ip",
+    "ip_address",
+    "remote_addr",
+    "cookie",
+    "symfony",
+]
 _SENTRY_DATA_COLLECTION = {
     "user_info": False,
     "http_bodies": [],
@@ -214,7 +224,10 @@ _SENTRY_DATA_COLLECTION = {
     "http_headers": {"request": {"mode": "denylist", "terms": _SENTRY_PII_TERMS}},
     "cookies": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
     "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
-    "stack_frame_variables": {"mode": "denylist"},
+    "stack_frame_variables": {
+        "mode": "denylist",
+        "terms": _SENTRY_FRAME_VARIABLE_TERMS,
+    },
 }
 
 
