@@ -97,6 +97,12 @@ query delete_memory($slug: String) {
     delete Memory where slug = $slug
 }
 
+// Comments are append-only: the only caller is `task_comment_rekey`, which
+// deletes a comment after writing it again under a new slug.
+query delete_task_comment($slug: String) {
+    delete TaskComment where slug = $slug
+}
+
 // ── Edges ─────────────────────────────────────────────────────────
 //
 // Every link carries the four edge properties from schema.pg § Memory edge

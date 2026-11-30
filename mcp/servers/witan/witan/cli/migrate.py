@@ -934,3 +934,39 @@ def claim_authorship(
 
     if not result["applied"]:
         console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")
+
+
+@migrate_app.command(name="rekey-comment")
+def rekey_comment(slug: str, *, apply: bool = False) -> None:
+    """Move a task comment to a slug built from the text it stores.
+
+    For a comment whose slug kept text the write guard redacted from its body,
+    such as an email address, because it was slugged before the guard's text
+    was used for slugs. The comment is written again under the new slug with
+    its task, body, author and time unchanged, then the old row is deleted.
+    Running it again after a failure finishes the move.
+
+    Dry by default.
+
+    Parameters
+    ----------
+    slug:
+        The ``tc-`` slug of the comment to move.
+    apply:
+        Write the change instead of only reporting it.
+    """
+    try:
+        result = _srv().task_comment_rekey(slug=slug, apply=apply)
+    except RuntimeError as exc:
+        print_error(exc)
+        raise SystemExit(1) from None
+    if result.get("reason"):
+        print_error(result["reason"])
+        raise SystemExit(1)
+    verb = "Moved" if result["applied"] else "[yellow]Would move[/yellow]"
+    console.print(
+        f"{verb} {esc(result['slug'])} -> {esc(result['new_slug'])} "
+        f"(on {esc(result['task_slug'])})"
+    )
+    if not result["applied"]:
+        console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")

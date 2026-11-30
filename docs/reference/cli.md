@@ -80,6 +80,7 @@ witan — agent memory, planning, and collaboration graph.
     - [`dedupe-sessions`](#witan-migrate-dedupe-sessions)
     - [`all`](#witan-migrate-all)
     - [`claim-authorship`](#witan-migrate-claim-authorship)
+    - [`rekey-comment`](#witan-migrate-rekey-comment)
 - [`code`](#witan-code)
     - [`index`](#witan-code-index)
     - [`reindex`](#witan-code-reindex)
@@ -1783,6 +1784,27 @@ you are claiming *to*.
 * `WAS, --was`: The author string the rows currently carry. Defaults to this machine's
     configured local author, which is the right answer when you are
     repairing your own cutover from this same checkout.
+* `--apply, --no-apply`: Write the change instead of only reporting it. *[default: False]*
+
+### witan migrate rekey-comment
+
+```console
+witan migrate rekey-comment [OPTIONS] SLUG
+```
+
+Move a task comment to a slug built from the text it stores.
+
+For a comment whose slug kept text the write guard redacted from its body,
+such as an email address, because it was slugged before the guard's text
+was used for slugs. The comment is written again under the new slug with
+its task, body, author and time unchanged, then the old row is deleted.
+Running it again after a failure finishes the move.
+
+Dry by default.
+
+**Parameters**:
+
+* `SLUG, --slug`: The ``tc-`` slug of the comment to move. **[required]**
 * `--apply, --no-apply`: Write the change instead of only reporting it. *[default: False]*
 
 ## witan code

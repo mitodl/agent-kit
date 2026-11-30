@@ -8031,6 +8031,89 @@ def task_comment(slug: str, body: str) -> dict:
     }
 
 
+@_tool(DESTRUCTIVE_IDEMPOTENT)
+def task_comment_rekey(slug: str, apply: bool = False) -> dict:
+    """Move a task comment to a slug built from the text it stores.
+
+    A slug is the node's ``@key`` and the write guard never scans it, so a
+    comment slugged before #655 can carry text the guard redacted from its
+    body, such as an email address, for as long as the row exists. This
+    writes the comment again under a slug built the way ``task_comment``
+    builds one now, with its task, body, author, ``created_at`` and screen
+    columns unchanged, then deletes the old row.
+
+    The two writes are separate commits, because the engine refuses one body
+    that both inserts and deletes. The copy goes first, so the comment is never
+    missing from ``task_get``. A run that dies between them shows the comment
+    twice until it is run again, which finds the copy and deletes only the old
+    row.
+
+    The old slug stays readable from earlier commits (``omnigraph query
+    --snapshot``): this takes it off the live graph, not out of history.
+
+    Not limited to the comment's author, unlike ``memory_delete``: nothing a
+    reader sees changes but the slug, and the comments that need it were not
+    all written by the person cleaning them up.
+
+    Listed only to the witan CLI (``witan migrate rekey-comment``). Dry by
+    default.
+
+    Parameters
+    ----------
+    slug:
+        The ``tc-`` slug to move.
+    apply:
+        Write the change. Without it, only report the slug it would move to.
+    """
+    rows = client.read("read.gq", "get_task_comment", {"slug": slug})
+    if not rows:
+        return {"applied": False, "slug": slug, "reason": f"no task comment {slug!r}"}
+    old = rows[0]
+    same = (old["body"], old["author"], old["created_at"])
+    copies = [
+        c["slug"]
+        for c in client.read(
+            "read.gq", "list_task_comments", {"task_slug": old["task_slug"]}
+        )
+        if c["slug"] != slug and (c["body"], c["author"], c["created_at"]) == same
+    ]
+    task_rows = client.read("read.gq", "get_task", {"slug": old["task_slug"]})
+    repo = task_rows[0].get("repo") if task_rows else None
+    new_slug = (
+        copies[0]
+        if copies
+        else _make_slug(
+            "task_comment",
+            _slug_text("insert_task_comment", "body", old["body"], repo),
+        )
+    )
+    result = {
+        "applied": apply,
+        "slug": slug,
+        "new_slug": new_slug,
+        "task_slug": old["task_slug"],
+    }
+    if not apply:
+        return result
+    if not copies:
+        client.change(
+            "mutations.gq",
+            "insert_task_comment",
+            {
+                "slug": new_slug,
+                "task_slug": old["task_slug"],
+                "body": old["body"],
+                "author": old["author"],
+                "created_at": old["created_at"],
+                **{field: old.get(field) for field in screen.SCREEN_FIELDS},
+                # The write guard's repo, as in `task_comment`.
+                "repo": repo,
+            },
+        )
+    client.change("mutations.gq", "delete_task_comment", {"slug": slug})
+    return result
+
+
 def _unfiled_rows(
     all_rows: list[dict], repo_rows: list[dict], include: bool
 ) -> list[dict]:

@@ -1,0 +1,3 @@
+### Added
+
+- `witan migrate rekey-comment <slug> [--apply]` moves a task comment to a slug built from the text it stores, for a comment slugged before slugs came from the write guard's text and so still carrying what the guard redacted from its body (an email address, for two comments on the production graph). The comment is written again with its task, body, author, time and screening columns unchanged, then the old row is deleted; running it again after a failure between the two finishes the move. Its server half, `task_comment_rekey`, is listed only to the witan CLI, and `get_task_comment` and `delete_task_comment` are new in `read.gq` and `mutations.gq`. The old slug stays readable from earlier commits.

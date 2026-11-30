@@ -1320,6 +1320,18 @@ query list_task_comments($task_slug: String) {
     order { $c.created_at }
 }
 
+// One comment with every stored field, screen columns included, so
+// `task_comment_rekey` can write it again under another slug unchanged.
+query get_task_comment($slug: String) {
+    match {
+        $c: TaskComment { slug: $slug }
+    }
+    return {
+        $c.slug, $c.task_slug, $c.body, $c.author, $c.created_at,
+        $c.screen_verdict, $c.screen_reason, $c.screen_version, $c.screen_digest
+    }
+}
+
 // ── Screening verdicts (witan/screen/label.py) ─────────────────────
 // Separate from the record reads so the screen columns reach only the reads
 // that label a record, not every listing that projects the row.

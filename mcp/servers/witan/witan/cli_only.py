@@ -37,6 +37,7 @@ CLI_ONLY_TOOLS = frozenset(
     {
         "claim_authorship",
         "store_merge",
+        "task_comment_rekey",
         "workflow_trace_annotate",
         "workflow_trace_get",
         "workflow_trace_list",

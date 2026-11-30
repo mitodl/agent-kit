@@ -2370,6 +2370,89 @@ def test_comments_are_scoped_to_their_own_task(server):
     assert server.task_get(b["slug"])["comments"] == []
 
 
+#: A slug written before slugs came from the guard's text: it kept the email
+#: address the guard redacted out of the body.
+_LEAKY_SLUG = "tc-commit-re-authored-to-someone-example-com-e80375"
+
+
+def _leaky_comment(task_slug: str) -> dict:
+    from witan import server as srv
+
+    params = {
+        "slug": _LEAKY_SLUG,
+        "task_slug": task_slug,
+        "body": "commit re-authored to [REDACTED:email]",
+        "author": "someone",
+        "created_at": "2026-10-28T12:00:00Z",
+        "screen_verdict": "clean",
+        "screen_reason": None,
+        "screen_version": "v1",
+        "screen_digest": "abc",
+    }
+    srv.client.change("mutations.gq", "insert_task_comment", params)
+    [stored] = srv.client.read("read.gq", "get_task_comment", {"slug": _LEAKY_SLUG})
+    return stored
+
+
+@requires_omnigraph
+def test_rekey_moves_a_comment_to_a_slug_from_its_stored_text(server):
+    from witan import server as srv
+
+    t = server.task_create(title="rekeyed", description="x")
+    old = _leaky_comment(t["slug"])
+
+    dry = server.task_comment_rekey(slug=_LEAKY_SLUG)
+    assert dry["applied"] is False
+    assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [_LEAKY_SLUG]
+
+    res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
+    assert res["applied"] is True
+    assert res["new_slug"].startswith("tc-commit-re-authored-to-redacted-email-")
+    assert "example" not in res["new_slug"]
+    assert srv.client.read("read.gq", "get_task_comment", {"slug": _LEAKY_SLUG}) == []
+    [moved] = srv.client.read("read.gq", "get_task_comment", {"slug": res["new_slug"]})
+    assert {k: v for k, v in moved.items() if k != "slug"} == {
+        k: v for k, v in old.items() if k != "slug"
+    }
+    [comment] = server.task_get(t["slug"])["comments"]
+    assert comment["slug"] == res["new_slug"]
+    assert comment["body"] == old["body"]
+
+
+@requires_omnigraph
+def test_rekey_finishes_a_move_that_died_before_its_delete(server, monkeypatch):
+    from witan import server as srv
+
+    t = server.task_create(title="half moved", description="x")
+    _leaky_comment(t["slug"])
+    real = srv.client.change
+
+    def dies_on_delete(query_file, name, params, **kwargs):
+        if name == "delete_task_comment":
+            raise RuntimeError("connection lost")
+        return real(query_file, name, params, **kwargs)
+
+    monkeypatch.setattr(srv.client, "change", dies_on_delete)
+    with pytest.raises(RuntimeError, match="connection lost"):
+        server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
+    monkeypatch.setattr(srv.client, "change", real)
+    # Both rows share created_at, so their order is not defined.
+    slugs = {c["slug"] for c in server.task_get(t["slug"])["comments"]}
+    [copy] = slugs - {_LEAKY_SLUG}
+    assert _LEAKY_SLUG in slugs
+
+    res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
+    assert res["new_slug"] == copy
+    assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [copy]
+
+
+@requires_omnigraph
+def test_rekey_of_an_unknown_comment_writes_nothing(server):
+    res = server.task_comment_rekey(slug="tc-nope-000000", apply=True)
+    assert res["applied"] is False
+    assert "no task comment" in res["reason"]
+
+
 @requires_omnigraph
 def test_task_list_at_me_resolves_the_calling_identity(server):
     mine = server.task_create(title="mine", description="x")

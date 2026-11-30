@@ -113,6 +113,7 @@ def test_the_tools_that_overwrite_or_remove_are_annotated_destructive():
         "memory_update",
         "store_merge",
         "task_close",
+        "task_comment_rekey",
         "task_link",
         "task_release",
         "task_update",
