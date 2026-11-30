@@ -192,7 +192,7 @@
 		"smoke": "node test/smoke/run.mjs"
 	},
 	"dependencies": {
-		"vscode-languageclient": "11.0.1"
+		"vscode-languageclient": "12.0.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.8",
