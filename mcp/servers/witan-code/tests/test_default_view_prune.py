@@ -249,3 +249,47 @@ def test_a_narrowed_all_drops_the_package_reexport(tmp_path, monkeypatch):
     assert stats.indexed == 1
     assert importers("x") == []
     assert importers("y") == [init]
+
+
+@requires_stack
+def test_an_implementation_beside_a_stub_moves_an_unchanged_callers_edges(
+    tmp_path, monkeypatch
+):
+    """A ``.py`` shadows its ``.pyi`` in module resolution, so adding one moves
+    an unchanged caller's edges off a stub symbol that still exists. The
+    re-linked caller's old edges into the edited stub have to be pruned."""
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+    from witan_code import store as store_mod
+    from witan_code.graph import OmnigraphClient
+
+    from .conftest import git, git_checkout
+
+    repo = "https://github.com/test/cgstub"
+    monkeypatch.setenv("WITAN_REPO", repo)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    src = git_checkout(
+        tmp_path / "repo",
+        files={
+            "mod.pyi": "def f() -> int: ...\n",
+            "app.py": "from mod import f\n\n\ndef main():\n    return f()\n",
+        },
+    )
+    cfg = cfg_mod.load()
+    indexer.index_path(src, config=cfg)
+    reader = OmnigraphClient(str(store_mod.store_for_repo(repo, cfg)), cfg.queries_dir)
+    main = f"{repo}#app.py::main"
+    stub, impl = f"{repo}#mod.pyi::f", f"{repo}#mod.py::f"
+    assert ("Calls", main, stub) in _edges(reader, f"{repo}#app.py")
+
+    (src / "mod.pyi").write_text("def f() -> int: ...\ndef g() -> int: ...\n")
+    (src / "mod.py").write_text("def f():\n    return 1\n\n\ndef g():\n    return 2\n")
+    git(src, "add", "-A")
+    git(src, "commit", "-qm", "implement")
+    stats = indexer.index_path(src, config=cfg)
+    assert stats.indexed == 2
+    edges = _edges(reader, f"{repo}#app.py")
+    assert {e for e in edges if e[1] == main} == {
+        ("Calls", main, impl),
+        ("References", main, impl),
+    }

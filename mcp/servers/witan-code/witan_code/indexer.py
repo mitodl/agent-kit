@@ -738,8 +738,8 @@ def index_paths(
     # everyone reads it: delete-first would leave each changed file's symbols
     # and edges missing until the load commits, which on a --force run or the
     # first CI run after an INDEX_VERSION bump is every file of the graph. It
-    # costs up to seven reads of the stored rows per 256 changed files, which a branch
-    # view's per-edit runs do not pay. A shared default view's only writer is
+    # costs six reads of the stored rows per 256 changed files, and three more
+    # per 256 re-linked files, which a branch view's per-edit runs do not pay. A shared default view's only writer is
     # the CI indexer, which sends its own query text to omnigraph-server, so
     # the new queries never depend on a deployed store tier having them.
     prune_after_load = branch is None
@@ -1326,6 +1326,13 @@ _PRUNED_EDGES = {
     "Inherits": ("inherits_from_files", "delete_inherits_edge"),
     "Imports": ("imports_from_files", "delete_imports_edge"),
 }
+#: The cross-file edges a relink re-derives, and the read of each from the
+#: re-linked files into the reindexed ones.
+_RELINKED_EDGES = {
+    "Calls": "calls_between_files",
+    "References": "references_between_files",
+    "Imports": "imports_between_files",
+}
 
 
 def _stale_row_steps(
@@ -1341,14 +1348,14 @@ def _stale_row_steps(
     goes by its id, which takes its incident edges with it; an edge between two
     surviving symbols goes by its key.
 
-    The files' own rows and outgoing edges are read, and the Imports edges into
-    their symbols from the ``relinked`` files. A Calls or References edge into
-    one of their symbols from a file this run did not parse is either into a
-    symbol deleted here or still valid, since resolving a call reads only
-    whether its target exists. A re-export reads the target module's
-    ``__all__``, so a re-linked package entrypoint's Imports edge is checked
-    against what the run re-derived. One from an entrypoint that was not
-    re-linked is left alone, as nothing re-derived it.
+    The files' own rows and outgoing edges are read, and the Calls, References
+    and Imports edges into their symbols from the ``relinked`` files.
+    Resolution reads more than whether a target exists: a ``.py`` shadows its
+    ``.pyi``, and a re-export reads the target module's ``__all__``. So an
+    unchanged file can stop reaching a symbol that survives here, and a
+    re-linked file's edges are checked against what the run re-derived. An
+    edge from a file that was not re-linked is left alone, as nothing
+    re-derived it.
 
     :param client: The default view's client.
     :param file_ids: The reindexed files, which held rows before this run.
@@ -1360,6 +1367,7 @@ def _stale_row_steps(
     """
     nodes = {r["data"]["slug"] for r in records if "type" in r}
     edges = {(r["edge"], r["from"], r["to"]) for r in records if "edge" in r}
+    sources = sorted(relinked)
     stale_symbols: set[str] = set()
     stale_edges: set[tuple[str, str, str]] = set()
     for start in range(0, len(file_ids), _STALE_READ_FILES):
@@ -1371,11 +1379,15 @@ def _stale_row_steps(
             for row in client.read("code_read.gq", read_query, params):
                 if (edge, row["src"], row["dst"]) not in edges:
                     stale_edges.add((edge, row["src"], row["dst"]))
-        if relinked:
-            for row in client.read("code_read.gq", "imports_into_files", params):
-                key = ("Imports", row["src"], row["dst"])
-                if row["src"] in relinked and key not in edges:
-                    stale_edges.add(key)
+        for src_start in range(0, len(sources), _STALE_READ_FILES):
+            pair = {
+                **params,
+                "src_ids": sources[src_start : src_start + _STALE_READ_FILES],
+            }
+            for edge, read_query in _RELINKED_EDGES.items():
+                for row in client.read("code_read.gq", read_query, pair):
+                    if (edge, row["src"], row["dst"]) not in edges:
+                        stale_edges.add((edge, row["src"], row["dst"]))
     steps = [("delete.gq", "delete_symbol", {"id": s}) for s in sorted(stale_symbols)]
     steps += [
         ("delete.gq", _PRUNED_EDGES[edge][1], {"from": src, "to": dst})
