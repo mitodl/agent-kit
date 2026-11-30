@@ -8042,16 +8042,20 @@ def task_comment_rekey(slug: str, apply: bool = False) -> dict:
     builds one now, with its task, author and ``created_at`` unchanged, then
     deletes the old row. The copy goes through the write guard like any
     comment: a body it already redacted is stored as it was, one the current
-    policy would redact further is redacted, and a configured screener screens
-    it again rather than carrying the old verdict over.
+    policy would redact further is redacted, and one it would block is refused
+    with the old row left in place. A configured screener screens the copy
+    again. Without one the old verdict carries over, and it counts only while
+    its digest matches the body, so a body the guard changed reads as
+    unscreened.
 
-    The two writes are separate commits, because the engine refuses one body
-    that both inserts and deletes. The copy goes first, so the comment is never
-    missing from ``task_get``. A run that dies between them shows the comment
-    twice until it is run again, which finds the copy (same task, author and
-    time, the body as the guard stores it, and a slug built from that body)
-    and deletes only the old row. A comment whose slug is already built from
-    its stored body is left alone.
+    The new slug's suffix comes from the old slug rather than a random draw,
+    so a dry run, a rerun and two runs at once all name the same row. The two
+    writes are separate commits, because the engine refuses one body that both
+    inserts and deletes. The copy goes first, so the comment is never missing
+    from ``task_get``. A run that dies between them shows the comment twice
+    until it is run again, which finds the copy by its slug and deletes only
+    the old row. A comment whose slug is already built from its stored body is
+    left alone.
 
     The old slug stays readable from earlier commits (``omnigraph query
     --snapshot``): this takes it off the live graph, not out of history.
@@ -8068,8 +8072,7 @@ def task_comment_rekey(slug: str, apply: bool = False) -> dict:
     slug:
         The ``tc-`` slug to move.
     apply:
-        Write the change. Without it, only report the slug it would move to,
-        whose random suffix is drawn again when it is applied.
+        Write the change. Without it, only report the slug it would move to.
     """
     rows = client.read("read.gq", "get_task_comment", {"slug": slug})
     if not rows:
@@ -8086,27 +8089,16 @@ def task_comment_rekey(slug: str, apply: bool = False) -> dict:
             "slug": slug,
             "error": "the write guard could not scan its body; run it again",
         }
-    new_slug = _make_slug("task_comment", body)
     # Everything but the random suffix `_make_slug` appends.
-    keyed = new_slug.rsplit("-", 1)[0] + "-"
-    if slug.startswith(keyed):
+    keyed = _make_slug("task_comment", body).rsplit("-", 1)[0] + "-"
+    if re.fullmatch(re.escape(keyed) + "[0-9a-f]{6}", slug):
         return {
             "applied": False,
             "slug": slug,
             "reason": f"{slug!r} is already built from the text it stores",
         }
-    same = (body, old["author"], old["created_at"])
-    copies = [
-        c["slug"]
-        for c in client.read(
-            "read.gq", "list_task_comments", {"task_slug": old["task_slug"]}
-        )
-        if c["slug"] != slug
-        and c["slug"].startswith(keyed)
-        and (c["body"], c["author"], c["created_at"]) == same
-    ]
-    if copies:
-        new_slug = copies[0]
+    new_slug = keyed + hashlib.sha256(slug.encode()).hexdigest()[:6]
+    copied = client.read("read.gq", "get_task_comment", {"slug": new_slug})
     result = {
         "applied": apply,
         "slug": slug,
@@ -8115,14 +8107,17 @@ def task_comment_rekey(slug: str, apply: bool = False) -> dict:
     }
     if not apply:
         return result
-    if not copies:
+    if not copied:
         client.change(
             "mutations.gq",
             "insert_task_comment",
             {
                 "slug": new_slug,
                 "task_slug": old["task_slug"],
-                "body": body,
+                # The stored body, not `body`: that preview also replaces
+                # spans the guard would block, which would let a refused
+                # write through.
+                "body": old["body"],
                 "author": old["author"],
                 "created_at": old["created_at"],
                 **{field: old.get(field) for field in screen.SCREEN_FIELDS},

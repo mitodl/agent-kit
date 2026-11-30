@@ -784,8 +784,10 @@ query merge_task(
 }
 
 // ── Task comments ──────────────────────────────────────────────────
-// Append-only: there is no update or delete counterpart, and that is the
-// point — a comment is a matter of record, not a field of the task.
+// Append-only for every agent-facing tool: a comment is a matter of record,
+// not a field of the task. The two exceptions back CLI-only admin tools:
+// `delete_task_comment` (`task_comment_rekey`, which writes the comment again
+// under a new slug first) and `set_task_comment_author` (`store_merge`).
 
 query insert_task_comment(
     $slug: String,

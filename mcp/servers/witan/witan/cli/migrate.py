@@ -975,7 +975,4 @@ def rekey_comment(slug: str, *, apply: bool = False) -> None:
     if result.get("redaction_note"):
         console.print(esc(result["redaction_note"]))
     if not result["applied"]:
-        console.print(
-            "\n[dim]Dry run — re-run with --apply to write. The slug's last six "
-            "characters are drawn again then.[/dim]"
-        )
+        console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")

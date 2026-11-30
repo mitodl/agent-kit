@@ -2375,11 +2375,11 @@ def test_comments_are_scoped_to_their_own_task(server):
 _LEAKY_SLUG = "tc-commit-re-authored-to-someone-example-com-e80375"
 
 
-def _leaky_comment(task_slug: str) -> dict:
+def _leaky_comment(task_slug: str, slug: str = _LEAKY_SLUG) -> dict:
     from witan import server as srv
 
     params = {
-        "slug": _LEAKY_SLUG,
+        "slug": slug,
         "task_slug": task_slug,
         "body": "commit re-authored to «redacted:email»",
         "author": "someone",
@@ -2390,7 +2390,7 @@ def _leaky_comment(task_slug: str) -> dict:
         "screen_digest": "abc",
     }
     srv.client.change("mutations.gq", "insert_task_comment", params)
-    [stored] = srv.client.read("read.gq", "get_task_comment", {"slug": _LEAKY_SLUG})
+    [stored] = srv.client.read("read.gq", "get_task_comment", {"slug": slug})
     return stored
 
 
@@ -2407,6 +2407,7 @@ def test_rekey_moves_a_comment_to_a_slug_from_its_stored_text(server):
 
     res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
     assert res["applied"] is True
+    assert res["new_slug"] == dry["new_slug"]
     assert res["new_slug"].startswith("tc-commit-re-authored-to-redacted-email-")
     assert "example" not in res["new_slug"]
     assert srv.client.read("read.gq", "get_task_comment", {"slug": _LEAKY_SLUG}) == []
@@ -2455,6 +2456,36 @@ def test_rekey_leaves_a_comment_already_keyed_from_its_text(server):
     assert res["applied"] is False
     assert "already built" in res["reason"]
     assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [made["slug"]]
+
+
+@requires_omnigraph
+def test_rekey_moves_a_slug_that_only_starts_like_its_text(server):
+    t = server.task_create(title="prefixed", description="x")
+    leaky = "tc-commit-re-authored-to-redacted-email-example-com-e80375"
+    _leaky_comment(t["slug"], slug=leaky)
+
+    res = server.task_comment_rekey(slug=leaky, apply=True)
+    assert res["applied"] is True
+    assert "example" not in res["new_slug"]
+    assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [
+        res["new_slug"]
+    ]
+
+
+@requires_omnigraph
+def test_rekey_writes_the_stored_body_not_the_slug_preview(server, monkeypatch):
+    """The preview also replaces spans the guard would block, so writing it
+    would let a write the guard refuses through."""
+    from witan import server as srv
+
+    t = server.task_create(title="blocked span", description="x")
+    old = _leaky_comment(t["slug"])
+    monkeypatch.setattr(srv, "_slug_text", lambda *_: "commit «redacted:secret»")
+
+    res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
+    assert res["new_slug"].startswith("tc-commit-redacted-secret-")
+    [comment] = server.task_get(t["slug"])["comments"]
+    assert comment["body"] == old["body"]
 
 
 @requires_omnigraph
