@@ -2381,7 +2381,7 @@ def _leaky_comment(task_slug: str) -> dict:
     params = {
         "slug": _LEAKY_SLUG,
         "task_slug": task_slug,
-        "body": "commit re-authored to [REDACTED:email]",
+        "body": "commit re-authored to «redacted:email»",
         "author": "someone",
         "created_at": "2026-10-28T12:00:00Z",
         "screen_verdict": "clean",
@@ -2444,6 +2444,17 @@ def test_rekey_finishes_a_move_that_died_before_its_delete(server, monkeypatch):
     res = server.task_comment_rekey(slug=_LEAKY_SLUG, apply=True)
     assert res["new_slug"] == copy
     assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [copy]
+
+
+@requires_omnigraph
+def test_rekey_leaves_a_comment_already_keyed_from_its_text(server):
+    t = server.task_create(title="clean", description="x")
+    made = server.task_comment(slug=t["slug"], body="plain text")
+
+    res = server.task_comment_rekey(slug=made["slug"], apply=True)
+    assert res["applied"] is False
+    assert "already built" in res["reason"]
+    assert [c["slug"] for c in server.task_get(t["slug"])["comments"]] == [made["slug"]]
 
 
 @requires_omnigraph

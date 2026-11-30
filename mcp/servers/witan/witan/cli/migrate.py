@@ -961,12 +961,17 @@ def rekey_comment(slug: str, *, apply: bool = False) -> None:
         print_error(exc)
         raise SystemExit(1) from None
     if result.get("reason"):
-        print_error(result["reason"])
-        raise SystemExit(1)
+        console.print(f"Nothing to do: {esc(result['reason'])}.")
+        return
     verb = "Moved" if result["applied"] else "[yellow]Would move[/yellow]"
     console.print(
         f"{verb} {esc(result['slug'])} -> {esc(result['new_slug'])} "
         f"(on {esc(result['task_slug'])})"
     )
+    if result.get("redaction_note"):
+        console.print(esc(result["redaction_note"]))
     if not result["applied"]:
-        console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")
+        console.print(
+            "\n[dim]Dry run — re-run with --apply to write. The slug's last six "
+            "characters are drawn again then.[/dim]"
+        )
