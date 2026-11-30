@@ -727,16 +727,28 @@ def index_paths(
         actor=actor,
     )
 
-    # Drop stale data for changed files (new files have nothing to delete), then
-    # bulk-load every node and edge in a single omnigraph call. The deletes are
-    # collected rather than issued per file: two commits per changed file made a
-    # reindex the single largest fragmentation source in the store, which is
-    # exactly what the bulk load below exists to avoid on the insert side.
+    # Stale data for changed files (new files have nothing to delete) is dropped
+    # in one delete phase next to one bulk load. The deletes are collected
+    # rather than issued per file: two commits per changed file made a reindex
+    # the single largest fragmentation source in the store, which is exactly
+    # what the bulk load below exists to avoid on the insert side.
+    #
+    # A branch view deletes a changed file's rows before loading them again.
+    # The default view loads first and prunes after (`_stale_row_steps`), since
+    # everyone reads it: delete-first would leave each changed file's symbols
+    # and edges missing until the load commits, which on a --force run or the
+    # first CI run after an INDEX_VERSION bump is every file of the graph. It
+    # costs six reads of the stored rows per 256 changed files, which a branch
+    # view's per-edit runs do not pay. A shared default view's only writer is
+    # the CI indexer, which sends its own query text to omnigraph-server, so
+    # the new queries never depend on a deployed store tier having them.
+    prune_after_load = branch is None
     delete_steps: list[tuple[str, str, dict]] = []
     # Files whose rows the deletes remove for good, so no edge may point into them.
     purged_ids: set[str] = set()
-    for file_id in reindexed_file_ids:
-        delete_steps += _delete_file_steps(file_id)
+    if not prune_after_load:
+        for file_id in reindexed_file_ids:
+            delete_steps += _delete_file_steps(file_id)
 
     # A full-repo run also drops files the repo no longer has. Membership is
     # decided by the collected set, NOT by whether the file still exists on
@@ -790,27 +802,43 @@ def index_paths(
         stats=stats,
     )
     records += cross_file
+    deduped = _dedupe(records)
 
-    with _write_phase(
-        "delete of stale rows",
-        stats,
-        statements=len(delete_steps),
-        chunk_size=_DELETE_BATCH_SIZE,
-        reindexed_files=len(reindexed_file_ids),
-        purged_files=stats.purged,
-    ):
-        client.change_many(delete_steps, chunk_size=_DELETE_BATCH_SIZE)
+    def delete_stale_rows() -> None:
+        with _write_phase(
+            "delete of stale rows",
+            stats,
+            statements=len(delete_steps),
+            chunk_size=_DELETE_BATCH_SIZE,
+            reindexed_files=len(reindexed_file_ids),
+            purged_files=stats.purged,
+        ):
+            client.change_many(delete_steps, chunk_size=_DELETE_BATCH_SIZE)
+
+    pruning = False
+    if prune_after_load:
+        with _write_phase(
+            "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
+        ):
+            prune_steps = _stale_row_steps(client, reindexed_file_ids, deduped)
+        pruning = bool(prune_steps)
+        delete_steps = prune_steps + delete_steps
+    else:
+        delete_stale_rows()
     # A load that may commit in parts is followed by a second one that commits
     # the content hashes the first held back, so a load that dies part-way is
-    # re-done rather than skipped forever (see `_defer_content_hashes`).
-    deduped = _dedupe(records)
+    # re-done rather than skipped forever (see `_defer_content_hashes`). A load
+    # followed by a prune holds them back too: a run that dies between the two
+    # leaves rows only the next parse of those files knows to delete.
     real_hash_rows = (
         _defer_content_hashes(deduped)
-        if _hashes_need_deferring(client, deduped)
+        if pruning or _hashes_need_deferring(client, deduped)
         else []
     )
     with _write_phase("load of nodes and edges", stats, records=len(deduped)):
         client.load(deduped, mode="merge")
+    if prune_after_load and delete_steps:
+        delete_stale_rows()
     if real_hash_rows:
         with _write_phase("load of content hashes", stats, records=len(real_hash_rows)):
             client.load(real_hash_rows, mode="merge")
@@ -1275,6 +1303,62 @@ def _delete_file_steps(file_id: str) -> list[tuple[str, str, dict]]:
         ("delete.gq", "delete_symbols_in_file", {"file_id": file_id}),
         ("delete.gq", "delete_file", {"id": file_id}),
     ]
+
+
+# Files per read of their stored rows, so one `in` list stays a modest request
+# on a --force run of a 2,300-file graph.
+_STALE_READ_FILES = 256
+
+# Edge types read back for a reindexed file's prune: the read query, and the
+# delete that takes one edge by its (src, dst) key. Defines is absent because
+# its target id embeds the file's path, so it is stale only when its symbol is.
+_PRUNED_EDGES = {
+    "Calls": ("calls_from_files", "delete_calls_edge"),
+    "References": ("references_from_files", "delete_references_edge"),
+    "Contains": ("contains_from_files", "delete_contains_edge"),
+    "Inherits": ("inherits_from_files", "delete_inherits_edge"),
+    "Imports": ("imports_from_files", "delete_imports_edge"),
+}
+
+
+def _stale_row_steps(
+    client: OmnigraphClient, file_ids: list[str], records: list[dict]
+) -> list[tuple[str, str, dict]]:
+    """Deletes for the rows ``file_ids`` hold that ``records`` no longer produce.
+
+    The default view's prune, run after ``records`` are loaded (see
+    ``index_paths``), so a reindexed file's symbols are never absent. A symbol
+    goes by its id, which takes its incident edges with it; an edge between two
+    surviving symbols goes by its key. Only the files' own rows and outgoing
+    edges are read: an edge into one of their symbols from a file this run did
+    not parse is either into a symbol deleted here, or still valid.
+
+    :param client: The default view's client.
+    :param file_ids: The reindexed files, which held rows before this run.
+    :param records: Every record the run loads, deduplicated.
+    :returns: Steps for ``change_many``, symbols first.
+    :rtype: list[tuple[str, str, dict]]
+    """
+    nodes = {r["data"]["slug"] for r in records if "type" in r}
+    edges = {(r["edge"], r["from"], r["to"]) for r in records if "edge" in r}
+    stale_symbols: set[str] = set()
+    stale_edges: set[tuple[str, str, str]] = set()
+    for start in range(0, len(file_ids), _STALE_READ_FILES):
+        params = {"file_ids": file_ids[start : start + _STALE_READ_FILES]}
+        for row in client.read("code_read.gq", "symbol_ids_in_files", params):
+            if row["slug"] not in nodes:
+                stale_symbols.add(row["slug"])
+        for edge, (read_query, _) in _PRUNED_EDGES.items():
+            for row in client.read("code_read.gq", read_query, params):
+                if (edge, row["src"], row["dst"]) not in edges:
+                    stale_edges.add((edge, row["src"], row["dst"]))
+    steps = [("delete.gq", "delete_symbol", {"id": s}) for s in sorted(stale_symbols)]
+    steps += [
+        ("delete.gq", _PRUNED_EDGES[edge][1], {"from": src, "to": dst})
+        for edge, src, dst in sorted(stale_edges)
+        if src not in stale_symbols and dst not in stale_symbols
+    ]
+    return steps
 
 
 def _edge(edge_type: str, from_id: str, to_id: str) -> dict:

@@ -1,11 +1,16 @@
 // Code Graph — delete queries (reindex path).
 //
 // Omnigraph cannot mix deletes with inserts/updates in one query, so these
-// run as their own change() calls BEFORE re-inserting a file's data.
+// run as their own change() calls, separate from the load of a file's rows.
 //
-// Edges are deleted by deleting their endpoint nodes: removing a Symbol or
-// CodeFile removes its incident edges. We delete all Symbols belonging to a
-// file (by file_id) and then the CodeFile itself.
+// A branch view deletes a reindexed file's rows BEFORE loading them again:
+// removing a Symbol or CodeFile removes its incident edges, so all Symbols
+// belonging to a file (by file_id) go, then the CodeFile itself.
+//
+// The default view loads first and then deletes only what the new parse no
+// longer produces (indexer._stale_row_steps), so readers never see a file's
+// symbols missing mid-run: a symbol by its id, and an edge whose two ends both
+// survive by its (src, dst) key.
 
 query delete_symbols_in_file($file_id: String) {
     delete Symbol where file_id = $file_id
@@ -13,4 +18,28 @@ query delete_symbols_in_file($file_id: String) {
 
 query delete_file($id: String) {
     delete CodeFile where slug = $id
+}
+
+query delete_symbol($id: String) {
+    delete Symbol where slug = $id
+}
+
+query delete_calls_edge($from: String, $to: String) {
+    delete Calls where @src = $from and @dst = $to
+}
+
+query delete_references_edge($from: String, $to: String) {
+    delete References where @src = $from and @dst = $to
+}
+
+query delete_contains_edge($from: String, $to: String) {
+    delete Contains where @src = $from and @dst = $to
+}
+
+query delete_inherits_edge($from: String, $to: String) {
+    delete Inherits where @src = $from and @dst = $to
+}
+
+query delete_imports_edge($from: String, $to: String) {
+    delete Imports where @src = $from and @dst = $to
 }

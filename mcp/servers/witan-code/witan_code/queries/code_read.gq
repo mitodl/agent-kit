@@ -244,3 +244,74 @@ query symbol_ids_in_file($file_id: String) {
     }
     return { $s.slug }
 }
+
+// ── Stored rows of reindexed files (default view's prune) ─────────
+// What the default view holds for files a run parses again, read before the
+// load so the rows the new parse no longer produces can be deleted after it
+// (indexer._stale_row_steps). Defines is not read: its target id embeds the
+// file's path, so it is stale only when its symbol is, and deleting the
+// symbol removes it.
+
+query symbol_ids_in_files($file_ids: [String]) {
+    match {
+        $s: Symbol
+        $s.file_id in $file_ids
+    }
+    return { $s.slug }
+    limit 1000000
+}
+
+query calls_from_files($file_ids: [String]) {
+    match {
+        $s: Symbol
+        $s.file_id in $file_ids
+        $t: Symbol
+        $s calls $t
+    }
+    return { $s.slug as src, $t.slug as dst }
+    limit 1000000
+}
+
+query references_from_files($file_ids: [String]) {
+    match {
+        $s: Symbol
+        $s.file_id in $file_ids
+        $t: Symbol
+        $s references $t
+    }
+    return { $s.slug as src, $t.slug as dst }
+    limit 1000000
+}
+
+query contains_from_files($file_ids: [String]) {
+    match {
+        $s: Symbol
+        $s.file_id in $file_ids
+        $t: Symbol
+        $s contains $t
+    }
+    return { $s.slug as src, $t.slug as dst }
+    limit 1000000
+}
+
+query inherits_from_files($file_ids: [String]) {
+    match {
+        $s: Symbol
+        $s.file_id in $file_ids
+        $t: Symbol
+        $s inherits $t
+    }
+    return { $s.slug as src, $t.slug as dst }
+    limit 1000000
+}
+
+query imports_from_files($file_ids: [String]) {
+    match {
+        $f: CodeFile
+        $f.slug in $file_ids
+        $t: Symbol
+        $f imports $t
+    }
+    return { $f.slug as src, $t.slug as dst }
+    limit 1000000
+}
