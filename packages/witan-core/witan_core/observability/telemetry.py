@@ -200,7 +200,8 @@ _OTLP_DROPPED_BATCH_SUFFIX = "due to timeout, max retries or shutdown."
 # defaults collect more: user identity, HTTP bodies, MCP tool inputs and outputs
 # (for witan, the memory and task text agents write) and unscrubbed stack-frame
 # locals. This is the SDK migration guide's equivalent of the 2.x setting, plus
-# the denylist that 2.x's default EventScrubber applied to frame locals.
+# 3.x's sensitive-name denylist on frame locals, which 2.x's default
+# EventScrubber scrubbed and 3.x otherwise sends as-is.
 _SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
 _SENTRY_DATA_COLLECTION = {
     "user_info": False,
@@ -250,8 +251,8 @@ def configure_sentry() -> Any | None:
     own ``WITAN_LOG_LEVEL``/root logger level already decides what reaches a
     handler at all, and this should not gate more tightly than that.
     ``level=None`` turns off Sentry Logs, which sentry-sdk 3 sends by default
-    once the integration is installed: the log pipeline already ships every
-    record to Loki.
+    once the integration is installed: the records this process logs
+    already reach Loki through stderr.
 
     The OTLP exporters' dropped-batch message is the one exception: see
     ``_drop_otlp_dropped_batch``.
