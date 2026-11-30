@@ -305,6 +305,21 @@ query inherits_from_files($file_ids: [String]) {
     limit 1000000
 }
 
+// Imports INTO the files' symbols: a package entrypoint's re-export depends
+// on the target module's `__all__`, so an unchanged `__init__` can stop
+// re-exporting a symbol that still exists.
+
+query imports_into_files($file_ids: [String]) {
+    match {
+        $t: Symbol
+        $t.file_id in $file_ids
+        $f: CodeFile
+        $f imports $t
+    }
+    return { $f.slug as src, $t.slug as dst }
+    limit 1000000
+}
+
 query imports_from_files($file_ids: [String]) {
     match {
         $f: CodeFile

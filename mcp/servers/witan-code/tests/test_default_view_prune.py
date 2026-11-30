@@ -51,14 +51,6 @@ def added():
     return helper()
 """
 
-_EDGE_READS = {
-    "Calls": "calls_from_files",
-    "References": "references_from_files",
-    "Contains": "contains_from_files",
-    "Inherits": "inherits_from_files",
-    "Imports": "imports_from_files",
-}
-
 
 @pytest.fixture
 def store(sample_repo):
@@ -87,9 +79,11 @@ def _symbols(reader, file_id: str) -> set[str]:
 
 
 def _edges(reader, file_id: str) -> set[tuple[str, str, str]]:
+    from witan_code import indexer
+
     return {
         (edge, row["src"], row["dst"])
-        for edge, query in _EDGE_READS.items()
+        for edge, (query, _) in indexer._PRUNED_EDGES.items()
         for row in reader.read("code_read.gq", query, {"file_ids": [file_id]})
     }
 
@@ -210,3 +204,48 @@ def test_a_run_that_dies_before_the_prune_is_pruned_by_the_next(
     stats = indexer.index_path(sample_repo, config=cfg)
     assert stats.indexed == 1
     assert _id(file_id, "gone") not in _symbols(reader, file_id)
+
+
+@requires_stack
+def test_a_narrowed_all_drops_the_package_reexport(tmp_path, monkeypatch):
+    """A re-export reads the submodule's ``__all__``, so an ``__init__`` this
+    run does not change can stop re-exporting a symbol that still exists. The
+    re-linked ``__init__``'s edge has to be pruned, not only its own rows."""
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+    from witan_code import store as store_mod
+    from witan_code.graph import OmnigraphClient
+
+    from .conftest import git, git_checkout
+
+    repo = "https://github.com/test/cgall"
+    monkeypatch.setenv("WITAN_REPO", repo)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    src = git_checkout(
+        tmp_path / "repo",
+        files={
+            "pkg/__init__.py": "from .sub import *\n",
+            "pkg/sub.py": "def x():\n    return 1\n\n\ndef y():\n    return 2\n",
+        },
+    )
+    cfg = cfg_mod.load()
+    indexer.index_path(src, config=cfg)
+    reader = OmnigraphClient(str(store_mod.store_for_repo(repo, cfg)), cfg.queries_dir)
+
+    def importers(name: str) -> list[str]:
+        rows = reader.read(
+            "code_read.gq", "importing_files", {"id": f"{repo}#pkg/sub.py::{name}"}
+        )
+        return [row["slug"] for row in rows]
+
+    init = f"{repo}#pkg/__init__.py"
+    assert importers("x") == importers("y") == [init]
+
+    (src / "pkg/sub.py").write_text(
+        "__all__ = ['y']\n\n\ndef x():\n    return 1\n\n\ndef y():\n    return 2\n"
+    )
+    git(src, "commit", "-qam", "narrow")
+    stats = indexer.index_path(src, config=cfg)
+    assert stats.indexed == 1
+    assert importers("x") == []
+    assert importers("y") == [init]

@@ -738,7 +738,7 @@ def index_paths(
     # everyone reads it: delete-first would leave each changed file's symbols
     # and edges missing until the load commits, which on a --force run or the
     # first CI run after an INDEX_VERSION bump is every file of the graph. It
-    # costs six reads of the stored rows per 256 changed files, which a branch
+    # costs up to seven reads of the stored rows per 256 changed files, which a branch
     # view's per-edit runs do not pay. A shared default view's only writer is
     # the CI indexer, which sends its own query text to omnigraph-server, so
     # the new queries never depend on a deployed store tier having them.
@@ -791,7 +791,7 @@ def index_paths(
             stats.purged += 1
         touched_files.append(rel)
 
-    cross_file, external_uses = _cross_file_records(
+    cross_file, external_uses, relinked = _cross_file_records(
         client,
         parsed_files,
         base=base,
@@ -804,7 +804,18 @@ def index_paths(
     records += cross_file
     deduped = _dedupe(records)
 
-    def delete_stale_rows() -> None:
+    prune_steps: list[tuple[str, str, dict]] = []
+    if prune_after_load:
+        with _write_phase(
+            "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
+        ):
+            prune_steps = _stale_row_steps(
+                client, reindexed_file_ids, relinked, deduped
+            )
+    # Purged files go before the load, as a branch view's reindexed files do:
+    # nothing reads a file the repo no longer has, and a run that dies after
+    # the load has already dropped them.
+    if delete_steps:
         with _write_phase(
             "delete of stale rows",
             stats,
@@ -814,17 +825,6 @@ def index_paths(
             purged_files=stats.purged,
         ):
             client.change_many(delete_steps, chunk_size=_DELETE_BATCH_SIZE)
-
-    pruning = False
-    if prune_after_load:
-        with _write_phase(
-            "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
-        ):
-            prune_steps = _stale_row_steps(client, reindexed_file_ids, deduped)
-        pruning = bool(prune_steps)
-        delete_steps = prune_steps + delete_steps
-    else:
-        delete_stale_rows()
     # A load that may commit in parts is followed by a second one that commits
     # the content hashes the first held back, so a load that dies part-way is
     # re-done rather than skipped forever (see `_defer_content_hashes`). A load
@@ -832,13 +832,20 @@ def index_paths(
     # leaves rows only the next parse of those files knows to delete.
     real_hash_rows = (
         _defer_content_hashes(deduped)
-        if pruning or _hashes_need_deferring(client, deduped)
+        if prune_steps or _hashes_need_deferring(client, deduped)
         else []
     )
     with _write_phase("load of nodes and edges", stats, records=len(deduped)):
         client.load(deduped, mode="merge")
-    if prune_after_load and delete_steps:
-        delete_stale_rows()
+    if prune_steps:
+        with _write_phase(
+            "prune of replaced rows",
+            stats,
+            statements=len(prune_steps),
+            chunk_size=_DELETE_BATCH_SIZE,
+            reindexed_files=len(reindexed_file_ids),
+        ):
+            client.change_many(prune_steps, chunk_size=_DELETE_BATCH_SIZE)
     if real_hash_rows:
         with _write_phase("load of content hashes", stats, records=len(real_hash_rows)):
             client.load(real_hash_rows, mode="merge")
@@ -903,8 +910,8 @@ def _defer_content_hashes(records: list[dict]) -> list[dict]:
     and returns copies carrying the REAL hashes, to be loaded once the main load
     succeeds.
 
-    WHY THIS EXISTS. ``index_path`` deletes a changed file's rows and reloads
-    them. While that reload was one atomic ``load``, a failure left the file
+    WHY THIS EXISTS. On a branch view, ``index_path`` deletes a changed file's
+    rows and reloads them. While that reload was one atomic ``load``, a failure left the file
     with no recorded hash at all, so the next run re-indexed it — failure was
     self-healing, for free. Chunking the load (``chunking.chunk_records``) takes
     that away: the nodes land, hash and all, in an early batch, and if a later
@@ -1322,19 +1329,31 @@ _PRUNED_EDGES = {
 
 
 def _stale_row_steps(
-    client: OmnigraphClient, file_ids: list[str], records: list[dict]
+    client: OmnigraphClient,
+    file_ids: list[str],
+    relinked: set[str],
+    records: list[dict],
 ) -> list[tuple[str, str, dict]]:
     """Deletes for the rows ``file_ids`` hold that ``records`` no longer produce.
 
     The default view's prune, run after ``records`` are loaded (see
     ``index_paths``), so a reindexed file's symbols are never absent. A symbol
     goes by its id, which takes its incident edges with it; an edge between two
-    surviving symbols goes by its key. Only the files' own rows and outgoing
-    edges are read: an edge into one of their symbols from a file this run did
-    not parse is either into a symbol deleted here, or still valid.
+    surviving symbols goes by its key.
+
+    The files' own rows and outgoing edges are read, and the Imports edges into
+    their symbols from the ``relinked`` files. A Calls or References edge into
+    one of their symbols from a file this run did not parse is either into a
+    symbol deleted here or still valid, since resolving a call reads only
+    whether its target exists. A re-export reads the target module's
+    ``__all__``, so a re-linked package entrypoint's Imports edge is checked
+    against what the run re-derived. One from an entrypoint that was not
+    re-linked is left alone, as nothing re-derived it.
 
     :param client: The default view's client.
     :param file_ids: The reindexed files, which held rows before this run.
+    :param relinked: Stored files whose edges into ``file_ids`` this run
+        re-derived (``_cross_file_records``).
     :param records: Every record the run loads, deduplicated.
     :returns: Steps for ``change_many``, symbols first.
     :rtype: list[tuple[str, str, dict]]
@@ -1352,6 +1371,11 @@ def _stale_row_steps(
             for row in client.read("code_read.gq", read_query, params):
                 if (edge, row["src"], row["dst"]) not in edges:
                     stale_edges.add((edge, row["src"], row["dst"]))
+        if relinked:
+            for row in client.read("code_read.gq", "imports_into_files", params):
+                key = ("Imports", row["src"], row["dst"])
+                if row["src"] in relinked and key not in edges:
+                    stale_edges.add(key)
     steps = [("delete.gq", "delete_symbol", {"id": s}) for s in sorted(stale_symbols)]
     steps += [
         ("delete.gq", _PRUNED_EDGES[edge][1], {"from": src, "to": dst})
@@ -1494,9 +1518,10 @@ def _cross_file_records(
     dropped: set[str],
     relink: Path | None,
     stats: IndexStats,
-) -> tuple[list[dict], list[bridge_module.ExternalUse]]:
+) -> tuple[list[dict], list[bridge_module.ExternalUse], set[str]]:
     """Calls/References edges from these files into other files of the repo,
-    and the uses these files make of another repo's names.
+    the uses these files make of another repo's names, and the ids of the
+    stored files re-linked to them.
 
     Resolved through each file's imports (:mod:`witan_code.xref`) against
     every file the store holds once this run lands: the ones parsed here, plus
@@ -1504,9 +1529,13 @@ def _cross_file_records(
     against the symbols the load can see, because one edge to a missing node
     fails the whole load (see ``chunking.chunk_records``).
 
-    WHY THE RELINK. Re-indexing a file deletes its symbols, and with them every
-    edge into them from files this run does not touch, so editing a module
-    would silently drop all of its cross-file callers. A caller written before
+    WHY THE RELINK. On a branch view, re-indexing a file deletes its symbols,
+    and with them every edge into them from files this run does not touch, so
+    editing a module would silently drop all of its cross-file callers. The
+    default view keeps a surviving symbol's edges, but a re-linked package
+    entrypoint's re-exports depend on the parsed file's ``__all__``, so its
+    edges into the parsed files are re-derived and the rest pruned
+    (``_stale_row_steps``). A caller written before
     the module it calls has no edge to keep in the first place. With
     ``relink`` set to the git root, the stored files that mention a parsed
     file's module name as a word are parsed again and their edges into the
@@ -1612,7 +1641,8 @@ def _cross_file_records(
                 )
                 for target in xref.external_names(chain, binding, modules)
             )
-    return records, uses
+    relinked = {p.file_id for p in linking if p.path not in batch}
+    return records, uses, relinked
 
 
 def _reexport_edges(
