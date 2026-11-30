@@ -14,7 +14,7 @@
 			"allowedVersions": "<1.92.0"
 		},
 		{
-			"description": "witan-vscode runs on the Node.js inside VS Code's Electron, not on .node-version's build Node, so @types/node tracks the editor's runtime rather than the latest Node. Move the major only alongside a raise of engines.vscode to a VS Code release that ships that Node.",
+			"description": "witan-vscode runs on the Node.js inside VS Code's Electron, not on .node-version's build Node, so a newer @types/node major lets it type-check Node APIs the editor lacks. The engines.vscode floor (1.91) ships Node 20.9; the pin was already 22.x when this cap was added, so the cap only stops it moving further ahead. Matching the floor exactly would mean <21 and a downgrade. Raise this cap together with engines.vscode, to the major that VS Code release ships.",
 			"matchFileNames": ["packages/witan-vscode/package.json"],
 			"matchDepNames": ["@types/node"],
 			"allowedVersions": "<23.0.0"
