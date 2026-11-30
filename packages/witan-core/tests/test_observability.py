@@ -390,7 +390,7 @@ def test_sentry_breadcrumbs_include_debug_records(monkeypatch):
     # would silently drop every DEBUG-level exc_info=True call this codebase
     # makes for expected, already-handled failures (see configure_sentry's
     # docstring) rather than turning them into breadcrumbs. configure_sentry
-    # must pass level=DEBUG explicitly to override that default.
+    # must pass breadcrumb_level=DEBUG explicitly to override that default.
     import sentry_sdk
 
     monkeypatch.setenv("SENTRY_DSN", _VALID_DSN)

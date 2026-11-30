@@ -196,6 +196,26 @@ def configure_metrics() -> Any | None:
 _OTLP_EXPORTER_LOGGER_PREFIX = "opentelemetry.exporter.otlp."
 _OTLP_DROPPED_BATCH_SUFFIX = "due to timeout, max retries or shutdown."
 
+# sentry-sdk 3 replaced `send_default_pii=False` with `data_collection`, whose
+# defaults collect more: user identity, HTTP bodies, MCP tool inputs and outputs
+# (for witan, the memory and task text agents write) and unscrubbed stack-frame
+# locals. This is the SDK migration guide's equivalent of the 2.x setting, plus
+# the denylist that 2.x's default EventScrubber applied to frame locals.
+_SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
+_SENTRY_DATA_COLLECTION = {
+    "user_info": False,
+    "http_bodies": [],
+    "graphql": {"document": False, "variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+    "http_headers": {"request": {"mode": "denylist", "terms": _SENTRY_PII_TERMS}},
+    "cookies": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+    "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+    "stack_frame_variables": {"mode": "denylist"},
+}
+
 
 def _drop_otlp_dropped_batch(event: dict, hint: dict) -> dict | None:
     record = hint.get("log_record")
@@ -223,12 +243,15 @@ def configure_sentry() -> Any | None:
     expected, already-handled failures stay exactly that — breadcrumbs, not
     Sentry issues — while an actual ``log.error``/``log.exception`` reaches
     Sentry with no separate ``capture_exception`` call needed at the site.
-    ``level`` (the breadcrumb threshold) is passed as ``DEBUG`` too, rather
-    than left at the SDK's own ``INFO`` default: the sentence above is only
+    ``breadcrumb_level`` is passed as ``DEBUG`` too, rather than left at the
+    SDK's own ``INFO`` default: the sentence above is only
     true if DEBUG records become breadcrumbs rather than being silently
     dropped by a second, stricter threshold underneath ours — the process's
     own ``WITAN_LOG_LEVEL``/root logger level already decides what reaches a
     handler at all, and this should not gate more tightly than that.
+    ``level=None`` turns off Sentry Logs, which sentry-sdk 3 sends by default
+    once the integration is installed: the log pipeline already ships every
+    record to Loki.
 
     The OTLP exporters' dropped-batch message is the one exception: see
     ``_drop_otlp_dropped_batch``.
@@ -252,9 +275,13 @@ def configure_sentry() -> Any | None:
             # Sentry's own tracing would just be a second, disconnected
             # sample of the same requests.
             traces_sample_rate=0.0,
-            send_default_pii=False,
+            data_collection=_SENTRY_DATA_COLLECTION,
             integrations=[
-                LoggingIntegration(level=logging.DEBUG, event_level=logging.ERROR)
+                LoggingIntegration(
+                    level=None,
+                    event_level=logging.ERROR,
+                    breadcrumb_level=logging.DEBUG,
+                )
             ],
             before_send=_drop_otlp_dropped_batch,
         )
