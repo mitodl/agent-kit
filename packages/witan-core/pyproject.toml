@@ -52,7 +52,7 @@ observability = [
 # Capped below 3.0: sentry-sdk's 3.0 alpha line bundles its own
 # opentelemetry-sdk dependency — a second, unrelated copy of the exact package
 # `observability` above already pins and configures.
-sentry = ["sentry-sdk>=2.20,<3"]
+sentry = ["sentry-sdk>=3,<4"]
 # lsp/server.py and lsp/testing.py: the editor language server (ADR 0012). The
 # plugin interface in lsp/plugin.py stays stdlib-only, so witan-council and
 # witan-code import it without this extra; each has its own `lsp` extra that
@@ -112,7 +112,7 @@ test = [
     "opentelemetry-api>=1.31",
     "opentelemetry-sdk>=1.31",
     "opentelemetry-exporter-otlp-proto-http>=1.31",
-    "sentry-sdk>=2.20,<3",
+    "sentry-sdk>=3,<4",
     "pygls>=2,<3",
     "lsprotocol>=2025.0.0",
     "markdown-it-py>=3",
