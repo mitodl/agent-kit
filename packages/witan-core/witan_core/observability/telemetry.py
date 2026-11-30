@@ -203,7 +203,9 @@ _OTLP_DROPPED_BATCH_SUFFIX = "due to timeout, max retries or shutdown."
 # a denylist on frame locals, which 2.x's default EventScrubber scrubbed and 3.x
 # otherwise sends as-is. 3.x's built-in list (auth, token, key, session, ...)
 # lacks the client-address and cookie names 2.x also scrubbed, so those are
-# added; 3.x matches each term as a case-insensitive substring.
+# added; 3.x matches each term as a case-insensitive substring. Cookies are off
+# rather than denylisted, because 2.x attached a request's cookies only when
+# send_default_pii was on (3.x always masks the raw Cookie header itself).
 _SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
 _SENTRY_FRAME_VARIABLE_TERMS = [
     "forwarded",
@@ -222,7 +224,7 @@ _SENTRY_DATA_COLLECTION = {
     "database_query_data": False,
     "queues": False,
     "http_headers": {"request": {"mode": "denylist", "terms": _SENTRY_PII_TERMS}},
-    "cookies": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+    "cookies": {"mode": "off"},
     "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
     "stack_frame_variables": {
         "mode": "denylist",

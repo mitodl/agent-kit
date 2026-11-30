@@ -460,6 +460,17 @@ def test_frame_locals_naming_a_client_address_or_cookie_are_scrubbed(sentry_even
     assert frame_vars["harmless"] == "'kept'"
 
 
+def test_request_cookies_are_not_collected(sentry_events):
+    # sentry-sdk 2 attached request cookies only with send_default_pii on. A
+    # denylist or an empty allowlist would still send every cookie's name.
+    import sentry_sdk
+    from sentry_sdk.data_collection import _apply_key_value_collection_filtering
+
+    behaviour = sentry_sdk.get_client().options["data_collection"]["cookies"]
+    cookies = {"sessionid": "s", "theme": "dark", "_ga": "GA1.2.3"}
+    assert _apply_key_value_collection_filtering(cookies, behaviour) == {}
+
+
 # ── The configured handler must late-bind sys.stderr ────────────────────────
 
 
