@@ -65,13 +65,15 @@ def test_reindexing_many_changed_files_is_one_delete_commit(
     first = indexer.index_path(sample_repo, config=cfg)
     assert first.indexed >= 6
 
-    # Change every file so all of them are REINDEXED (new files delete nothing).
+    # Rename every function so all of the files are REINDEXED with a symbol
+    # to drop (new files delete nothing, and the default view deletes only
+    # what the new parse no longer produces).
     for i in range(5):
-        (sample_repo / f"mod{i}.py").write_text(f"def f{i}():\n    return {i} + 1\n")
+        (sample_repo / f"mod{i}.py").write_text(f"def g{i}():\n    return {i}\n")
     mutates.reset()
     second = indexer.index_path(sample_repo, config=cfg)
     assert second.indexed == 5
-    # 5 files x (delete symbols + delete file) = 10 deletes, previously 10
+    # 5 stale symbols = 5 deletes, which one commit per statement made 5
     # commits. Now one, and nothing else on this path mutates.
     assert mutates.count == 1
 
@@ -117,18 +119,18 @@ def test_deletes_are_chunked_so_the_composed_query_stays_bounded(
     from witan_code import config as cfg_mod
     from witan_code import indexer
 
-    # 2 delete statements per file; a cap of 4 means 2 files per commit.
-    monkeypatch.setattr(indexer, "_DELETE_BATCH_SIZE", 4)
+    # 1 stale symbol per file; a cap of 2 means 2 files per commit.
+    monkeypatch.setattr(indexer, "_DELETE_BATCH_SIZE", 2)
     cfg = cfg_mod.load()
     for i in range(5):
         (sample_repo / f"chunk{i}.py").write_text(f"def c{i}():\n    return {i}\n")
     indexer.index_path(sample_repo, config=cfg)
 
     for i in range(5):
-        (sample_repo / f"chunk{i}.py").write_text(f"def c{i}():\n    return {i} + 1\n")
+        (sample_repo / f"chunk{i}.py").write_text(f"def d{i}():\n    return {i}\n")
     mutates.reset()
     stats = indexer.index_path(sample_repo, config=cfg)
     assert stats.indexed == 5
-    # 5 changed files + svc.py is unchanged -> 10 delete statements at 4 per
-    # commit = 3 commits (4 + 4 + 2)
+    # 5 changed files + svc.py is unchanged -> 5 delete statements at 2 per
+    # commit = 3 commits (2 + 2 + 1)
     assert mutates.count == 3
