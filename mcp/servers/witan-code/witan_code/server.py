@@ -644,16 +644,9 @@ def _external_uses(
         )
         if any(row["slug"] in alias.init_files for row in importers):
             targets.append(alias.name)
-    try:
-        rows = client.read(
-            "bridge.gq", "external_uses_by_targets", {"targets": targets}
-        )
-    except Exception:  # a bridge or deployment from before ExternalUse
-        # The in-repo rows are already read; losing them to this one would
-        # turn an upgrade into a Find References that fails outright.
-        logger.warning("witan.code.references.external_uses_failed", exc_info=True)
-        return []
     store = store_module.bridge_store(cfg)
+    branch_rows: list[dict] = []
+    replaced: list[str] = []
     for repo, git_branch in consumer_branches.items():
         if repo == definition_repo:
             continue  # `client` already reads this repo at `branch`
@@ -661,8 +654,10 @@ def _external_uses(
         if overlay is None:
             continue
         try:
-            branch_rows = _client_for_ref(store, overlay).read(
-                "bridge.gq", "external_uses_by_targets", {"targets": targets}
+            branch_rows += _client_for_ref(store, overlay).read(
+                "bridge.gq",
+                "external_uses_by_targets_in_repo",
+                {"targets": targets, "repo": repo},
             )
         except Exception:  # an overlay forked from a bridge before ExternalUse
             logger.warning(
@@ -672,9 +667,20 @@ def _external_uses(
                 exc_info=True,
             )
             continue
-        rows = [r for r in rows if r["repo"] != repo] + [
-            r for r in branch_rows if r["repo"] == repo
-        ]
+        replaced.append(repo)
+    try:
+        rows = client.read(
+            "bridge.gq",
+            "external_uses_by_targets",
+            {"targets": targets, "except_repos": replaced},
+        )
+    except Exception:  # a bridge or deployment from before ExternalUse
+        # The in-repo rows are already read; losing them to this one would
+        # turn an upgrade into a Find References that fails outright. An
+        # overlay indexed since the upgrade still has its repo's rows.
+        logger.warning("witan.code.references.external_uses_failed", exc_info=True)
+        rows = []
+    rows += branch_rows
     rows.sort(key=lambda r: (r["repo"], r["file"], r["line"]))
     out: dict[tuple[str, str, int], dict] = {}
     for row in rows:

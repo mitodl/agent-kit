@@ -43,8 +43,12 @@ def bridge(tmp_path, monkeypatch):
     )
 
 
-def _lookup(client, targets):
-    rows = client.read("bridge.gq", "external_uses_by_targets", {"targets": targets})
+def _lookup(client, targets, except_repos=()):
+    rows = client.read(
+        "bridge.gq",
+        "external_uses_by_targets",
+        {"targets": targets, "except_repos": list(except_repos)},
+    )
     return [(r["repo"], r["file"], r["line"], r["target"]) for r in rows]
 
 
@@ -80,7 +84,9 @@ def test_uses_are_found_by_any_name_a_definition_is_imported_as(bridge):
         (REPO_B, "main/utils.py", 1, MODULE_PATH),
     ]
     [row] = bridge.read(
-        "bridge.gq", "external_uses_by_targets", {"targets": [PARENT_PACKAGE]}
+        "bridge.gq",
+        "external_uses_by_targets",
+        {"targets": [PARENT_PACKAGE], "except_repos": []},
     )
     assert row["symbol_id"] is None
     assert row["language"] == "python"
@@ -118,4 +124,30 @@ def test_a_file_purge_drops_only_that_files_uses_in_that_repo(bridge):
     assert _lookup(bridge, [MODULE_PATH]) == [
         (REPO_A, "other.py", 4, MODULE_PATH),
         (REPO_B, "main/utils.py", 1, MODULE_PATH),
+    ]
+
+
+@requires_stack
+def test_a_repo_read_from_an_overlay_is_left_out_of_the_all_repos_read(bridge):
+    """A reader that takes a repo's uses from its branch overlay excludes that
+    repo here and reads it alone there, so neither read's limit is spent on
+    rows the reader discards."""
+    bridge.load(
+        [
+            {"type": "ExternalUse", "data": _use(REPO_A, "a.py", 1, MODULE_PATH)},
+            {"type": "ExternalUse", "data": _use(REPO_B, "b.py", 2, MODULE_PATH)},
+            {"type": "ExternalUse", "data": _use(REPO_B, "c.py", 3, "mitol.other")},
+        ]
+    )
+
+    assert _lookup(bridge, [MODULE_PATH], except_repos=[REPO_A]) == [
+        (REPO_B, "b.py", 2, MODULE_PATH),
+    ]
+    rows = bridge.read(
+        "bridge.gq",
+        "external_uses_by_targets_in_repo",
+        {"targets": [MODULE_PATH], "repo": REPO_B},
+    )
+    assert [(r["repo"], r["file"], r["line"]) for r in rows] == [
+        (REPO_B, "b.py", 2),
     ]

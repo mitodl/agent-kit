@@ -302,6 +302,31 @@ def test_a_consumer_branch_reads_its_uses_from_its_bridge_overlay(stores):
 
 
 @requires_stack
+def test_a_consumer_branch_overlay_is_read_when_the_all_repos_read_fails(
+    stores, monkeypatch
+):
+    """A definition repo's bridge view from before ExternalUse fails the read
+    of every repo's uses; an overlay indexed since still has its repo's."""
+    from witan_code.graph import OmnigraphClient
+
+    read = OmnigraphClient.read
+
+    def without_uses(self, query_file, query_name, params):
+        if query_name == "external_uses_by_targets":
+            raise RuntimeError("no node type ExternalUse")
+        return read(self, query_file, query_name, params)
+
+    _app_on_a_branch(stores)
+    monkeypatch.setattr(OmnigraphClient, "read", without_uses)
+
+    assert _references(NOW_IN_UTC, {APP: "feature/move"}) == [
+        (APP, "courses/api.py", 6, "created"),
+        (APP, "courses/models.py", 7, "Course.stamp"),
+        (LIB, "src/common/mitol/common/factories.py", 4, "stamp"),
+    ]
+
+
+@requires_stack
 def test_a_consumer_branch_without_an_overlay_reads_main(stores):
     """A branch never indexed has no overlay, so the repo's default branch's
     uses stand in for it."""
