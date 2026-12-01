@@ -374,8 +374,8 @@ class CodePlugin(Plugin):
         so a use the branch moved lands on its line there."""
         consumers: dict[str, str | None] = {}
         for f in (ctx.folder, *ctx.folders):
-            if f.repo is not None and f.repo != target["repo"]:
-                consumers.setdefault(f.repo, self._branch(f))
+            if f.repo is not None and f.repo not in (target["repo"], *consumers):
+                consumers[f.repo] = self._branch(f)
         args = {
             "symbol_id": target["symbol_id"],
             "branch": self._branch_of(ctx, target["repo"]),
@@ -388,7 +388,10 @@ class CodePlugin(Plugin):
         except RemoteToolFailed as exc:
             # A deployment older than the parameter refuses the call; its
             # rows at the default branch beat no references at all.
-            if "consumer_branches" not in str(exc):
+            if not (
+                "consumer_branches" in str(exc)
+                and "Unexpected keyword argument" in str(exc)
+            ):
                 raise
             return ctx.tools.code_find_references(**args)
 

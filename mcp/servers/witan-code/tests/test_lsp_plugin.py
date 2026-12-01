@@ -737,6 +737,48 @@ def test_references_drop_the_consumer_branches_a_deployment_refuses(monkeypatch)
     ]
 
 
+def test_references_raise_a_consumer_branches_refusal_that_is_not_its_absence(
+    monkeypatch,
+):
+    """A deployment that takes `consumer_branches` and refuses its value is a
+    caller bug, not an old deployment, so it is raised rather than read again
+    at the default branch. A second folder on a repo already seen is not
+    asked its branch."""
+    from types import SimpleNamespace
+
+    from witan_core.remote.proxy import RemoteToolFailed
+
+    def code_find_references(**kwargs):
+        if "consumer_branches" in kwargs:
+            raise RemoteToolFailed(
+                "1 validation error for call[code_find_references]\n"
+                "consumer_branches\n  Input should be a valid dictionary"
+            )
+        return [{"repo": RA}]
+
+    def folder(name: str, repo: str) -> Folder:
+        return Folder(f"file:///{name}", Path(f"/{name}"), repo, None, None)
+
+    asked = []
+
+    def branch(f: Folder) -> str | None:
+        asked.append(f.path)
+        return {Path("/lib"): None}.get(f.path, "feature")
+
+    plugin = CodePlugin()
+    monkeypatch.setattr(plugin, "_branch", branch)
+    lib, app, app_worktree = folder("lib", RL), folder("app", RA), folder("wt", RA)
+    ctx = SimpleNamespace(
+        folder=lib,
+        folders=[lib, app, app_worktree],
+        tools=SimpleNamespace(code_find_references=code_find_references),
+    )
+
+    with pytest.raises(RemoteToolFailed, match="valid dictionary"):
+        plugin._references(ctx, {"symbol_id": f"{RL}#m.py::f", "repo": RL})
+    assert Path("/wt") not in asked
+
+
 @requires_stack
 def test_an_absolute_path_reads_its_own_checkout_not_the_cwds(graph):
     """Detached from the cwd, the server relativises an absolute path against
