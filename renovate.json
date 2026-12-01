@@ -8,6 +8,18 @@
 			"automerge": false
 		},
 		{
+			"description": "@types/vscode has to stay at packages/witan-vscode's engines.vscode floor (^1.91.0): vsce refuses to package an extension whose @types/vscode is newer than engines.vscode, and newer typings would let the extension call APIs that the oldest supported VS Code lacks. Raise this cap together with engines.vscode.",
+			"matchFileNames": ["packages/witan-vscode/package.json"],
+			"matchDepNames": ["@types/vscode"],
+			"allowedVersions": "<1.92.0"
+		},
+		{
+			"description": "witan-vscode runs on the Node.js inside VS Code's Electron, not on .node-version's build Node, so a newer @types/node major lets it type-check Node APIs the editor lacks. The engines.vscode floor (1.91) ships Node 20.9; the pin was already 22.x when this cap was added, so the cap only stops it moving further ahead. Matching the floor exactly would mean <21 and a downgrade. Raise this cap together with engines.vscode, to the major that VS Code release ships.",
+			"matchFileNames": ["packages/witan-vscode/package.json"],
+			"matchDepNames": ["@types/node"],
+			"allowedVersions": "<23.0.0"
+		},
+		{
 			"description": "The custom manager below rewrites only the omnigraph VERSION lines. It leaves the release tag and asset digests on the old release, so CI tests the old binary under the new label (agent-kit#342). A release can also move the storage format, which means rebuilding every deployed graph (0.11.0 moved it from 6 to 9). A bump always needs a human to move the tag, the digests and all three _OMNIGRAPH_INTERNAL_SCHEMA declarations (witan-core's plus the OMNIGRAPH_INTERNAL_SCHEMA build arg in each Dockerfile, which the images advertise as a label), and to plan any rebuild.",
 			"matchDepNames": ["ModernRelay/omnigraph"],
 			"automerge": false

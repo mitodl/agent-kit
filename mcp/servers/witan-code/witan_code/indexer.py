@@ -15,6 +15,7 @@ import functools
 import hashlib
 import importlib
 import os
+import posixpath
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -107,7 +108,9 @@ _PENDING_CONTENT_HASH = "pending"
 #
 # 1: every row written before the version was recorded (`index_version` null).
 # 2: cross-file Calls edges through imports (#654, #674).
-INDEX_VERSION = 2
+# 3: uses of another repo's package names (ExternalUse rows in the bridge), and
+#    a Python package's re-exports as Imports edges.
+INDEX_VERSION = 3
 
 
 class _StoredFile(NamedTuple):
@@ -324,6 +327,14 @@ class ParsedFile:
     import_bindings: dict[str, xref.ImportBinding] = field(default_factory=dict)
     # (enclosing_qualified_name, callee name chain), for the same languages
     call_chains: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    # (line, name chain) for each load of a name imported from a shared
+    # package namespace (Python only); `_cross_file_records` keeps the ones
+    # whose module is not a file of this repo
+    name_uses: list[tuple[int, tuple[str, ...]]] = field(default_factory=list)
+    # the file's module-level `from` imports in source order, and the names a
+    # star import of the file takes (Python only), for a package's re-exports
+    module_imports: list[xref.ModuleImport] = field(default_factory=list)
+    exports: frozenset[str] = frozenset()
     # cross-repo interface bindings (env vars, packages, endpoints) in this file
     bindings: list[ParsedBinding] = field(default_factory=list)
 
@@ -716,16 +727,28 @@ def index_paths(
         actor=actor,
     )
 
-    # Drop stale data for changed files (new files have nothing to delete), then
-    # bulk-load every node and edge in a single omnigraph call. The deletes are
-    # collected rather than issued per file: two commits per changed file made a
-    # reindex the single largest fragmentation source in the store, which is
-    # exactly what the bulk load below exists to avoid on the insert side.
+    # Stale data for changed files (new files have nothing to delete) is dropped
+    # in one delete phase next to one bulk load. The deletes are collected
+    # rather than issued per file: two commits per changed file made a reindex
+    # the single largest fragmentation source in the store, which is exactly
+    # what the bulk load below exists to avoid on the insert side.
+    #
+    # A branch view deletes a changed file's rows before loading them again.
+    # The default view loads first and prunes after (`_stale_row_steps`), since
+    # everyone reads it: delete-first would leave each changed file's symbols
+    # and edges missing until the load commits, which on a --force run or the
+    # first CI run after an INDEX_VERSION bump is every file of the graph. It
+    # costs six reads of the stored rows per 256 changed files, and three more
+    # per 256 re-linked files, which a branch view's per-edit runs do not pay. A shared default view's only writer is
+    # the CI indexer, which sends its own query text to omnigraph-server, so
+    # the new queries never depend on a deployed store tier having them.
+    prune_after_load = branch is None
     delete_steps: list[tuple[str, str, dict]] = []
     # Files whose rows the deletes remove for good, so no edge may point into them.
     purged_ids: set[str] = set()
-    for file_id in reindexed_file_ids:
-        delete_steps += _delete_file_steps(file_id)
+    if not prune_after_load:
+        for file_id in reindexed_file_ids:
+            delete_steps += _delete_file_steps(file_id)
 
     # A full-repo run also drops files the repo no longer has. Membership is
     # decided by the collected set, NOT by whether the file still exists on
@@ -768,7 +791,7 @@ def index_paths(
             stats.purged += 1
         touched_files.append(rel)
 
-    records += _cross_file_records(
+    cross_file, external_uses, relinked = _cross_file_records(
         client,
         parsed_files,
         base=base,
@@ -778,27 +801,51 @@ def index_paths(
         relink=None if force and full_repo else repo_root,
         stats=stats,
     )
+    records += cross_file
+    deduped = _dedupe(records)
 
-    with _write_phase(
-        "delete of stale rows",
-        stats,
-        statements=len(delete_steps),
-        chunk_size=_DELETE_BATCH_SIZE,
-        reindexed_files=len(reindexed_file_ids),
-        purged_files=stats.purged,
-    ):
-        client.change_many(delete_steps, chunk_size=_DELETE_BATCH_SIZE)
+    prune_steps: list[tuple[str, str, dict]] = []
+    if prune_after_load:
+        with _write_phase(
+            "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
+        ):
+            prune_steps = _stale_row_steps(
+                client, reindexed_file_ids, relinked, deduped
+            )
+    # Purged files go before the load, as a branch view's reindexed files do:
+    # nothing reads a file the repo no longer has, and a run that dies after
+    # the load has already dropped them.
+    if delete_steps:
+        with _write_phase(
+            "delete of stale rows",
+            stats,
+            statements=len(delete_steps),
+            chunk_size=_DELETE_BATCH_SIZE,
+            reindexed_files=len(reindexed_file_ids),
+            purged_files=stats.purged,
+        ):
+            client.change_many(delete_steps, chunk_size=_DELETE_BATCH_SIZE)
     # A load that may commit in parts is followed by a second one that commits
     # the content hashes the first held back, so a load that dies part-way is
-    # re-done rather than skipped forever (see `_defer_content_hashes`).
-    deduped = _dedupe(records)
+    # re-done rather than skipped forever (see `_defer_content_hashes`). A load
+    # followed by a prune holds them back too: a run that dies between the two
+    # leaves rows only the next parse of those files knows to delete.
     real_hash_rows = (
         _defer_content_hashes(deduped)
-        if _hashes_need_deferring(client, deduped)
+        if prune_steps or _hashes_need_deferring(client, deduped)
         else []
     )
     with _write_phase("load of nodes and edges", stats, records=len(deduped)):
         client.load(deduped, mode="merge")
+    if prune_steps:
+        with _write_phase(
+            "prune of replaced rows",
+            stats,
+            statements=len(prune_steps),
+            chunk_size=_DELETE_BATCH_SIZE,
+            reindexed_files=len(reindexed_file_ids),
+        ):
+            client.change_many(prune_steps, chunk_size=_DELETE_BATCH_SIZE)
     if real_hash_rows:
         with _write_phase("load of content hashes", stats, records=len(real_hash_rows)):
             client.load(real_hash_rows, mode="merge")
@@ -824,6 +871,7 @@ def index_paths(
             bindings,
             slug,
             cfg,
+            external_uses=external_uses,
             full_repo=full_repo,
             touched_files=tuple(touched_files),
             identity=package_map.load(base, slug),
@@ -862,8 +910,8 @@ def _defer_content_hashes(records: list[dict]) -> list[dict]:
     and returns copies carrying the REAL hashes, to be loaded once the main load
     succeeds.
 
-    WHY THIS EXISTS. ``index_path`` deletes a changed file's rows and reloads
-    them. While that reload was one atomic ``load``, a failure left the file
+    WHY THIS EXISTS. On a branch view, ``index_path`` deletes a changed file's
+    rows and reloads them. While that reload was one atomic ``load``, a failure left the file
     with no recorded hash at all, so the next run re-indexed it — failure was
     self-healing, for free. Chunking the load (``chunking.chunk_records``) takes
     that away: the nodes land, hash and all, in an early batch, and if a later
@@ -1264,6 +1312,91 @@ def _delete_file_steps(file_id: str) -> list[tuple[str, str, dict]]:
     ]
 
 
+# Files per read of their stored rows, so one `in` list stays a modest request
+# on a --force run of a 2,300-file graph.
+_STALE_READ_FILES = 256
+
+# Edge types read back for a reindexed file's prune: the read query, and the
+# delete that takes one edge by its (src, dst) key. Defines is absent because
+# its target id embeds the file's path, so it is stale only when its symbol is.
+_PRUNED_EDGES = {
+    "Calls": ("calls_from_files", "delete_calls_edge"),
+    "References": ("references_from_files", "delete_references_edge"),
+    "Contains": ("contains_from_files", "delete_contains_edge"),
+    "Inherits": ("inherits_from_files", "delete_inherits_edge"),
+    "Imports": ("imports_from_files", "delete_imports_edge"),
+}
+#: The cross-file edges a relink re-derives, and the read of each from the
+#: re-linked files into the reindexed ones.
+_RELINKED_EDGES = {
+    "Calls": "calls_between_files",
+    "References": "references_between_files",
+    "Imports": "imports_between_files",
+}
+
+
+def _stale_row_steps(
+    client: OmnigraphClient,
+    file_ids: list[str],
+    relinked: set[str],
+    records: list[dict],
+) -> list[tuple[str, str, dict]]:
+    """Deletes for the rows ``file_ids`` hold that ``records`` no longer produce.
+
+    The default view's prune, run after ``records`` are loaded (see
+    ``index_paths``), so a reindexed file's symbols are never absent. A symbol
+    goes by its id, which takes its incident edges with it; an edge between two
+    surviving symbols goes by its key.
+
+    The files' own rows and outgoing edges are read, and the Calls, References
+    and Imports edges into their symbols from the ``relinked`` files.
+    Resolution reads more than whether a target exists: a ``.py`` shadows its
+    ``.pyi``, and a re-export reads the target module's ``__all__``. So an
+    unchanged file can stop reaching a symbol that survives here, and a
+    re-linked file's edges are checked against what the run re-derived. An
+    edge from a file that was not re-linked is left alone, as nothing
+    re-derived it.
+
+    :param client: The default view's client.
+    :param file_ids: The reindexed files, which held rows before this run.
+    :param relinked: Stored files whose edges into ``file_ids`` this run
+        re-derived (``_cross_file_records``).
+    :param records: Every record the run loads, deduplicated.
+    :returns: Steps for ``change_many``, symbols first.
+    :rtype: list[tuple[str, str, dict]]
+    """
+    nodes = {r["data"]["slug"] for r in records if "type" in r}
+    edges = {(r["edge"], r["from"], r["to"]) for r in records if "edge" in r}
+    sources = sorted(relinked)
+    stale_symbols: set[str] = set()
+    stale_edges: set[tuple[str, str, str]] = set()
+    for start in range(0, len(file_ids), _STALE_READ_FILES):
+        params = {"file_ids": file_ids[start : start + _STALE_READ_FILES]}
+        for row in client.read("code_read.gq", "symbol_ids_in_files", params):
+            if row["slug"] not in nodes:
+                stale_symbols.add(row["slug"])
+        for edge, (read_query, _) in _PRUNED_EDGES.items():
+            for row in client.read("code_read.gq", read_query, params):
+                if (edge, row["src"], row["dst"]) not in edges:
+                    stale_edges.add((edge, row["src"], row["dst"]))
+        for src_start in range(0, len(sources), _STALE_READ_FILES):
+            pair = {
+                **params,
+                "src_ids": sources[src_start : src_start + _STALE_READ_FILES],
+            }
+            for edge, read_query in _RELINKED_EDGES.items():
+                for row in client.read("code_read.gq", read_query, pair):
+                    if (edge, row["src"], row["dst"]) not in edges:
+                        stale_edges.add((edge, row["src"], row["dst"]))
+    steps = [("delete.gq", "delete_symbol", {"id": s}) for s in sorted(stale_symbols)]
+    steps += [
+        ("delete.gq", _PRUNED_EDGES[edge][1], {"from": src, "to": dst})
+        for edge, src, dst in sorted(stale_edges)
+        if src not in stale_symbols and dst not in stale_symbols
+    ]
+    return steps
+
+
 def _edge(edge_type: str, from_id: str, to_id: str) -> dict:
     return {"edge": edge_type, "from": from_id, "to": to_id}
 
@@ -1397,8 +1530,10 @@ def _cross_file_records(
     dropped: set[str],
     relink: Path | None,
     stats: IndexStats,
-) -> list[dict]:
-    """Calls/References edges from these files into other files of the repo.
+) -> tuple[list[dict], list[bridge_module.ExternalUse], set[str]]:
+    """Calls/References edges from these files into other files of the repo,
+    the uses these files make of another repo's names, and the ids of the
+    stored files re-linked to them.
 
     Resolved through each file's imports (:mod:`witan_code.xref`) against
     every file the store holds once this run lands: the ones parsed here, plus
@@ -1406,9 +1541,13 @@ def _cross_file_records(
     against the symbols the load can see, because one edge to a missing node
     fails the whole load (see ``chunking.chunk_records``).
 
-    WHY THE RELINK. Re-indexing a file deletes its symbols, and with them every
-    edge into them from files this run does not touch, so editing a module
-    would silently drop all of its cross-file callers. A caller written before
+    WHY THE RELINK. On a branch view, re-indexing a file deletes its symbols,
+    and with them every edge into them from files this run does not touch, so
+    editing a module would silently drop all of its cross-file callers. The
+    default view keeps a surviving symbol's edges, but a re-linked package
+    entrypoint's re-exports depend on the parsed file's ``__all__``, so its
+    edges into the parsed files are re-derived and the rest pruned
+    (``_stale_row_steps``). A caller written before
     the module it calls has no edge to keep in the first place. With
     ``relink`` set to the git root, the stored files that mention a parsed
     file's module name as a word are parsed again and their edges into the
@@ -1419,6 +1558,13 @@ def _cross_file_records(
     that changed on disk since it was indexed is skipped: its stored symbols no
     longer match a fresh parse, and its own reindex links it. A forced
     full-repo run passes ``None``, since it parses every caller anyway.
+
+    A use of another repo's name is a load of a name imported from a shared
+    package namespace (``bridge_extractors.consumed_package``) whose module is
+    no file of this repo, which is what tells a consumer's
+    ``from mitol.common.utils import now_in_utc`` from ol-django's own. Only
+    the parsed files' uses are returned, since only their stored uses are
+    purged (``bridge.write_bindings``); a re-linked file keeps its own.
     """
     prefix = f"{slug}#"
     batch = {p.path: p for p in parsed_files}
@@ -1486,9 +1632,111 @@ def _cross_file_records(
             if defined(resolved[0], target_id) and defined(parsed.path, origin.id):
                 records.append(_edge("Calls", origin.id, target_id))
                 records.append(_edge("References", origin.id, target_id))
+    records += _reexport_edges(linking, batch, modules, defined, base, slug, existing)
     records = _dedupe(records)
     stats.edges += len(records)
-    return records
+
+    uses: list[bridge_module.ExternalUse] = []
+    for parsed in parsed_files:
+        top_level = _top_level_names(parsed)
+        for line, chain in parsed.name_uses:
+            if chain[0] in top_level:
+                continue
+            binding = parsed.import_bindings[chain[0]]
+            uses.extend(
+                bridge_module.ExternalUse(
+                    file=parsed.path,
+                    line=line,
+                    symbol_id=_symbol_at_line(parsed, line),
+                    target=target,
+                    language=parsed.language,
+                )
+                for target in xref.external_names(chain, binding, modules)
+            )
+    relinked = {p.file_id for p in linking if p.path not in batch}
+    return records, uses, relinked
+
+
+def _reexport_edges(
+    linking: list[ParsedFile],
+    batch: dict[str, ParsedFile],
+    modules: xref.ModuleIndex,
+    defined: Callable[[str, str], bool],
+    base: Path,
+    slug: str,
+    existing: dict[str, _StoredFile],
+) -> list[dict]:
+    """Imports edges from a Python package's ``__init__`` to the definitions
+    it re-exports from its own submodules.
+
+    A re-export is a module-level ``from .sub import name`` or
+    ``from pkg.sub import name`` (``as`` the same name, since an edge cannot
+    carry another), or a star import of the submodule, which takes the
+    submodule's ``exports``. Only a direct submodule of the package counts:
+    that is what makes ``pkg.name`` another name for ``pkg.sub.name``, which
+    ``code_find_references`` matches uses in other repos by. As at runtime,
+    whatever binds a name later wins: another import, a star import of any
+    module of the repo (one outside the repo binds names nothing here knows),
+    or a definition in the ``__init__`` itself. Same batch rule as the Calls
+    edges: an edge between two files this run left alone was never deleted.
+    """
+    exports: dict[str, frozenset[str]] = {}
+
+    def exports_of(rel: str) -> frozenset[str]:
+        """From this run's parse, else from the checkout's copy of the file,
+        whose names ``defined`` then holds to the stored symbols."""
+        if rel not in exports:
+            sub = batch.get(rel)
+            if sub is None:
+                result = _parse_for_index(base / rel, base, slug, existing, force=True)
+                sub = result[0] if result else None
+            exports[rel] = sub.exports if sub else frozenset()
+        return exports[rel]
+
+    prefix = f"{slug}#"
+    edges: list[dict] = []
+    for parsed in linking:
+        if parsed.language != "python" or Path(parsed.path).stem != "__init__":
+            continue
+        package = posixpath.dirname(parsed.path)
+        # Name on the package -> (submodule file, its name there), or None
+        # once something that is not a sibling's definition took the name.
+        bound: dict[str, tuple[str, str] | None] = {}
+        definitions = [
+            (s.start_line, s.name)
+            for s in parsed.symbols
+            if s.kind != "module" and "." not in s.qualified_name
+        ]
+        # Stable, so the names of one import statement keep their order.
+        steps = sorted(
+            [(i.line, i) for i in parsed.module_imports] + definitions,
+            key=lambda step: step[0],
+        )
+        for _, step in steps:
+            if isinstance(step, str):
+                bound[step] = None
+                continue
+            target = modules.find("python", step.module, parsed.path)
+            sibling = (
+                target is not None
+                and posixpath.dirname(target) == package
+                and Path(target).stem != "__init__"
+            )
+            if step.member is None:
+                if target is not None:
+                    bound.update(
+                        (name, (target, name) if sibling else None)
+                        for name in exports_of(target)
+                    )
+            elif sibling and step.member == step.local:
+                bound[step.local] = (target, step.member)
+            else:
+                bound[step.local] = None
+        for target, name in sorted(filter(None, bound.values())):
+            target_id = f"{prefix}{target}::{name}"
+            if (parsed.path in batch or target in batch) and defined(target, target_id):
+                edges.append(_edge("Imports", parsed.file_id, target_id))
+    return edges
 
 
 # The file types xref resolves imports in, for the relink's word search.
@@ -1587,6 +1835,32 @@ def _parse_file(
             parsed.imports.add(_node_text(node, raw))
     if spec.name in xref.LANGUAGES:
         parsed.import_bindings = xref.imports(spec.name, root, raw, rel)
+    if spec.name == "python":
+        # Filtered before the walk, which costs about a quarter of a parse and
+        # finds nothing in a file with no import from the shared namespace.
+        absolute = {
+            name: binding
+            for name, binding in parsed.import_bindings.items()
+            if not binding.module.exact
+            and bridge_extractors.shared_namespace(binding.module.path.split("/")[0])
+        }
+        parsed.name_uses = [
+            (line, chain)
+            for line, chain in xref.name_uses(root, raw, absolute)
+            if bridge_extractors.consumed_package(
+                xref.dotted_name(chain, absolute[chain[0]])
+            )
+        ]
+        parsed.module_imports = xref.module_imports(root, raw, rel)
+        # A star import takes `__all__` when the module declares one, else its
+        # public names. Only defs are symbols here, which is all a reader asks
+        # about; a public name the module itself imported is never one of them.
+        declared = xref.declared_all(root, raw)
+        parsed.exports = (
+            declared
+            if declared is not None
+            else frozenset(n for n in _top_level_names(parsed) if not n.startswith("_"))
+        )
 
     # Cross-repo interface bindings (env vars, packages, endpoint consumers).
     # Attribute each to its enclosing symbol by line containment.

@@ -29,7 +29,7 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token, get_http_headers
 from fastmcp.server.middleware import AuthMiddleware
 from mcp.types import ToolAnnotations
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, StrictInt
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -61,6 +61,7 @@ from witan_core.timeutil import parse_timestamp
 from . import config as cfg_module
 from . import (
     elicit,
+    fanout,
     live_pr,
     merge_bounds,
     merge_report,
@@ -77,6 +78,7 @@ from . import (
 from . import outcome as task_outcome
 from . import repo as repo_module
 from .cli_only import CliOnlyToolsMiddleware
+from .fanout import Harness
 from .graph import (
     OmnigraphClient,
     OmnigraphConflict,
@@ -195,6 +197,9 @@ cfg = cfg_module.load()
 rank_cfg = cfg_module.load_rank_config()
 scan_cfg = cfg_module.load_scan_config()
 identity_cfg = cfg_module.load_identity_config()
+# Resolved here so a bad lease length fails the server's start, not its first
+# claim or readiness read.
+readiness.claim_lease_seconds()
 _ensure_graph(cfg.graph_uri)
 # Scanning first, so the screen classifies the text that is stored after any
 # redaction.
@@ -869,8 +874,7 @@ _KIND_PREFIX = {
 
 # Advisory-claim lease lives in ``readiness`` (shared with the context hook so
 # the injected "Ready Tasks" list and ``task_ready`` agree). Re-exported under
-# the historical names for the in-module call sites.
-_CLAIM_LEASE_SECONDS = readiness.CLAIM_LEASE_SECONDS
+# the historical name for the in-module call sites.
 _lease_expired = readiness.lease_expired
 
 # A task can be held (in_progress, lease not expired) with no assignee on
@@ -927,7 +931,8 @@ def _claim_holder(assignee: str | None = None, session_id: str | None = None) ->
     through the CLI proxy) has to pass its own.
 
     The environment is still consulted as the local-stdio fallback, via
-    ``session_state.current_session_id`` (``$CLAUDE_SESSION_ID``, else
+    ``session_state.claim_session_id`` (``$WITAN_SESSION_ID``, which a
+    runner sets per worker slot, else ``$CLAUDE_SESSION_ID``, else
     ``$PI_SESSION_ID``, else ``$CODEX_SESSION_ID``; Pi and Codex export theirs
     only to the commands their shell tools run, not to the MCP servers they
     launch, so under either the explicit argument is the path that works). The id is
@@ -943,7 +948,7 @@ def _claim_holder(assignee: str | None = None, session_id: str | None = None) ->
     if assignee:
         return assignee
     identity = _current_author()
-    session = session_state.current_session_id(session_id)
+    session = session_state.claim_session_id(session_id)
     suffix = _session_suffix(session)
     return f"{identity}#{suffix}" if suffix else identity
 
@@ -1020,7 +1025,7 @@ def _lease_expiry(lease_started_at: str | None) -> str | None:
         started = parse_timestamp(lease_started_at)
     except (ValueError, TypeError):
         return None
-    return (started + timedelta(seconds=readiness.CLAIM_LEASE_SECONDS)).isoformat()
+    return (started + timedelta(seconds=readiness.claim_lease_seconds())).isoformat()
 
 
 def _claim_remedy(slug: str, held_by: str, lease_started_at: str | None) -> str:
@@ -4258,7 +4263,7 @@ def _log_session(session_id: str | None) -> str | None:
     lines then share, in ``client_instance`` on both.
     """
     return (
-        _session_suffix(session_state.current_session_id(session_id))
+        _session_suffix(session_state.claim_session_id(session_id))
         or _log_client_instance()
     )
 
@@ -5596,6 +5601,28 @@ def _code_branch_steps(
 
 WorkflowPhase = Literal["discovery", "spec", "implementation", "delivery"]
 WorkflowStatus = Literal["active", "completed", "abandoned"]
+# How a runner drives a fan-out session: one prompt run to completion, a
+# continuation of an earlier harness session by its ref, or a two-way session
+# that takes input while it runs.
+SessionMode = Literal["oneshot", "resume", "live"]
+# Where a fan-out session's process is. Whether the task got done is the task's
+# outcome, not this: `exited` only says the harness stopped on its own.
+SessionState = Literal["starting", "running", "exited", "crashed", "cancelled"]
+_TERMINAL_SESSION_STATES = frozenset({"exited", "crashed", "cancelled"})
+# A fan-out session's runner-owned columns, each set by its own
+# `update_workflow_session_<field>` mutation (`_fanout_steps`).
+_FANOUT_FIELDS = (
+    "task_slug",
+    "runner",
+    "harness",
+    "mode",
+    "harness_session_ref",
+    "host",
+    "cwd",
+    "state",
+    "event_log",
+    "attach_endpoint",
+)
 
 _PHASE_ORDER = {"discovery": 0, "spec": 1, "implementation": 2, "delivery": 3}
 
@@ -5651,7 +5678,8 @@ def _active_session_slug() -> str | None:
 
     Reads the handle stored locally under the agent session id
     (``session_state.current_session_id``: ``$CLAUDE_SESSION_ID``, else
-    ``$PI_SESSION_ID``, else ``$CODEX_SESSION_ID``). Fails soft on
+    ``$PI_SESSION_ID``, else ``$CODEX_SESSION_ID``, else
+    ``$WITAN_SESSION_ID``). Fails soft on
     any missing-env/read/parse error — provenance is best-effort and must never
     block a memory write.
 
@@ -5677,6 +5705,10 @@ def workflow_project_create(
     tags: list[str] | None = None,
     preauthorized: list[str] | None = None,
     reserved_decisions: list[str] | None = None,
+    fanout_enabled: bool | None = None,
+    fanout_concurrency: StrictInt | None = None,
+    fanout_harnesses: list[Harness] | None = None,
+    fanout_labels: list[str] | None = None,
 ) -> dict:
     """
     Create a new workflow project to track an engineering objective.
@@ -5713,7 +5745,25 @@ def workflow_project_create(
     reserved_decisions:
         Decisions kept for a human, e.g. ``"merging to main"``. Collect these
         into one list for the user rather than acting or asking one by one.
+    fanout_enabled:
+        Let ``witan runner`` processes claim this project's ready tasks. Off
+        unless set; a runner never claims from a project without it.
+    fanout_concurrency:
+        Most runner-claimed tasks in flight at once, across all runners. At
+        least 1; unset reads as 1.
+    fanout_harnesses:
+        Harnesses a runner may start for this project's tasks; unset allows
+        any.
+    fanout_labels:
+        Labels a runner must advertise to claim from this project, e.g.
+        ``docker`` or ``gpu``.
     """
+    policy = fanout.validated(
+        enabled=fanout_enabled,
+        concurrency=fanout_concurrency,
+        harnesses=fanout_harnesses,
+        labels=fanout_labels,
+    )
     now = now_iso()
     author = _current_author()
     repo_set = _merge_repos(repos, repo_module.detect())
@@ -5752,6 +5802,11 @@ def workflow_project_create(
             "github_pr": None,
             **_envelope_write("preauthorized", preauthorized, author),
             **_envelope_write("reserved_decisions", reserved_decisions, author),
+            **dict.fromkeys(fanout.FIELDS),
+            **policy,
+            "fanout_set_by": author
+            if any(v is not None for v in policy.values())
+            else None,
             "created_at": now,
             "updated_at": now,
         },
@@ -5779,6 +5834,10 @@ def workflow_project_get(slug: str) -> dict | None:
     not act on ``reserved_decisions``, whoever set them, but collect them into
     one list for the user. Neither overrides a permission prompt, the user's
     in-session instructions, or a repo's AGENTS.md.
+
+    ``fanout_enabled``, ``fanout_concurrency``, ``fanout_harnesses`` and
+    ``fanout_labels`` are the fan-out policy runners read (see
+    ``workflow_project_create``); ``fanout_set_by`` names who last changed it.
 
     ``blocked_by`` lists projects that must complete first, and ``blockers``
     resolves each to ``{slug, title, status, phase}``. ``blocks`` lists the
@@ -5930,6 +5989,8 @@ def workflow_project_status(slug: str) -> dict | None:
                 "reserved_decisions",
                 "preauthorized_set_by",
                 "reserved_decisions_set_by",
+                *fanout.FIELDS,
+                "fanout_set_by",
                 # How old the project's text is, for a reader resuming from it.
                 "updated_at",
             )
@@ -5950,6 +6011,7 @@ def workflow_project_list(
     ready: bool = False,
     query: str | None = None,
     all_repos: bool = False,
+    fanout_enabled: bool = False,
 ) -> list[dict]:
     """
     List workflow projects, optionally filtered by repo, status, and phase, or
@@ -5974,6 +6036,9 @@ def workflow_project_list(
         Free-text search query.
     all_repos:
         List every repo's projects.
+    fanout_enabled:
+        Only active projects with fan-out enabled, the ones a runner may
+        claim from.
     """
     detected_repo = _scope(repo, all_repos)
 
@@ -6000,6 +6065,9 @@ def workflow_project_list(
             r["slug"]: r.get("status", "active") for r in rows
         }
         rows = [r for r in rows if _project_is_ready(r, status_cache)]
+
+    if fanout_enabled:
+        rows = fanout.enabled_projects(rows)
 
     return rows[:_SEARCH_LIMIT] if query else rows
 
@@ -6039,6 +6107,10 @@ def workflow_project_update(
     reserved_decisions: list[str] | None = None,
     add_blocked_by: list[str] | None = None,
     remove_blocked_by: list[str] | None = None,
+    fanout_enabled: bool | None = None,
+    fanout_concurrency: StrictInt | None = None,
+    fanout_harnesses: list[Harness] | None = None,
+    fanout_labels: list[str] | None = None,
 ) -> dict | None:
     """
     Correct a project's metadata after creation, or change what blocks it.
@@ -6083,7 +6155,22 @@ def workflow_project_update(
         ``wp-`` slugs that must complete before this project can begin.
     remove_blocked_by:
         ``wp-`` slugs to drop from ``blocked_by``.
+    fanout_enabled:
+        Turn runner fan-out on or off for this project.
+    fanout_concurrency:
+        Most runner-claimed tasks in flight at once, across all runners; at
+        least 1.
+    fanout_harnesses:
+        Replaces the allowed harnesses; ``[]`` clears, which allows any.
+    fanout_labels:
+        Replaces the labels a runner must advertise; ``[]`` clears.
     """
+    policy = fanout.validated(
+        enabled=fanout_enabled,
+        concurrency=fanout_concurrency,
+        harnesses=fanout_harnesses,
+        labels=fanout_labels,
+    )
     # Phase stays with workflow_project_advance so every transition passes its
     # ordering check (going backwards asks first); `completed` stays with
     # workflow_project_complete, which seals a corpus trace with a narrative.
@@ -6123,17 +6210,26 @@ def workflow_project_update(
         ),
         "updated_at": now,
     }
-    # The envelope lists and `blocked_by` are written only when passed, each by
-    # its own mutation, so a call that changes one of them never rewrites the
-    # others from a stale `current`: that would restore a grant another session
-    # just revoked, or drop a reservation it just added. The general fields are
-    # skipped on a call that touches only those lists for the same reason.
+    # The envelope lists, the fan-out fields and `blocked_by` are written only
+    # when passed, each by its own mutation, so a call that changes one of them
+    # never rewrites the others from a stale `current`: that would restore a
+    # grant another session just revoked, drop a reservation it just added, or
+    # turn fan-out back on. The general fields are skipped on a call that
+    # touches only those for the same reason.
     # `blocked_by` itself is still read-modify-write from `current`, so two
     # concurrent `add_blocked_by` calls can drop one entry (the edge survives);
     # the removed `workflow_project_block` had the same race.
-    lists_only = any(
-        v is not None
-        for v in (preauthorized, reserved_decisions, add_blocked_by, remove_blocked_by)
+    lists_only = (
+        bool(policy)
+        or any(
+            v is not None
+            for v in (
+                preauthorized,
+                reserved_decisions,
+                add_blocked_by,
+                remove_blocked_by,
+            )
+        )
     ) and all(
         v is None
         for v in (
@@ -6172,6 +6268,19 @@ def workflow_project_update(
                     },
                 )
             )
+    steps += [
+        (
+            "mutations.gq",
+            f"update_workflow_project_{key}",
+            {
+                "slug": slug,
+                key: value,
+                "fanout_set_by": _current_author(),
+                "updated_at": now,
+            },
+        )
+        for key, value in policy.items()
+    ]
     # The engine refuses a body that mixes deletes with inserts and updates,
     # so the edge deletes go first, in their own commit. A failure between the
     # two leaves `blocked_by` still naming the blocker, and a retry finds no
@@ -6983,6 +7092,25 @@ def _dedupe_open_sessions(
     return canonical["slug"], canonical.get("started_at") or started_at
 
 
+def _fanout_steps(slug: str, changes: dict) -> list[_Step]:
+    """One ``update_workflow_session_<field>`` step per fan-out field in
+    ``changes`` that is not ``None``.
+
+    Writing only the given fields, rather than a whole row merged over a read,
+    means a field another writer set since (an end's ``crashed``) is never
+    overwritten with the value read before it.
+    """
+    return [
+        (
+            "mutations.gq",
+            f"update_workflow_session_{field}",
+            {"slug": slug, field: value},
+        )
+        for field, value in changes.items()
+        if value is not None
+    ]
+
+
 @_tool(WRITE_IDEMPOTENT)
 def workflow_session_start(
     project_slug: str,
@@ -6992,6 +7120,15 @@ def workflow_session_start(
     branch: str | None = None,
     tags: list[str] | None = None,
     all_repos: bool = False,
+    task_slug: str | None = None,
+    runner: str | None = None,
+    harness: str | None = None,
+    mode: SessionMode | None = None,
+    harness_session_ref: str | None = None,
+    host: str | None = None,
+    cwd: str | None = None,
+    state: SessionState | None = None,
+    event_log: str | None = None,
 ) -> dict:
     """
     Link the current agent session to a workflow project.
@@ -7003,9 +7140,13 @@ def workflow_session_start(
 
     Re-entrant: while the session for this (``project_slug``, ``session_id``)
     is open, a repeat returns the same handle with ``existed: true``, merging
-    any new ``repo`` and ``tags``; ``phase`` stays as first set. After it
-    ends, the same ``session_id`` starts a fresh session. Also links your
-    branch to the project when a repo and branch are known.
+    any new ``repo``, ``tags`` and fan-out fields; ``phase`` stays as first
+    set. After it ends, the same ``session_id`` starts a fresh session. Also
+    links your branch to the project when a repo and branch are known.
+
+    ``task_slug`` through ``event_log`` are for a ``witan runner`` starting a
+    session to work one task; an agent linking its own session omits them.
+    ``workflow_session_update`` changes them while the session runs.
 
     Parameters
     ----------
@@ -7024,6 +7165,29 @@ def workflow_session_start(
         Optional tags.
     all_repos:
         Record the session under no repo; see instructions.
+    task_slug:
+        The ``tk-`` task a runner started this session to work.
+    runner:
+        A label for the runner and slot that launched the session. Not a
+        hostname; ``host`` is.
+    harness:
+        The coding harness running it, e.g. ``claude`` or ``pi``.
+    mode:
+        ``oneshot`` (one prompt run to completion), ``resume`` (continues an
+        earlier harness session) or ``live`` (takes input while running).
+    harness_session_ref:
+        The harness's own session id, which resumes it on the same host.
+    host:
+        Hostname the harness runs on. A harness keeps its sessions per host,
+        so only this host can resume the session.
+    cwd:
+        The worktree path the harness runs in. A harness also keeps its
+        sessions per working directory, so a resume has to run here.
+    state:
+        Where the session's process is: ``starting``, ``running``, or
+        ``exited``/``crashed``/``cancelled`` once it stopped.
+    event_log:
+        Path or URI of the session's JSONL event log on the runner's host.
     """
     # The handle is the only thing tying start to end: the protocol carries no
     # session state and consecutive calls may land on different replicas, which
@@ -7035,6 +7199,17 @@ def workflow_session_start(
     now = now_iso()
     detected_repo = _scope(repo, all_repos)
     existing = _open_session_for_key(project_slug, session_id)
+    fanout = {
+        "task_slug": task_slug,
+        "runner": runner,
+        "harness": harness,
+        "mode": mode,
+        "harness_session_ref": harness_session_ref,
+        "host": host,
+        "cwd": cwd,
+        "state": state,
+        "event_log": event_log,
+    }
 
     # ONE commit for everything this call writes. Each of the four writes below
     # used to be its own `mutate` — insert+edge, the project's repo set, the
@@ -7063,6 +7238,16 @@ def workflow_session_start(
                     {"slug": slug, "repo": merged_repo, "tags": merged_tags or None},
                 )
             )
+        # Only the fields this call changes, so a retry cannot write back a
+        # field an end recorded after `existing` was read.
+        steps += _fanout_steps(
+            slug,
+            {
+                field: value
+                for field, value in fanout.items()
+                if value != existing.get(field)
+            },
+        )
         phase = existing.get("phase") or phase
         started_at = existing.get("started_at") or now
     else:
@@ -7082,6 +7267,7 @@ def workflow_session_start(
                     "author": _current_author(),
                     "tags": tags,
                     "started_at": now,
+                    **fanout,
                 },
             ),
             (
@@ -7147,12 +7333,65 @@ def workflow_session_start(
     return handle
 
 
+@_tool(DESTRUCTIVE_IDEMPOTENT)
+def workflow_session_update(
+    session_slug: str,
+    state: SessionState | None = None,
+    harness_session_ref: str | None = None,
+    event_log: str | None = None,
+) -> dict:
+    """
+    Record a running fan-out session's progress.
+
+    For a ``witan runner``: the harness's process changes state and reports its
+    own session id after ``workflow_session_start`` has already been called.
+    Only the fields passed change; omitted ones keep their stored value.
+    ``host`` and ``cwd`` are set by ``workflow_session_start`` only, since a
+    session cannot move hosts or worktrees. Works on an ended session too, since a Stop hook may close the session
+    before its runner sees the process exit. Returns the session's fan-out
+    fields as stored after the update.
+
+    Parameters
+    ----------
+    session_slug:
+        The ``ws-`` slug returned by ``workflow_session_start``.
+    state:
+        ``starting``, ``running``, ``exited``, ``crashed`` or ``cancelled``.
+    harness_session_ref:
+        The harness's own session id, once the harness has reported it.
+    event_log:
+        Path or URI of the session's JSONL event log on the runner's host.
+    """
+    # Write first, read after: the read only reports what is stored, so no
+    # field is ever written back from it.
+    steps = _fanout_steps(
+        session_slug,
+        {
+            "state": state,
+            "harness_session_ref": harness_session_ref,
+            "event_log": event_log,
+        },
+    )
+    if steps:
+        client.change_many(steps)
+    rows = client.read("read.gq", "get_workflow_session_fanout", {"slug": session_slug})
+    if not rows:
+        raise MissingReference(
+            "workflow_session_update", "WorkflowSession", session_slug
+        )
+    return {
+        "session_slug": session_slug,
+        **{field: rows[0].get(field) for field in _FANOUT_FIELDS},
+    }
+
+
 @_tool(DESTRUCTIVE)
 def workflow_session_end(
     session_slug: str,
     summary: str,
     tools_used: list[str] | None = None,
     files_changed: list[str] | None = None,
+    state: SessionState | None = None,
 ) -> dict:
     """
     Close the current session with a summary of work accomplished.
@@ -7182,19 +7421,33 @@ def workflow_session_end(
         List of tool names used. e.g. ``["Edit", "Bash", "Read"]``.
     files_changed:
         List of file paths modified in this session.
+    state:
+        For a fan-out session, how its process stopped: ``exited``,
+        ``crashed`` or ``cancelled``. Omit it to leave the state as it is.
     """
     now = now_iso()
-    client.change(
-        "mutations.gq",
-        "update_workflow_session_end",
-        {
-            "slug": session_slug,
-            "summary": summary,
-            "tools_used": tools_used,
-            "files_changed": files_changed,
-            "ended_at": now,
-        },
-    )
+    steps: list[_Step] = [
+        (
+            "mutations.gq",
+            "update_workflow_session_end",
+            {
+                "slug": session_slug,
+                "summary": summary,
+                "tools_used": tools_used,
+                "files_changed": files_changed,
+                "ended_at": now,
+            },
+        )
+    ]
+    if state is not None:
+        if state not in _TERMINAL_SESSION_STATES:
+            msg = (
+                f"workflow_session_end: state must be one of "
+                f"{sorted(_TERMINAL_SESSION_STATES)}, got {state!r}"
+            )
+            raise ValueError(msg)
+        steps += _fanout_steps(session_slug, {"state": state})
+    client.change_many(steps)
 
     # Drop the local handle so the Stop hook doesn't re-close this session.
     # Local-stdio only — a deployed replica would be scanning its own container's
@@ -7251,6 +7504,7 @@ def workflow_session_list(
     open_only: bool = False,
     include_superseded: bool = False,
     since: str | None = None,
+    task_slug: str | None = None,
 ) -> list[dict]:
     """
     List workflow sessions, newest last.
@@ -7271,6 +7525,9 @@ def workflow_session_list(
     since:
         ISO timestamp: sessions that ended at or after it, plus every open
         one. An unparseable value, ``""`` included, raises ``ValueError``.
+    task_slug:
+        Restrict to the sessions a runner started to work this ``tk-`` task,
+        with their fan-out fields. Combines with ``project_slug``.
     """
     # An open session inflates the trace's session_count, adds its phase with
     # nothing recorded, and cannot extend `duration` (max(ended_at)). `since`
@@ -7283,7 +7540,17 @@ def workflow_session_list(
     # "unparseable values raise" promise exists to rule out. Omitted stays
     # omitted; supplied-and-empty is a bad value and says so.
     since_at = _parse_since(since) if since is not None else None
-    if project_slug:
+    if task_slug:
+        # Filters ON task_slug, so put the column back as the project branch
+        # below does for project_slug.
+        rows = [
+            {**r, "task_slug": task_slug}
+            for r in client.read(
+                "read.gq", "list_sessions_by_task", {"task_slug": task_slug}
+            )
+            if not project_slug or r["project_slug"] == project_slug
+        ]
+    elif project_slug:
         rows = client.read(
             "read.gq", "list_sessions_by_project", {"project_slug": project_slug}
         )
@@ -7337,7 +7604,7 @@ def _with_lease_flag(row: dict) -> dict:
     and the board reading `task_ready` can never disagree.
 
     Deriving it in the browser was the alternative and it drifts: the lease
-    window is `readiness.CLAIM_LEASE_SECONDS`, and a client copy of that
+    window is `readiness.claim_lease_seconds()`, and a client copy of that
     constant goes stale the day the server's changes. Inferring it from
     `task_ready` membership does not work either — an `in_progress` task whose
     lease lapsed while it still has an open blocker never appears in Ready
@@ -8573,7 +8840,8 @@ async def task_claim(
 
     Call it before starting a ready task so others see it is taken.
     Re-calling renews the lease; an expired lease makes the task reclaimable.
-    Returns ``{"claimed": true, ...}``, or ``{"claimed": false, "reason":
+    Returns ``{"claimed": true, "lease_seconds": ..., ...}`` (renew before
+    ``lease_seconds`` pass), or ``{"claimed": false, "reason":
     ...}`` when the task is closed, blocked, held (``held``/``lost_race``), or
     the graph stayed too busy (``contention``, safe to retry).
 
@@ -8762,6 +9030,9 @@ async def task_claim(
         "claimed_at": now,
         "qualified": _is_qualified(holder),
         "stole": bool(held and not own),
+        # The server's configured lease, so a client renewing it derives its
+        # schedule from this rather than a copy of the default.
+        "lease_seconds": readiness.claim_lease_seconds(),
     }
     # The moment an agent starts a task is the one call every agent makes, so
     # relevant memories arrive here without anyone deciding to look. A renewal

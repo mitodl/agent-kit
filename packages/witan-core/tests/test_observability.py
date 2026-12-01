@@ -390,7 +390,7 @@ def test_sentry_breadcrumbs_include_debug_records(monkeypatch):
     # would silently drop every DEBUG-level exc_info=True call this codebase
     # makes for expected, already-handled failures (see configure_sentry's
     # docstring) rather than turning them into breadcrumbs. configure_sentry
-    # must pass level=DEBUG explicitly to override that default.
+    # must pass breadcrumb_level=DEBUG explicitly to override that default.
     import sentry_sdk
 
     monkeypatch.setenv("SENTRY_DSN", _VALID_DSN)
@@ -422,6 +422,53 @@ def test_only_a_dropped_otlp_batch_is_kept_out_of_sentry(
     assert [e["logentry"]["formatted"] for e in sentry_events] == [
         f"Failed to export {batch} batch code: 401, reason: denied"
     ]
+
+
+def test_frame_locals_naming_a_client_address_or_cookie_are_scrubbed(sentry_events):
+    # sentry-sdk 2's default EventScrubber filtered these; 3's built-in
+    # denylist does not, so configure_sentry adds them.
+    def handler():
+        remote_addr = ip_address = x_forwarded_for = x_real_ip = "203.0.113.7"
+        cookie = "c=1"
+        api_token = "t"
+        harmless = "kept"
+        raise RuntimeError(
+            remote_addr,
+            ip_address,
+            x_forwarded_for,
+            x_real_ip,
+            cookie,
+            api_token,
+            harmless,
+        )
+
+    try:
+        handler()
+    except RuntimeError:
+        logging.getLogger("test").exception("handler failed")
+    (event,) = sentry_events
+    frame_vars = event["exception"]["values"][-1]["stacktrace"]["frames"][-1]["vars"]
+    scrubbed = {k for k, v in frame_vars.items() if v == "'[Filtered]'"}
+    assert scrubbed == {
+        "remote_addr",
+        "ip_address",
+        "x_forwarded_for",
+        "x_real_ip",
+        "cookie",
+        "api_token",
+    }
+    assert frame_vars["harmless"] == "'kept'"
+
+
+def test_request_cookies_are_not_collected(sentry_events):
+    # sentry-sdk 2 attached request cookies only with send_default_pii on. A
+    # denylist or an empty allowlist would still send every cookie's name.
+    import sentry_sdk
+    from sentry_sdk.data_collection import _apply_key_value_collection_filtering
+
+    behaviour = sentry_sdk.get_client().options["data_collection"]["cookies"]
+    cookies = {"sessionid": "s", "theme": "dark", "_ga": "GA1.2.3"}
+    assert _apply_key_value_collection_filtering(cookies, behaviour) == {}
 
 
 # ── The configured handler must late-bind sys.stderr ────────────────────────

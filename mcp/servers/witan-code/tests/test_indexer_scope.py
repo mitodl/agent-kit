@@ -352,6 +352,8 @@ def test_a_batch_of_edits_is_one_delete_and_one_load(tmp_path, monkeypatch):
         [src / "a.py", src / "b.py", src / "gone.py", src / "new.py"], config=cfg
     )
 
+    # These edits drop no symbol, so the default view has nothing to prune
+    # after its load, and the only delete is gone.py's purge.
     assert writes == ["change_many", "load_batch"]
     assert (stats.indexed, stats.purged) == (3, 1)
     assert _files(store, cfg) == {"a.py", "b.py", "c.py", "new.py"}

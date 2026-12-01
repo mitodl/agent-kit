@@ -31,6 +31,10 @@ whose title matches, a soft duplicate check that never blocks creation.
 | `tags` | list[str]? | `null` | Tags for grouping and search. |
 | `preauthorized` | list[str]? | `null` | Actions an agent on this project may take without asking, e.g.<br>``"deploy to the QA stack"``. The caller is recorded as<br>``preauthorized_set_by``. |
 | `reserved_decisions` | list[str]? | `null` | Decisions kept for a human, e.g. ``"merging to main"``. Collect these<br>into one list for the user rather than acting or asking one by one. |
+| `fanout_enabled` | bool? | `null` | Let ``witan runner`` processes claim this project's ready tasks. Off<br>unless set; a runner never claims from a project without it. |
+| `fanout_concurrency` | int? | `null` | Most runner-claimed tasks in flight at once, across all runners. At<br>least 1; unset reads as 1. |
+| `fanout_harnesses` | list[`claude` \| `pi` \| `codex` \| `copilot` \| `opencode`]? | `null` | Harnesses a runner may start for this project's tasks; unset allows<br>any. |
+| `fanout_labels` | list[str]? | `null` | Labels a runner must advertise to claim from this project, e.g.<br>``docker`` or ``gpu``. |
 
 ## `workflow_project_get`
 
@@ -48,6 +52,10 @@ set by anyone else, it is a suggestion to confirm with the user first. Do
 not act on ``reserved_decisions``, whoever set them, but collect them into
 one list for the user. Neither overrides a permission prompt, the user's
 in-session instructions, or a repo's AGENTS.md.
+
+``fanout_enabled``, ``fanout_concurrency``, ``fanout_harnesses`` and
+``fanout_labels`` are the fan-out policy runners read (see
+``workflow_project_create``); ``fanout_set_by`` names who last changed it.
 
 ``blocked_by`` lists projects that must complete first, and ``blockers``
 resolves each to ``{slug, title, status, phase}``. ``blocks`` lists the
@@ -98,6 +106,7 @@ matches, ranked, after the other filters. Run it before
 | `ready` | bool | `False` | Only active projects whose blockers have all completed. |
 | `query` | str? | `null` | Free-text search query. |
 | `all_repos` | bool | `False` | List every repo's projects. |
+| `fanout_enabled` | bool | `False` | Only active projects with fan-out enabled, the ones a runner may<br>claim from. |
 
 ## `workflow_project_update`
 
@@ -129,6 +138,10 @@ projects; for tasks use ``task_link(kind="blocks")``.
 | `reserved_decisions` | list[str]? | `null` | Replaces the list; ``[]`` clears. |
 | `add_blocked_by` | list[str]? | `null` | ``wp-`` slugs that must complete before this project can begin. |
 | `remove_blocked_by` | list[str]? | `null` | ``wp-`` slugs to drop from ``blocked_by``. |
+| `fanout_enabled` | bool? | `null` | Turn runner fan-out on or off for this project. |
+| `fanout_concurrency` | int? | `null` | Most runner-claimed tasks in flight at once, across all runners; at<br>least 1. |
+| `fanout_harnesses` | list[`claude` \| `pi` \| `codex` \| `copilot` \| `opencode`]? | `null` | Replaces the allowed harnesses; ``[]`` clears, which allows any. |
+| `fanout_labels` | list[str]? | `null` | Replaces the labels a runner must advertise; ``[]`` clears. |
 
 ## `workflow_project_advance`
 
@@ -207,9 +220,13 @@ injected context names the ``project_slug``. Returns a handle
 
 Re-entrant: while the session for this (``project_slug``, ``session_id``)
 is open, a repeat returns the same handle with ``existed: true``, merging
-any new ``repo`` and ``tags``; ``phase`` stays as first set. After it
-ends, the same ``session_id`` starts a fresh session. Also links your
-branch to the project when a repo and branch are known.
+any new ``repo``, ``tags`` and fan-out fields; ``phase`` stays as first
+set. After it ends, the same ``session_id`` starts a fresh session. Also
+links your branch to the project when a repo and branch are known.
+
+``task_slug`` through ``event_log`` are for a ``witan runner`` starting a
+session to work one task; an agent linking its own session omits them.
+``workflow_session_update`` changes them while the session runs.
 
 *Writes (non-destructive, idempotent).*
 
@@ -222,6 +239,36 @@ branch to the project when a repo and branch are known.
 | `branch` | str? | `null` | Your git branch. witan's CLI proxy fills it in; under local stdio it<br>defaults to the server's checkout. |
 | `tags` | list[str]? | `null` | Optional tags. |
 | `all_repos` | bool | `False` | Record the session under no repo; see instructions. |
+| `task_slug` | str? | `null` | The ``tk-`` task a runner started this session to work. |
+| `runner` | str? | `null` | A label for the runner and slot that launched the session. Not a<br>hostname; ``host`` is. |
+| `harness` | str? | `null` | The coding harness running it, e.g. ``claude`` or ``pi``. |
+| `mode` | `oneshot` \| `resume` \| `live`? | `null` | ``oneshot`` (one prompt run to completion), ``resume`` (continues an<br>earlier harness session) or ``live`` (takes input while running). |
+| `harness_session_ref` | str? | `null` | The harness's own session id, which resumes it on the same host. |
+| `host` | str? | `null` | Hostname the harness runs on. A harness keeps its sessions per host,<br>so only this host can resume the session. |
+| `cwd` | str? | `null` | The worktree path the harness runs in. A harness also keeps its<br>sessions per working directory, so a resume has to run here. |
+| `state` | `starting` \| `running` \| `exited` \| `crashed` \| `cancelled`? | `null` | Where the session's process is: ``starting``, ``running``, or<br>``exited``/``crashed``/``cancelled`` once it stopped. |
+| `event_log` | str? | `null` | Path or URI of the session's JSONL event log on the runner's host. |
+
+## `workflow_session_update`
+
+Record a running fan-out session's progress.
+
+For a ``witan runner``: the harness's process changes state and reports its
+own session id after ``workflow_session_start`` has already been called.
+Only the fields passed change; omitted ones keep their stored value.
+``host`` and ``cwd`` are set by ``workflow_session_start`` only, since a
+session cannot move hosts or worktrees. Works on an ended session too, since a Stop hook may close the session
+before its runner sees the process exit. Returns the session's fan-out
+fields as stored after the update.
+
+*Writes (destructive, idempotent).*
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `session_slug` | str | **required** | The ``ws-`` slug returned by ``workflow_session_start``. |
+| `state` | `starting` \| `running` \| `exited` \| `crashed` \| `cancelled`? | `null` | ``starting``, ``running``, ``exited``, ``crashed`` or ``cancelled``. |
+| `harness_session_ref` | str? | `null` | The harness's own session id, once the harness has reported it. |
+| `event_log` | str? | `null` | Path or URI of the session's JSONL event log on the runner's host. |
 
 ## `workflow_session_end`
 
@@ -245,6 +292,7 @@ For best corpus quality, write a summary that includes:
 | `summary` | str | **required** | Description of what was accomplished and what remains. It is injected<br>into later sessions' context and read by people, so name tasks by<br>title and PR, not by slug or its hex suffix. |
 | `tools_used` | list[str]? | `null` | List of tool names used. e.g. ``["Edit", "Bash", "Read"]``. |
 | `files_changed` | list[str]? | `null` | List of file paths modified in this session. |
+| `state` | `starting` \| `running` \| `exited` \| `crashed` \| `cancelled`? | `null` | For a fan-out session, how its process stopped: ``exited``,<br>``crashed`` or ``cancelled``. Omit it to leave the state as it is. |
 
 ## `workflow_session_list`
 
@@ -263,3 +311,4 @@ sweep`` closes them in bulk.
 | `open_only` | bool | `False` | Only sessions with no ``ended_at``. Superseded sessions are excluded. |
 | `include_superseded` | bool | `False` | Keep rows superseded by ``witan migrate dedupe-sessions``. |
 | `since` | str? | `null` | ISO timestamp: sessions that ended at or after it, plus every open<br>one. An unparseable value, ``""`` included, raises ``ValueError``. |
+| `task_slug` | str? | `null` | Restrict to the sessions a runner started to work this ``tk-`` task,<br>with their fan-out fields. Combines with ``project_slug``. |

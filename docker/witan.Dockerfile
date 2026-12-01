@@ -58,10 +58,10 @@ ARG WITAN_HTTP_API_CONTRACTS=0.14,0.13
 # label. `just bump witan-council` rewrites it (a [[tool.bumpversion.files]]
 # entry in mcp/servers/witan/pyproject.toml) and `just check-versions` fails
 # when it disagrees, so don't edit it by hand.
-ARG WITAN_VERSION=0.54.0
+ARG WITAN_VERSION=0.55.0
 
 # ── Fetch the pinned omnigraph CLI binary (checksum-verified) ─────────────────
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS omnigraph-fetch
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS omnigraph-fetch
 ARG OMNIGRAPH_VERSION
 ARG OMNIGRAPH_RELEASE_TAG
 ARG OMNIGRAPH_SHA256_X86_64
@@ -124,7 +124,7 @@ RUN mkdir -p /witan && npm run build
 
 # ── Build the relocatable venv from the uv workspace ──────────────────────────
 FROM python:${PYTHON_VERSION}-slim-trixie AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /uvx /usr/local/bin/
 
 # build-essential is insurance for any dependency that ships only an sdist; the
 # runtime stage discards it. UV_PYTHON_DOWNLOADS=never keeps uv on the image's

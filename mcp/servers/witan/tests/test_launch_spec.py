@@ -135,8 +135,19 @@ def test_a_task_spec_has_every_field_a_client_runs(folders):
     # The warning advises a session id, and a bare launch claim is the intent.
     assert "warning" not in spec["claim"]
     assert spec["claim"]["claimed_at"] == _CLAIMED["claimed_at"]
-    # No session id travels down (ADR 0012, "Why the spec carries no session id").
-    assert "WITAN_SESSION_ID" not in json.dumps(spec)
+    # No session id travels down (ADR 0012, "Why the spec carries no session
+    # id"): the runner's per-slot variable is only ever stripped.
+    assert "WITAN_SESSION_ID" not in json.dumps(spec["env"])
+    assert "WITAN_SESSION_ID" in spec["unset_env"]
+
+
+def test_the_prompt_states_the_lease_the_server_reported(folders):
+    """A deployment sets its own lease; the launcher's process has no copy."""
+    here, _ = folders
+    claim = {**_CLAIMED, "lease_seconds": 7200}
+    spec = _spec(_Fake(task=_task(), claim=claim), folders=[here])
+
+    assert "lapses after 120 minutes" in spec["prompt"]
 
 
 def test_the_local_store_unsets_the_target_and_a_named_one_pins_it(folders):
@@ -237,6 +248,25 @@ def test_handoff_only_when_the_editor_env_resolves_what_the_spec_does(
     )
     monkeypatch.setenv("WITAN_REPO", REPO)
     assert _spec(fake, folders=[here], claim=False)["handoff"] is False
+
+
+def test_handoff_reads_the_editor_env_it_is_given_over_its_own(folders, monkeypatch):
+    """The language server passes the editor's environment, which can differ
+    from the one it runs under."""
+    here, _ = folders
+    fake = _Fake(task=_task(), claim=_CLAIMED)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/somewhere/else")
+
+    clean = _spec(fake, folders=[here], claim=False, editor_environ={})
+    assert clean["handoff"] is True
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    overridden = _spec(
+        fake,
+        folders=[here],
+        claim=False,
+        editor_environ={"CLAUDE_PROJECT_DIR": "/somewhere/else"},
+    )
+    assert overridden["handoff"] is False
 
 
 def test_a_spec_that_claimed_is_never_a_handoff(folders):

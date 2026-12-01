@@ -6,13 +6,13 @@
 
 # MCP tools
 
-witan exposes **54 MCP tools** across four domains. A single `witan serve` mounts all of them, so one MCP entry in your agent's config gets you the whole surface.
+witan exposes **55 MCP tools** across four domains. A single `witan serve` mounts all of them, so one MCP entry in your agent's config gets you the whole surface.
 
 | Domain | Tools | What it covers |
 | --- | --- | --- |
 | [Memory & recall](memory.md) | 10 | Recording durable knowledge in the shared graph, and reading it back. |
 | [Tasks](tasks.md) | 13 | The work-coordination layer: what needs doing, what blocks what, and who holds which piece of work right now. |
-| [Workflow projects & sessions](workflow.md) | 12 | Tracking an engineering objective across many agent sessions without an explicit hand-off. |
+| [Workflow projects & sessions](workflow.md) | 13 | Tracking an engineering objective across many agent sessions without an explicit hand-off. |
 | [Code graph](code.md) | 19 | Exact symbol lookups, caller graphs, change-impact analysis, and cross-repo contract tracing, served from a tree-sitter index. |
 
 ## Server instructions
@@ -38,7 +38,7 @@ Pass hops=0, include_superseded=True and a high limit to list exactly what a see
 Repo scoping: every tool auto-detects the current repo from .git/config. Pass repo (a canonical URI like https://github.com/mitodl/ol-django) to override it. To span every repo, omit repo and pass all_repos=true; on memory_store, task_create and workflow_session_start that files the row under no repo (repo-scoped task reads include such tasks, repo-scoped memory reads do not include such memories). Never pass an empty repo: it is refused. When memory_list detects no repo and none is passed, it returns slim records (slug, kind, title, tags — no content); memory_get a slug for the full memory.
 
 Shared parameters:
-  session_id: your agent session id: $CLAUDE_SESSION_ID, or under Pi and Codex the value of `echo $PI_SESSION_ID` / `echo $CODEX_SESSION_ID` (they do not pass it to MCP servers); on any other client, a stable unique string for the session. witan's CLI proxy fills it in and a local stdio server falls back to its own environment; pass it yourself when calling a deployed witan. On reads it is only logged.
+  session_id: your agent session id: $CLAUDE_SESSION_ID, or under Pi and Codex the value of `echo $PI_SESSION_ID` / `echo $CODEX_SESSION_ID` (they do not pass it to MCP servers); on any other client, a stable unique string for the session. On task_claim, task_release and task_update pass $WITAN_SESSION_ID instead when it is set (a runner sets one per worker slot, so parallel workers never share a claim); workflow_session_start still takes the harness id. witan's CLI proxy fills it in and a local stdio server falls back to its own environment; pass it yourself when calling a deployed witan. On reads it is only logged.
   session_slug: the ws- handle workflow_session_start returned, not the agent session id. Records which session produced a write; a local stdio server finds it itself.
   assignee: a holder identity. Defaults to you, qualified by session_id so your parallel sessions stay distinct. As a filter, "@me" is every session of the calling identity.
   symbol_id / symbol_refs: witan-code symbol ids, repo#path/to/file.py::Name.

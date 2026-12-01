@@ -180,6 +180,14 @@ node WorkflowProject {
     reserved_decisions: [String]?       // decisions kept for a human; agents batch these into one list
     preauthorized_set_by:      String?  // server-resolved actor who last set preauthorized (every item in it)
     reserved_decisions_set_by: String?  // server-resolved actor who last set reserved_decisions
+    // The fan-out policy: what a scheduler would decide, as data a runner
+    // reads (witan/fanout.py). A project with fanout_enabled unset or false is
+    // never claimed from by a runner.
+    fanout_enabled:     Bool?           // whether runners may claim this project's ready tasks; unset is off
+    fanout_concurrency: I64?            // cap on runner-claimed tasks in flight, across all runners; unset reads as 1
+    fanout_harnesses:   [String]?       // harnesses a runner may start for it (claude, pi, codex, copilot, opencode); unset is any
+    fanout_labels:      [String]?       // labels a runner must advertise to claim from it, e.g. docker, gpu
+    fanout_set_by:      String?         // server-resolved actor who last changed any fan-out field
 }
 
 // WorkflowSession tracks a single Claude Code session contributing to
@@ -209,6 +217,20 @@ node WorkflowSession {
     // `witan migrate dedupe-sessions`; workflow_session_start now upserts
     // instead of minting these.
     superseded_by: String?
+    // Fan-out: set when a `witan runner` started this session to work one
+    // task. All unset on a session a person or agent started by hand.
+    task_slug:           String? @index   // the tk- task the session works
+    runner:              String? @index   // label for the runner and slot that launched it (not a hostname; see host)
+    harness:             String?          // claude, pi, codex, copilot, opencode
+    mode:                enum(oneshot, resume, live)?   // run to completion, continue a harness session, or take input while running
+    harness_session_ref: String?          // the harness's own session id, for resume on the same host
+    // A harness keeps its sessions per host and per working directory, so a
+    // resume needs both. Named after the harness adapter's SessionRef.
+    host:                String? @index   // hostname the harness ran on
+    cwd:                 String?          // the worktree path the harness ran in
+    state:               enum(starting, running, exited, crashed, cancelled)? @index   // the process, not the task's outcome
+    event_log:           String?          // path or URI of the host-local JSONL event log, not its content
+    attach_endpoint:     String?          // where a live session can be attached to (unset until live sessions exist)
 }
 
 // WorkflowTrace is an assembled, corpus-ready record of a completed project.

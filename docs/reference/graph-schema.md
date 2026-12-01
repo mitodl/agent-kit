@@ -95,6 +95,11 @@ e.g. wp-add-vault-k8s-auth-a3f912
 | `reserved_decisions` | `[String]?` | decisions kept for a human; agents batch these into one list |
 | `preauthorized_set_by` | `String?` | server-resolved actor who last set preauthorized (every item in it) |
 | `reserved_decisions_set_by` | `String?` | server-resolved actor who last set reserved_decisions |
+| `fanout_enabled` | `Bool?` | whether runners may claim this project's ready tasks; unset is off |
+| `fanout_concurrency` | `I64?` | cap on runner-claimed tasks in flight, across all runners; unset reads as 1 |
+| `fanout_harnesses` | `[String]?` | harnesses a runner may start for it (claude, pi, codex, copilot, opencode); unset is any |
+| `fanout_labels` | `[String]?` | labels a runner must advertise to claim from it, e.g. docker, gpu |
+| `fanout_set_by` | `String?` | server-resolved actor who last changed any fan-out field |
 
 ### `WorkflowSession`
 
@@ -119,6 +124,16 @@ Slug convention: ws-&lt;project-slug-prefix&gt;-&lt;6hex&gt;
 | `ended_at` | `DateTime?` |  |
 | `tags` | `[String]?` |  |
 | `superseded_by` | `String?` |  |
+| `task_slug` | `String? @index` | the tk- task the session works |
+| `runner` | `String? @index` | label for the runner and slot that launched it (not a hostname; see host) |
+| `harness` | `String?` | claude, pi, codex, copilot, opencode |
+| `mode` | `enum(oneshot, resume, live)?` | run to completion, continue a harness session, or take input while running |
+| `harness_session_ref` | `String?` | the harness's own session id, for resume on the same host |
+| `host` | `String? @index` | hostname the harness ran on |
+| `cwd` | `String?` | the worktree path the harness ran in |
+| `state` | `enum(starting, running, exited, crashed, cancelled)? @index` | the process, not the task's outcome |
+| `event_log` | `String?` | path or URI of the host-local JSONL event log, not its content |
+| `attach_endpoint` | `String?` | where a live session can be attached to (unset until live sessions exist) |
 
 ### `WorkflowTrace`
 

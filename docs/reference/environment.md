@@ -31,6 +31,7 @@ only settings a local, single-user install normally needs.
 | `WITAN_OUTPUT_FORMAT` | `txt` | Default CLI output format: `txt`, `json`, `toml`, or `yaml`. Equivalent to passing `--output-format`. |
 | `WITAN_S3_PROFILE` | — | AWS CLI profile exported into omnigraph subprocesses for an `s3://` store. Witan delegates to `aws configure export-credentials`, so credentials stay out of this config file. Ignored for local and `http(s)://` stores. |
 | `WITAN_S3_REGION` | — | Optional AWS region supplied with `WITAN_S3_PROFILE`. Sets both `AWS_REGION` and `AWS_DEFAULT_REGION` for the omnigraph subprocess. |
+| `WITAN_SESSION_ID` | — | Agent session id for task claims, read ahead of `$CLAUDE_SESSION_ID`, `$PI_SESSION_ID` and `$CODEX_SESSION_ID` for a claim's holder (`<author>#<digest>`) and the CLI proxy's `session_id`. An explicit `session_id` argument still wins. The workflow-session handle reads it last, after the harness ids, so a harness with no id of its own still gets one. A runner sets one per worker slot so parallel workers under one author never share a claim. You do not set it yourself, and a `witan task run` launch strips an inherited one. |
 
 ## Repository and target scoping
 
@@ -81,6 +82,7 @@ with a partial identity configuration rather than serving unauthenticated.
 | --- | --- | --- |
 | `WITAN_ACTOR` | — | Overrides the OIDC-derived identity. Intended for service accounts and the CI indexer, which authenticate as themselves rather than as a person. |
 | `WITAN_ACTOR_TOKENS_FILE` | — | Path to a mounted `{actor_id: token}` map. The server-side half of identity: it maps an authenticated caller to the actor recorded on the nodes they write. |
+| `WITAN_CLAIM_LEASE_SECONDS` | `3600` | Seconds a `task_claim` holds a task before it becomes reclaimable. Read by whichever process decides readiness: the deployed server for a remote target, the local process for a local store. A granted claim returns it as `lease_seconds`, so a client renews on the server's schedule rather than its own copy. Also `[claims].lease_seconds` in config.toml. Must be a positive whole number; anything else fails the server's start. |
 | `WITAN_GROUP_COMMIT` | `1` | Let concurrent writes from one actor to one deployed graph share an omnigraph commit (see `witan_core.group_commit`). Only writes over the HTTP transport are grouped. Set to `0`/`false`/`no`/`off` to commit every write on its own again. |
 | `WITAN_MCP_HOST` | `127.0.0.1` | Interface to bind for HTTP transports. Use `0.0.0.0` inside a container. |
 | `WITAN_MCP_PATH` | `/mcp` | URL path the MCP endpoint is served on. HTTP transports only. |
