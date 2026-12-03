@@ -102,6 +102,33 @@ class ClassifyTests(unittest.TestCase):
         )
         self.assertEqual(aai.classify(item)[0], "human")
 
+    def test_claude_session_link_and_trailer(self):
+        url = "https://claude.ai/code/session_01FGZebDm7XThayNxc9fCNv2"
+        self.assertEqual(aai.classify(pr(body=url))[2], {"Claude Code"})
+        self.assertEqual(
+            aai.classify(pr(commits=[f"fix\n\nClaude-Session: {url}"]))[2],
+            {"Claude Code"},
+        )
+
+    def test_amp_and_optibot_coauthors(self):
+        amp = "x\n\nCo-authored-by: Amp <amp@ampcode.com>"
+        bot = "x\n\nCo-authored-by: agent-optibot[bot] <1+agent-optibot[bot]@users.noreply.github.com>"
+        self.assertEqual(aai.classify(pr(commits=[amp]))[2], {"Amp"})
+        self.assertEqual(aai.classify(pr(commits=[bot]))[2], {"Optibot"})
+
+    def test_copilot_session_trailer_and_cursor_made_with_trailer(self):
+        logs = "x\n\nAgent-Logs-Url: https://github.com/mitodl/mit-learn/sessions/10739a17-647b"
+        self.assertEqual(aai.classify(pr(commits=[logs]))[2], {"Copilot"})
+        self.assertEqual(
+            aai.classify(pr(commits=["x\n\nMade-with: Cursor"]))[2], {"Cursor"}
+        )
+
+    def test_a_claude_ai_link_that_is_not_a_session_is_not_a_fingerprint(self):
+        self.assertEqual(
+            aai.classify(pr(body="docs: https://claude.ai/code/ and claude.ai/new"))[0],
+            "human",
+        )
+
     def test_a_pasted_link_to_claude_code_is_not_a_footer(self):
         self.assertEqual(
             aai.classify(pr(body="See https://claude.com/claude-code for setup"))[0],
