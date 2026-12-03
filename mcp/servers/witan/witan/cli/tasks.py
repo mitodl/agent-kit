@@ -476,6 +476,8 @@ def _run_task_editor(slug: str | None) -> None:
         raise SystemExit(1)
     if result.kind == "queued":
         console.print(f"[yellow]Queued.[/yellow] {esc(result.message)}")
+        for warning in result.warnings:
+            console.print(f"  [yellow]{esc(warning)}[/yellow]")
         return
     verb = "Updated" if slug else "Created"
     console.print(f"[green]{verb} task:[/green] [bold]{result.slug}[/bold]")

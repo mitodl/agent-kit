@@ -21,7 +21,15 @@ TASK_STATUSES = ("open", "in_progress", "blocked", "closed")
 
 
 def split_list(text: str) -> list[str]:
-    """``"a, b ,c"`` -> ``["a", "b", "c"]``; commas and whitespace both split."""
+    """``"a, b c ,d"`` -> ``["a", "b c", "d"]``: commas separate, spaces stay.
+
+    For tags, which may contain spaces. Slugs use :func:`split_slugs`.
+    """
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def split_slugs(text: str) -> list[str]:
+    """``"tk-a, tk-b tk-c"`` -> three slugs; commas and whitespace both split."""
     return [part for part in text.replace(",", " ").split() if part]
 
 
@@ -283,27 +291,69 @@ class TaskService:
         parent_changed = form.parent != base.parent
         if parent_changed and form.parent:
             changes["parent"] = form.parent
+        # An unreachable deployment queues each write in the journal rather
+        # than failing it, and replay is oldest-first, so the link writes that
+        # follow the update are queued behind it instead of being dropped.
+        queued: list[str] = []
+        warnings: list[str] = []
         if changes:
             result = self._tool("task_update")(slug=slug, **changes)
             if (note := _queued(result)) is not None:
-                return SaveResult("queued", slug=slug, message=note)
-            if not result:
+                queued.append(note)
+            elif not result:
                 return SaveResult("missing", slug=slug, message=f"No task {slug!r}.")
-            if (why := _refusal(result)) is not None:
+            elif (why := _refusal(result)) is not None:
                 return SaveResult("refused", slug=slug, message=why)
 
-        warnings: list[str] = []
         link = self._tool("task_link")
+
+        def relink(what: str, **kwargs: Any) -> None:
+            # A failed link must not read as a failed save: the update above
+            # has already landed, so raising would leave a half-written task
+            # and a stale-looking editor. Report it and carry on.
+            try:
+                answer = link(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"{what}: {type(exc).__name__}: {exc}")
+                return
+            if (note := _queued(answer)) is not None:
+                queued.append(note)
+            elif (why := _refusal(answer)) is not None:
+                warnings.append(f"{what}: {why}")
+
         # Re-parenting leaves the old edge behind, and clearing the parent has
         # no task_update form at all, so both go through task_link.
         if parent_changed and base.parent:
-            link(from_slug=base.parent, to_slug=slug, kind="parent", remove=True)
+            relink(
+                f"unparent from {base.parent}",
+                from_slug=base.parent,
+                to_slug=slug,
+                kind="parent",
+                remove=True,
+            )
         for blocker in sorted(set(base.blocked_by) - set(form.blocked_by)):
-            link(from_slug=blocker, to_slug=slug, kind="blocks", remove=True)
+            relink(
+                f"unblock from {blocker}",
+                from_slug=blocker,
+                to_slug=slug,
+                kind="blocks",
+                remove=True,
+            )
         for blocker in sorted(set(form.blocked_by) - set(base.blocked_by)):
-            answer = link(from_slug=blocker, to_slug=slug, kind="blocks")
-            if (why := _refusal(answer)) is not None:
-                warnings.append(f"blocked by {blocker}: {why}")
+            relink(
+                f"blocked by {blocker}",
+                from_slug=blocker,
+                to_slug=slug,
+                kind="blocks",
+            )
+        if queued:
+            extra = f" (+{len(queued) - 1} more queued)" if len(queued) > 1 else ""
+            return SaveResult(
+                "queued",
+                slug=slug,
+                message=queued[0] + extra,
+                warnings=tuple(warnings),
+            )
         return SaveResult("saved", slug=slug, warnings=tuple(warnings))
 
 

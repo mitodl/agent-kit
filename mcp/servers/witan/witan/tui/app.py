@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from textual import on
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
@@ -39,6 +39,7 @@ from .service import (
     TaskForm,
     TaskService,
     split_list,
+    split_slugs,
     with_changes,
 )
 
@@ -82,7 +83,7 @@ class TaskEditor(App[SaveResult | None]):
     BINDINGS: ClassVar[list[Binding]] = [
         Binding("ctrl+s", "save", "Save", priority=True),
         Binding("f2", "external_editor", "$EDITOR", priority=True),
-        Binding("escape", "cancel", "Cancel", priority=True),
+        Binding("escape", "cancel", "Cancel"),
     ]
 
     def __init__(self, service: TaskService, slug: str | None = None) -> None:
@@ -95,6 +96,7 @@ class TaskEditor(App[SaveResult | None]):
         self._loading = True
         self._saving = False
         self._draft_timer = None
+        self._draft_key = drafts.new_key("")
 
     # -- layout -----------------------------------------------------------
 
@@ -156,6 +158,7 @@ class TaskEditor(App[SaveResult | None]):
             self.base = TaskForm(
                 repo=await asyncio.to_thread(self.service.default_repo)
             )
+            self._draft_key = drafts.new_key(self.base.repo)
             self._fill(self.base)
         else:
             task = await asyncio.to_thread(self.service.load, self.slug)
@@ -166,17 +169,21 @@ class TaskEditor(App[SaveResult | None]):
                     )
                 )
                 return
+            self._draft_key = self.slug
             self._adopt(task)
-        restored = drafts.load(self._draft_key)
-        if restored is not None and restored != self.base:
-            self._fill(restored)
-            self.notify("Restored an unsaved draft.", severity="warning")
+        self._restore_draft()
         self._loading = False
         self.query_one("#title", Input).focus()
 
-    @property
-    def _draft_key(self) -> str:
-        return self.slug or drafts.NEW_KEY
+    def _restore_draft(self) -> None:
+        draft = drafts.load(self._draft_key)
+        if draft is None:
+            return
+        # Only what the user edited is laid over the task as it is now.
+        restored = drafts.merge(draft, self.base)
+        if restored != self.base:
+            self._fill(restored)
+            self.notify("Restored an unsaved draft.", severity="warning")
 
     def _adopt(self, task: dict) -> None:
         """Take ``task`` as the base the form is diffed against."""
@@ -231,7 +238,7 @@ class TaskEditor(App[SaveResult | None]):
             external_uri=text("external_uri"),
             tags=tuple(split_list(text("tags"))),
             parent=text("parent"),
-            blocked_by=tuple(split_list(text("blocked_by"))),
+            blocked_by=tuple(split_slugs(text("blocked_by"))),
         )
 
     @property
@@ -243,13 +250,28 @@ class TaskEditor(App[SaveResult | None]):
     def _queue_draft(self) -> None:
         if self._loading:
             return
-        if self._draft_timer is not None:
-            self._draft_timer.stop()
+        self._stop_draft_timer()
         self._draft_timer = self.set_timer(0.8, self._write_draft)
 
+    def _stop_draft_timer(self) -> None:
+        if self._draft_timer is not None:
+            self._draft_timer.stop()
+            self._draft_timer = None
+
     def _write_draft(self) -> None:
-        if self.dirty:
-            drafts.save(self._draft_key, self.read_form())
+        self._stop_draft_timer()
+        if not self.dirty:
+            return
+        try:
+            drafts.save(self._draft_key, self.read_form(), self.base)
+        except OSError as exc:
+            # A read-only or full state directory must not take the editor, and
+            # the buffer in it, down with it.
+            self.notify(f"Could not save a draft: {exc}", severity="warning")
+
+    def _drop_draft(self) -> None:
+        self._stop_draft_timer()
+        drafts.discard(self._draft_key)
 
     @on(Input.Changed)
     @on(Select.Changed)
@@ -262,8 +284,13 @@ class TaskEditor(App[SaveResult | None]):
     def _banner(self, text: str) -> None:
         self.query_one("#banner", Static).update(text)
 
+    def _modal_open(self) -> bool:
+        """Whether a prompt is on top, so editor keys must not act beneath it."""
+        return isinstance(self.screen, ModalScreen)
+
     async def action_save(self) -> None:
-        await self._save(overwrite=False)
+        if not self._modal_open():
+            await self._save(overwrite=False)
 
     async def _save(self, *, overwrite: bool) -> None:
         if self._saving:
@@ -308,7 +335,7 @@ class TaskEditor(App[SaveResult | None]):
             self._banner(result.message)
             self._write_draft()
             return
-        drafts.discard(self._draft_key)
+        self._drop_draft()
         self.exit(result)
 
     async def _on_stale(self, pick: str | None, mine: TaskForm) -> None:
@@ -328,13 +355,15 @@ class TaskEditor(App[SaveResult | None]):
             )
 
     def action_cancel(self) -> None:
+        if self._modal_open():
+            return
         if not self.dirty:
             self.exit(None)
             return
 
         def decide(pick: str | None) -> None:
             if pick == "discard":
-                drafts.discard(self._draft_key)
+                self._drop_draft()
                 self.exit(None)
             elif pick == "keep-draft":
                 self._write_draft()
@@ -353,10 +382,18 @@ class TaskEditor(App[SaveResult | None]):
         )
 
     def action_external_editor(self) -> None:
+        if self._modal_open():
+            return
         area = self.query_one("#description", TextArea)
-        command = shlex.split(
-            os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-        )
+        try:
+            command = shlex.split(
+                os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+            )
+        except ValueError as exc:
+            self.notify(f"Cannot parse $EDITOR: {exc}", severity="error")
+            return
+        # What was typed in the last moments is not in the draft yet.
+        self._write_draft()
         with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False) as handle:
             handle.write(area.text)
             path = Path(handle.name)
@@ -364,5 +401,9 @@ class TaskEditor(App[SaveResult | None]):
             with self.suspend():
                 subprocess.run([*command, str(path)], check=False)
             area.text = path.read_text()
+        except (OSError, UnicodeDecodeError, SuspendNotSupported) as exc:
+            # A missing editor binary, a file it left unreadable, or a driver
+            # that cannot hand over the terminal: the description stays as it was.
+            self.notify(f"$EDITOR failed: {exc}", severity="error")
         finally:
             path.unlink(missing_ok=True)

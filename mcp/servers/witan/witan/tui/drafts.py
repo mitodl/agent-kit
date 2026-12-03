@@ -3,17 +3,33 @@
 A draft is local scratch: cheap to lose, and the graph is the durable record.
 It lives under ``$XDG_STATE_HOME/witan/drafts`` (``~/.local/state`` by
 default) and is deleted once the task is saved.
+
+A draft keeps the form the editor was diffing against (``base``) beside the
+edited one. Restoring onto a task that has moved on since then has to carry only
+what the user changed; carrying every field would write the old values of the
+ones they never touched back over someone else's edits (see :func:`merge`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from .service import TaskForm
 
-NEW_KEY = "new"
+
+@dataclass(frozen=True)
+class Draft:
+    form: TaskForm
+    base: TaskForm
+
+
+def new_key(repo: str) -> str:
+    """The draft key for a new task, so one repo's draft never shows in another."""
+    return "new-" + hashlib.sha1(repo.encode(), usedforsecurity=False).hexdigest()[:10]
 
 
 def drafts_dir() -> Path:
@@ -26,20 +42,36 @@ def _path(key: str) -> Path:
     return drafts_dir() / f"{safe}.json"
 
 
-def save(key: str, form: TaskForm) -> None:
+def save(key: str, form: TaskForm, base: TaskForm) -> None:
     path = _path(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(form.to_json()))
+    tmp.write_text(json.dumps({"form": form.to_json(), "base": base.to_json()}))
     tmp.replace(path)
 
 
-def load(key: str) -> TaskForm | None:
+def load(key: str) -> Draft | None:
     try:
-        return TaskForm.from_json(json.loads(_path(key).read_text()))
-    except (OSError, ValueError, TypeError):
+        data = json.loads(_path(key).read_text())
+        return Draft(TaskForm.from_json(data["form"]), TaskForm.from_json(data["base"]))
+    except (OSError, ValueError, TypeError, KeyError):
         return None
 
 
 def discard(key: str) -> None:
     _path(key).unlink(missing_ok=True)
+
+
+def merge(draft: Draft, current: TaskForm) -> TaskForm:
+    """``current`` with the fields the user edited in ``draft`` laid over it.
+
+    A field counts as edited when the draft's form differs from the draft's own
+    base. Every other field keeps its current value, so changes made by others
+    since the draft was written survive.
+    """
+    edited = {
+        name: getattr(draft.form, name)
+        for name in TaskForm.__dataclass_fields__
+        if getattr(draft.form, name) != getattr(draft.base, name)
+    }
+    return TaskForm(**{**current.__dict__, **edited})
