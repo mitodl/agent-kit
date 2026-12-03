@@ -108,6 +108,18 @@ class ClassifyTests(unittest.TestCase):
         trailer = aai.classify(pr(commits=[f"fix\n\nClaude-Session: {url}"]))
         self.assertEqual(trailer[:1] + (trailer[2],), ("human+agent", {"Claude Code"}))
 
+    def test_a_bare_claude_session_trailer_counts_but_a_url_prefix_does_not(self):
+        self.assertEqual(
+            aai.classify(pr(commits=["x\n\nClaude-Session: 01FGZebDm7"]))[2],
+            {"Claude Code"},
+        )
+        for text in (
+            "links look like https://claude.ai/code/session_<id>",
+            "Agent-Logs-Url: https://github.com/mitodl/x/sessions/<id>",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(aai.classify(pr(body=text))[0], "human")
+
     def test_amp_and_optibot_coauthors(self):
         amp = "x\n\nCo-authored-by: Amp <amp@ampcode.com>"
         bot = "x\n\nCo-authored-by: agent-optibot[bot] <1+agent-optibot[bot]@users.noreply.github.com>"

@@ -85,9 +85,9 @@ AGENT_LOGINS = {
 # footer or a Co-authored-by trailer an agent writes, never a bare mention of the
 # name, or a human PR that documents "the Claude Code skill" would count as agent work.
 TEXT_PATTERNS = {
-    "Claude Code": r"Generated with \[?Claude Code|Co-Authored-By: Claude|claude\.ai/code/session_",
+    "Claude Code": r"Generated with \[?Claude Code|Co-Authored-By: Claude|claude\.ai/code/session_\w|Claude-Session: \S",
     "Codex": r"Co-authored-by: .*codex|chatgpt-codex|Generated with Codex",
-    "Copilot": r"Co-authored-by: .*copilot|Agent-Logs-Url: https://github\.com/\S+/sessions/",
+    "Copilot": r"Co-authored-by: .*copilot|Agent-Logs-Url: https://github\.com/\S+/sessions/[0-9a-f]{8}",
     "Gemini": r"Co-authored-by: .*gemini|Generated with Gemini",
     "Cursor": r"Co-authored-by: .*cursor|Generated with Cursor|Made-with: Cursor\b",
     "Amp": r"Co-authored-by: .*<amp@ampcode\.com>",
