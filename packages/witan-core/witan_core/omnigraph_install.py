@@ -63,7 +63,7 @@ from pathlib import Path
 #:
 #: 0.16.0 (2026-11-20) writes 17 and serves 14 to 17. It opens a format-16
 #: graph in place and never stamps it 17, so nothing is rebuilt.
-_OMNIGRAPH_VERSION = "0.16.0"
+_OMNIGRAPH_VERSION = "0.17.1"
 
 #: WHICH UPSTREAM TAG THE BINARY IS FETCHED FROM. Normally ``v`` + the version
 #: above; ``edge`` selects the rolling build of upstream ``main``, which
