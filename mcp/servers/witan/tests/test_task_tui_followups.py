@@ -128,6 +128,25 @@ def test_unreadable_state_dir_does_not_block_closing_after_a_save(
     assert result is not None and result.kind == "saved"
 
 
+def test_discard_stays_open_when_the_draft_cannot_be_removed(monkeypatch):
+    def refuse(key):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(drafts, "discard", refuse)
+
+    async def go():
+        app = TaskEditor(Local(FakeSrv(task=TASK)), "tk-a")
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#title", Input).value = "unsaved"
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.click("#discard")
+            await pilot.pause()
+            return app.is_running, app.query_one("#title", Input).value
+
+    assert run(go()) == (True, "unsaved")
+
+
 def test_keep_draft_stays_open_when_the_draft_cannot_be_written(tmp_path, monkeypatch):
     blocker = tmp_path / "plain-file"
     blocker.write_text("not a directory")
