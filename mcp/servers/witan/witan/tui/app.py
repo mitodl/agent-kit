@@ -282,14 +282,20 @@ class TaskEditor(App[SaveResult | None]):
             return False
         return True
 
-    def _drop_draft(self) -> None:
-        # Best effort: this also runs after a task has been committed, and an
-        # unusable state directory must not turn that success into a crash.
+    def _drop_draft(self) -> bool:
+        """Remove the draft; whether it is gone.
+
+        Callers after a committed save, or on a clean form, can ignore a
+        failure: nothing is lost. An explicit Discard cannot, since a draft
+        left on disk would be restored on the next open.
+        """
         self._stop_draft_timer()
         try:
             drafts.discard(self._draft_key)
         except OSError as exc:
             self.notify(f"Could not remove the draft: {exc}", severity="warning")
+            return False
+        return True
 
     @on(Input.Changed)
     @on(Select.Changed)
@@ -387,8 +393,10 @@ class TaskEditor(App[SaveResult | None]):
 
         def decide(pick: str | None) -> None:
             if pick == "discard":
-                self._drop_draft()
-                self.exit(None)
+                # Stay open if the draft could not be removed: closing would
+                # bring the discarded changes back on the next open.
+                if self._drop_draft():
+                    self.exit(None)
             elif pick == "keep-draft" and self._write_draft():
                 # Only close once the draft is on disk; otherwise stay put.
                 self.exit(None)
