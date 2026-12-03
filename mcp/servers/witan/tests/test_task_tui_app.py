@@ -17,7 +17,7 @@ from witan.tui.service import SaveResult, TaskForm, TaskService
 from .test_task_tui_service import TASK, FakeSrv
 
 # The key a new task's draft lives under: `Service.default_repo` below.
-NEW_KEY = drafts.new_key("https://github.com/x/y")
+NEW_KEY = drafts.new_key("local", "https://github.com/x/y")
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +30,9 @@ def run(coro):
 
 
 class Service(TaskService):
+    def store_id(self):
+        return "local"
+
     def default_repo(self):
         return "https://github.com/x/y"
 
@@ -290,7 +293,11 @@ def test_against_a_real_graph_a_new_task_persists(server):
 def test_a_draft_does_not_revert_what_changed_on_the_server_since():
     # Draft written while the task was p2/open; someone has since made it p0/closed.
     old = TaskForm.from_task(TASK)
-    drafts.save("tk-a", TaskForm.from_task({**TASK, "description": "my text"}), old)
+    drafts.save(
+        drafts.task_key("local", "tk-a"),
+        TaskForm.from_task({**TASK, "description": "my text"}),
+        old,
+    )
     srv = FakeSrv(
         task={**TASK, "priority": "p0", "status": "closed", "updated_at": "T2"}
     )
@@ -309,7 +316,7 @@ def test_a_draft_does_not_revert_what_changed_on_the_server_since():
 
 def test_new_task_drafts_do_not_cross_repos():
     drafts.save(
-        drafts.new_key("https://github.com/other/repo"),
+        drafts.new_key("local", "https://github.com/other/repo"),
         TaskForm(title="other repo's draft"),
         TaskForm(),
     )

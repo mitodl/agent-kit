@@ -27,9 +27,27 @@ class Draft:
     base: TaskForm
 
 
-def new_key(repo: str) -> str:
-    """The draft key for a new task, so one repo's draft never shows in another."""
-    return "new-" + hashlib.sha1(repo.encode(), usedforsecurity=False).hexdigest()[:10]
+def _digest(*parts: str) -> str:
+    return hashlib.sha1("\0".join(parts).encode(), usedforsecurity=False).hexdigest()[
+        :10
+    ]
+
+
+def new_key(store: str, repo: str) -> str:
+    """The draft key for a new task.
+
+    Namespaced by the store it will be written to and by repo, so a draft
+    written against one deployment or repo is never restored into another.
+    """
+    return "new-" + _digest(store, repo)
+
+
+def task_key(store: str, slug: str) -> str:
+    """The draft key for an edit of ``slug``, namespaced by store.
+
+    ``--target`` switches between stores that reuse the same slugs.
+    """
+    return f"{slug}-{_digest(store)}"
 
 
 def drafts_dir() -> Path:

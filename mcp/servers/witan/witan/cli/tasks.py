@@ -13,6 +13,7 @@ from witan_core.client_instance import CLIENT_INSTANCE_ENV, new_client_instance
 from .. import config as cfg_module
 from .. import live_pr
 from ..outcome import DETAIL_LABEL, OutcomeKind, TaskOutcome
+from ..tui.service import queued_message
 from ._common import (
     _PRIORITY_STYLE,
     _STATUS_STYLE,
@@ -366,12 +367,11 @@ def _queued(result: object) -> bool:
     the usual rendering would misreport it as a failure or crash on a missing
     key.
     """
-    if not (isinstance(result, dict) and result.get("buffered")):
+    message = queued_message(result)
+    if message is None:
         return False
-    console.print(
-        f"[yellow]Queued[/yellow] as journal entry {result['journal_id']} "
-        f"({result['pending']} pending). {esc(result['note'])}"
-    )
+    head, _, rest = message.partition(" ")
+    console.print(f"[yellow]{esc(head)}[/yellow] {esc(rest)}")
     return True
 
 
@@ -476,7 +476,7 @@ def _run_task_editor(slug: str | None) -> None:
         print_error(result.message)
         raise SystemExit(1)
     if result.kind == "queued":
-        console.print(f"[yellow]Queued.[/yellow] {esc(result.message)}")
+        console.print(f"[yellow]{esc(result.message)}[/yellow]")
         for warning in result.warnings:
             console.print(f"  [yellow]{esc(warning)}[/yellow]")
         return
@@ -511,8 +511,10 @@ def task_edit_cmd(slug: str) -> None:
     """Edit an existing task in the terminal editor.
 
     Only the fields you change are written. If the task changed since you
-    opened it you are asked whether to reload or overwrite. Claiming, releasing
-    and closing stay on their own commands.
+    opened it you are asked whether to reload or overwrite. Setting the status
+    here behaves as in ``task update``: ``in_progress`` stamps a fresh lease and
+    fills a missing assignee with you, and ``closed`` runs the close path, so
+    prefer ``task claim``, ``task release`` and ``task close`` for those.
 
     Parameters
     ----------
