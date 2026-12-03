@@ -105,10 +105,8 @@ class ClassifyTests(unittest.TestCase):
     def test_claude_session_link_and_trailer(self):
         url = "https://claude.ai/code/session_01FGZebDm7XThayNxc9fCNv2"
         self.assertEqual(aai.classify(pr(body=url))[2], {"Claude Code"})
-        self.assertEqual(
-            aai.classify(pr(commits=[f"fix\n\nClaude-Session: {url}"]))[2],
-            {"Claude Code"},
-        )
+        trailer = aai.classify(pr(commits=[f"fix\n\nClaude-Session: {url}"]))
+        self.assertEqual(trailer[:1] + (trailer[2],), ("human+agent", {"Claude Code"}))
 
     def test_amp_and_optibot_coauthors(self):
         amp = "x\n\nCo-authored-by: Amp <amp@ampcode.com>"
@@ -122,6 +120,17 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(
             aai.classify(pr(commits=["x\n\nMade-with: Cursor"]))[2], {"Cursor"}
         )
+
+    def test_lookalikes_of_the_new_fingerprints_stay_human(self):
+        for text in (
+            "thanks Amp and Optibot for the idea",
+            "Co-authored-by: Amp <other@example.com>",
+            "see https://github.com/mitodl/x/pull/1",
+            "Made-with: Vim",
+            "Made-with: Cursorless",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(aai.classify(pr(commits=[f"x\n\n{text}"]))[0], "human")
 
     def test_a_claude_ai_link_that_is_not_a_session_is_not_a_fingerprint(self):
         self.assertEqual(

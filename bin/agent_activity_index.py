@@ -89,7 +89,7 @@ TEXT_PATTERNS = {
     "Codex": r"Co-authored-by: .*codex|chatgpt-codex|Generated with Codex",
     "Copilot": r"Co-authored-by: .*copilot|Agent-Logs-Url: https://github\.com/\S+/sessions/",
     "Gemini": r"Co-authored-by: .*gemini|Generated with Gemini",
-    "Cursor": r"Co-authored-by: .*cursor|Generated with Cursor|Made-with: Cursor",
+    "Cursor": r"Co-authored-by: .*cursor|Generated with Cursor|Made-with: Cursor\b",
     "Amp": r"Co-authored-by: .*<amp@ampcode\.com>",
     "Optibot": r"Co-authored-by: .*agent-optibot",
 }
