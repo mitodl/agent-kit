@@ -59,6 +59,8 @@ witan — agent memory, planning, and collaboration graph.
 - [`task`](#witan-task)
     - [`show`](#witan-task-show)
     - [`create`](#witan-task-create)
+    - [`new`](#witan-task-new)
+    - [`edit`](#witan-task-edit)
     - [`comment`](#witan-task-comment)
     - [`close`](#witan-task-close)
     - [`claim`](#witan-task-claim)
@@ -1235,7 +1237,9 @@ Manage tasks.
 * [`close`](#witan-task-close): Close a task, recording an optional resolution.
 * [`comment`](#witan-task-comment): Leave an attributed, append-only comment on a task.
 * [`create`](#witan-task-create): Create a task in the work-coordination graph.
+* [`edit`](#witan-task-edit): Edit an existing task in the terminal editor.
 * [`link`](#witan-task-link): Link two tasks (or a task to a memory).
+* [`new`](#witan-task-new): Compose a new task in a terminal editor.
 * [`outcome`](#witan-task-outcome): Record how an attempt at a claimed task ended, and end the claim.
 * [`release`](#witan-task-release): Release a claim, returning the task to ``open`` (or another status).
 * [`run`](#witan-task-run): Claim one or more tasks and launch an agent to execute them.
@@ -1294,6 +1298,35 @@ Create a task in the work-coordination graph.
 * `--external-uri STR`: Reference URI (e.g. a GitHub issue or PR).
 * `--symbol-refs STR..., --empty-symbol-refs`: Code-graph symbol ids (repo#path::Name) this task concerns.
 * `--tags STR..., --empty-tags`: Optional free-form tags.
+
+### witan task new
+
+```console
+witan task new
+```
+
+Compose a new task in a terminal editor.
+
+Metadata fields sit above a large description pane, like a mail client's
+compose window. Ctrl-S saves, F2 edits the description in $EDITOR, Esc
+cancels. Needs a terminal and the ``tui`` extra; scripts and agents should
+use ``task create``.
+
+### witan task edit
+
+```console
+witan task edit SLUG
+```
+
+Edit an existing task in the terminal editor.
+
+Only the fields you change are written. If the task changed since you
+opened it you are asked whether to reload or overwrite. Claiming, releasing
+and closing stay on their own commands.
+
+**Parameters**:
+
+* `SLUG, --slug`: The ``tk-`` slug to edit. **[required]**
 
 ### witan task comment
 
