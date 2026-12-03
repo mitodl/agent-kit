@@ -1270,8 +1270,10 @@ witan task edit SLUG
 Edit an existing task in the terminal editor.
 
 Only the fields you change are written. If the task changed since you
-opened it you are asked whether to reload or overwrite. Claiming, releasing
-and closing stay on their own commands.
+opened it you are asked whether to reload or overwrite. Setting the status
+here behaves as in ``task update``: ``in_progress`` stamps a fresh lease and
+fills a missing assignee with you, and ``closed`` runs the close path, so
+prefer ``task claim``, ``task release`` and ``task close`` for those.
 
 **Parameters**:
 

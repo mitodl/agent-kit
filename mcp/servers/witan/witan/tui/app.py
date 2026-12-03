@@ -40,7 +40,6 @@ from .service import (
     TaskService,
     split_list,
     split_slugs,
-    with_changes,
 )
 
 
@@ -96,7 +95,7 @@ class TaskEditor(App[SaveResult | None]):
         self._loading = True
         self._saving = False
         self._draft_timer = None
-        self._draft_key = drafts.new_key("")
+        self._draft_key = drafts.new_key("local", "")
 
     # -- layout -----------------------------------------------------------
 
@@ -153,12 +152,13 @@ class TaskEditor(App[SaveResult | None]):
     # -- load -------------------------------------------------------------
 
     async def on_mount(self) -> None:
+        store = await asyncio.to_thread(self.service.store_id)
         if self.slug is None:
             self.sub_title = "new task"
             self.base = TaskForm(
                 repo=await asyncio.to_thread(self.service.default_repo)
             )
-            self._draft_key = drafts.new_key(self.base.repo)
+            self._draft_key = drafts.new_key(store, self.base.repo)
             self._fill(self.base)
         else:
             task = await asyncio.to_thread(self.service.load, self.slug)
@@ -169,7 +169,7 @@ class TaskEditor(App[SaveResult | None]):
                     )
                 )
                 return
-            self._draft_key = self.slug
+            self._draft_key = drafts.task_key(store, self.slug)
             self._adopt(task)
         self._restore_draft()
         self._loading = False
@@ -227,6 +227,7 @@ class TaskEditor(App[SaveResult | None]):
             value = self.query_one(f"#{name}", Select).value
             return value if isinstance(value, str) else fallback
 
+        tags_text = text("tags")
         return TaskForm(
             title=text("title"),
             description=self.query_one("#description", TextArea).text,
@@ -236,7 +237,13 @@ class TaskEditor(App[SaveResult | None]):
             repo=text("repo"),
             assignee=text("assignee"),
             external_uri=text("external_uri"),
-            tags=tuple(split_list(text("tags"))),
+            # An untouched field keeps the stored tags exactly, so a tag that
+            # itself holds a comma is not split by the round trip.
+            tags=(
+                self.base.tags
+                if tags_text == ", ".join(self.base.tags)
+                else tuple(split_list(tags_text))
+            ),
             parent=text("parent"),
             blocked_by=tuple(split_slugs(text("blocked_by"))),
         )
@@ -261,6 +268,9 @@ class TaskEditor(App[SaveResult | None]):
     def _write_draft(self) -> None:
         self._stop_draft_timer()
         if not self.dirty:
+            # Text typed and then reverted must not come back as a "restored"
+            # draft on the next open.
+            drafts.discard(self._draft_key)
             return
         try:
             drafts.save(self._draft_key, self.read_form(), self.base)
@@ -346,18 +356,24 @@ class TaskEditor(App[SaveResult | None]):
             if task is None:
                 self._banner(f"No task {self.slug!r}.")
                 return
+            before = self.base
             self._adopt(task)
-            # Only the description, the part that is costly to retype, is carried
-            # over; every other field shows the latest.
-            self._fill(with_changes(self.base, description=mine.description))
+            # Lay only what the user edited over the latest task. Carrying the
+            # whole old form back, or the old description when it was never
+            # touched, would revert a teammate's newer values with no warning.
+            merged = drafts.merge(drafts.Draft(mine, before), self.base)
+            self._fill(merged)
             self._banner(
-                "Reloaded. Your description was kept; other fields show the latest."
+                "Reloaded. Your edits were kept over the latest task."
+                if merged != self.base
+                else "Reloaded the latest task."
             )
 
     def action_cancel(self) -> None:
         if self._modal_open():
             return
         if not self.dirty:
+            self._drop_draft()
             self.exit(None)
             return
 

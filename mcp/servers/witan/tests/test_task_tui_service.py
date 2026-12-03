@@ -11,9 +11,10 @@ from witan.tui.service import TaskForm, TaskService, split_list, split_slugs
 class FakeSrv:
     """Records every tool call; answers come from ``answers`` by tool name."""
 
-    def __init__(self, task=None, **answers):
+    def __init__(self, task=None, by_slug=None, **answers):
         self.calls: list[tuple[str, dict]] = []
         self.task = task
+        self.by_slug = by_slug or {}
         self.answers = answers
         for name in ("task_get", "task_create", "task_update", "task_link"):
             setattr(self, name, self._tool(name))
@@ -22,7 +23,7 @@ class FakeSrv:
         def call(**kwargs):
             self.calls.append((name, kwargs))
             if name == "task_get":
-                return self.task
+                return self.by_slug.get(kwargs.get("slug"), self.task)
             default = {"task_create": {"slug": "tk-new", "status": "open"}}.get(
                 name, {"slug": kwargs.get("slug"), "status": "open"}
             )
@@ -201,19 +202,23 @@ def test_drafts_round_trip_in_the_state_dir(tmp_path, monkeypatch):
     form = TaskForm(title="draft", description="long text", tags=("x",))
     drafts.save("tk-a", form, base)
     assert (tmp_path / "witan" / "drafts" / "tk-a.json").exists()
+    assert drafts.load("tk-a").form == form
     assert drafts.load("tk-a") == drafts.Draft(form, base)
     drafts.discard("tk-a")
     assert drafts.load("tk-a") is None
     drafts.discard("tk-a")  # absent is not an error
 
 
-def test_new_task_drafts_are_keyed_by_repo():
-    assert drafts.new_key("https://github.com/a/b") != drafts.new_key(
-        "https://github.com/c/d"
-    )
-    assert drafts.new_key("https://github.com/a/b") == drafts.new_key(
-        "https://github.com/a/b"
-    )
+def test_new_task_drafts_are_keyed_by_store_and_repo():
+    key = drafts.new_key("local", "https://github.com/a/b")
+    assert key == drafts.new_key("local", "https://github.com/a/b")
+    assert key != drafts.new_key("local", "https://github.com/c/d")
+    assert key != drafts.new_key("https://witan.example/mcp", "https://github.com/a/b")
+
+
+def test_edit_drafts_are_keyed_by_store():
+    assert drafts.task_key("local", "tk-a") != drafts.task_key("prod", "tk-a")
+    assert drafts.task_key("local", "tk-a") == drafts.task_key("local", "tk-a")
 
 
 def test_merging_a_draft_keeps_what_others_changed_since():

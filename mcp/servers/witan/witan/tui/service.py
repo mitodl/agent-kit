@@ -142,13 +142,22 @@ def _refusal(result: Any) -> str | None:
     return None
 
 
-def _queued(result: Any) -> str | None:
+def queued_message(result: Any) -> str | None:
+    """The line for the proxy's "queued in the journal" answer, else ``None``.
+
+    A deployed witan that cannot be reached answers a write with a ``buffered``
+    result instead of the tool's own (see ``witan journal``). The CLI and the
+    editor both render it, so the wording lives here once.
+    """
     if isinstance(result, dict) and result.get("buffered"):
         return (
             f"Queued as journal entry {result.get('journal_id')} "
             f"({result.get('pending')} pending). {result.get('note', '')}"
         ).strip()
     return None
+
+
+_queued = queued_message
 
 
 class TaskService:
@@ -188,6 +197,22 @@ class TaskService:
                 return call(*args, **kwargs)
 
         return quiet
+
+    def store_id(self) -> str:
+        """Which store this editor writes to, so drafts never cross stores.
+
+        A deployed witan's endpoint, else ``local``. ``--target`` switches
+        between stores that reuse the same task slugs, so a draft written
+        against one must not be restored into another.
+        """
+        try:
+            from .. import config as cfg_module
+            from ..cli.selected_target import selected_target
+
+            remote = cfg_module.load_remote_config(target=selected_target())
+            return remote.url if remote is not None else "local"
+        except Exception:  # noqa: BLE001 - a namespace only; never block the editor
+            return "local"
 
     def default_repo(self) -> str:
         """The repo a new task lands on when the form leaves it blank."""
@@ -287,6 +312,28 @@ class TaskService:
                 ),
             )
 
+        # Everything that can be checked before the first write is checked
+        # here: a mistyped slug found after the field update has landed leaves a
+        # half-applied edit, and one found after an unlink has already removed
+        # the dependency it was meant to replace.
+        added_blockers = sorted(set(form.blocked_by) - set(base.blocked_by))
+        new_parent = form.parent if form.parent != base.parent else ""
+        for what, target in [("parent", new_parent)] + [
+            ("blocker", b) for b in added_blockers
+        ]:
+            if not target:
+                continue
+            if target == slug:
+                return SaveResult(
+                    "invalid", slug=slug, message=f"{slug} cannot be its own {what}."
+                )
+            if self.load(target) is None:
+                return SaveResult(
+                    "invalid",
+                    slug=slug,
+                    message=f"No task {target!r} to use as {what}.",
+                )
+
         changes = self.diff(base, form)
         parent_changed = form.parent != base.parent
         if parent_changed and form.parent:
@@ -304,10 +351,13 @@ class TaskService:
                 return SaveResult("missing", slug=slug, message=f"No task {slug!r}.")
             elif (why := _refusal(result)) is not None:
                 return SaveResult("refused", slug=slug, message=why)
+            elif isinstance(result, dict) and result.get("warning"):
+                # Closing a task can leave dependents that could not be reopened.
+                warnings.append(str(result["warning"]))
 
         link = self._tool("task_link")
 
-        def relink(what: str, **kwargs: Any) -> None:
+        def relink(what: str, **kwargs: Any) -> bool:
             # A failed link must not read as a failed save: the update above
             # has already landed, so raising would leave a half-written task
             # and a stale-looking editor. Report it and carry on.
@@ -315,37 +365,56 @@ class TaskService:
                 answer = link(**kwargs)
             except Exception as exc:  # noqa: BLE001
                 warnings.append(f"{what}: {type(exc).__name__}: {exc}")
-                return
+                return False
             if (note := _queued(answer)) is not None:
                 queued.append(note)
             elif (why := _refusal(answer)) is not None:
                 warnings.append(f"{what}: {why}")
+                return False
+            return True
 
-        # Re-parenting leaves the old edge behind, and clearing the parent has
-        # no task_update form at all, so both go through task_link.
-        if parent_changed and base.parent:
-            relink(
-                f"unparent from {base.parent}",
-                from_slug=base.parent,
-                to_slug=slug,
-                kind="parent",
-                remove=True,
-            )
-        for blocker in sorted(set(base.blocked_by) - set(form.blocked_by)):
-            relink(
-                f"unblock from {blocker}",
-                from_slug=blocker,
-                to_slug=slug,
-                kind="blocks",
-                remove=True,
-            )
-        for blocker in sorted(set(form.blocked_by) - set(base.blocked_by)):
-            relink(
+        # Additions first: when a replacement fails, the dependency it was
+        # meant to replace is still in place rather than already removed.
+        added_ok = True
+        for blocker in added_blockers:
+            added_ok &= relink(
                 f"blocked by {blocker}",
                 from_slug=blocker,
                 to_slug=slug,
                 kind="blocks",
             )
+        removed_blockers = sorted(set(base.blocked_by) - set(form.blocked_by))
+        # The parent to drop is the one stored now, not the one the editor
+        # opened with: after a concurrent re-parent and an overwrite, removing
+        # the stale one would leave the stored edge behind. Re-parenting leaves
+        # the old edge, and clearing has no task_update form, so both go
+        # through task_link.
+        stored_parent = current.get("parent_slug") or ""
+        drop_parent = (
+            stored_parent if parent_changed and stored_parent != form.parent else ""
+        )
+        if not added_ok and (removed_blockers or drop_parent):
+            warnings.append(
+                "Kept the existing parent and blockers: a new link failed, so "
+                "nothing was removed."
+            )
+        else:
+            if drop_parent:
+                relink(
+                    f"unparent from {drop_parent}",
+                    from_slug=drop_parent,
+                    to_slug=slug,
+                    kind="parent",
+                    remove=True,
+                )
+            for blocker in removed_blockers:
+                relink(
+                    f"unblock from {blocker}",
+                    from_slug=blocker,
+                    to_slug=slug,
+                    kind="blocks",
+                    remove=True,
+                )
         if queued:
             extra = f" (+{len(queued) - 1} more queued)" if len(queued) > 1 else ""
             return SaveResult(
