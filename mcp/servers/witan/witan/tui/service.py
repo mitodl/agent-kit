@@ -389,24 +389,31 @@ class TaskService:
         # the stale one would leave the stored edge behind. Re-parenting leaves
         # the old edge, and clearing has no task_update form, so both go
         # through task_link.
+        # The parent the editor opened with can differ from the stored one, and
+        # task_update leaves its edge behind too, so both are dropped (removing
+        # an edge that is not there is a no-op).
         stored_parent = current.get("parent_slug") or ""
-        drop_parent = (
-            stored_parent if parent_changed and stored_parent != form.parent else ""
+        drop_parents = (
+            sorted({p for p in (stored_parent, base.parent) if p and p != form.parent})
+            if parent_changed
+            else []
         )
-        if not added_ok and (removed_blockers or drop_parent):
+        # The new parent is already written by task_update above, so replacing
+        # the old one never depends on a blocker addition having worked.
+        for old_parent in drop_parents:
+            relink(
+                f"unparent from {old_parent}",
+                from_slug=old_parent,
+                to_slug=slug,
+                kind="parent",
+                remove=True,
+            )
+        if not added_ok and removed_blockers:
             warnings.append(
-                "Kept the existing parent and blockers: a new link failed, so "
-                "nothing was removed."
+                "Kept the existing blockers: a new link failed, so nothing was "
+                "unblocked."
             )
         else:
-            if drop_parent:
-                relink(
-                    f"unparent from {drop_parent}",
-                    from_slug=drop_parent,
-                    to_slug=slug,
-                    kind="parent",
-                    remove=True,
-                )
             for blocker in removed_blockers:
                 relink(
                     f"unblock from {blocker}",

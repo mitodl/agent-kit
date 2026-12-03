@@ -265,23 +265,31 @@ class TaskEditor(App[SaveResult | None]):
             self._draft_timer.stop()
             self._draft_timer = None
 
-    def _write_draft(self) -> None:
+    def _write_draft(self) -> bool:
+        """Persist the buffer as a draft; whether it is safe to close over."""
         self._stop_draft_timer()
         if not self.dirty:
             # Text typed and then reverted must not come back as a "restored"
             # draft on the next open.
-            drafts.discard(self._draft_key)
-            return
+            self._drop_draft()
+            return True
         try:
             drafts.save(self._draft_key, self.read_form(), self.base)
         except OSError as exc:
             # A read-only or full state directory must not take the editor, and
             # the buffer in it, down with it.
             self.notify(f"Could not save a draft: {exc}", severity="warning")
+            return False
+        return True
 
     def _drop_draft(self) -> None:
+        # Best effort: this also runs after a task has been committed, and an
+        # unusable state directory must not turn that success into a crash.
         self._stop_draft_timer()
-        drafts.discard(self._draft_key)
+        try:
+            drafts.discard(self._draft_key)
+        except OSError as exc:
+            self.notify(f"Could not remove the draft: {exc}", severity="warning")
 
     @on(Input.Changed)
     @on(Select.Changed)
@@ -381,8 +389,8 @@ class TaskEditor(App[SaveResult | None]):
             if pick == "discard":
                 self._drop_draft()
                 self.exit(None)
-            elif pick == "keep-draft":
-                self._write_draft()
+            elif pick == "keep-draft" and self._write_draft():
+                # Only close once the draft is on disk; otherwise stay put.
                 self.exit(None)
 
         self.push_screen(

@@ -76,9 +76,74 @@ def test_a_failed_new_link_keeps_the_existing_dependencies():
     form = TaskForm.from_task({**TASK, "blocked_by": ["tk-b2"], "parent_slug": ""})
     result = TaskService(srv).update("tk-a", base, form, base_updated_at="T1")
     assert result.kind == "saved"
-    assert not [kw for kw in srv.named("task_link") if kw.get("remove")]
+    removed = [kw for kw in srv.named("task_link") if kw.get("remove")]
+    # The old parent is replaced regardless (task_update already wrote any new
+    # parent); only the blocker removals wait on the failed addition.
+    assert all(kw["kind"] == "parent" for kw in removed)
     assert any("cannot add" in w for w in result.warnings)
-    assert any("Kept the existing" in w for w in result.warnings)
+    assert any("Kept the existing blockers" in w for w in result.warnings)
+
+
+def test_a_failed_blocker_add_still_replaces_the_old_parent():
+    class AddFails(FakeSrv):
+        def _tool(self, name):
+            call = super()._tool(name)
+            if name != "task_link":
+                return call
+
+            def link(**kwargs):
+                self.calls.append((name, kwargs))
+                if not kwargs.get("remove"):
+                    raise RuntimeError("cannot add")
+                return {"removed": True}
+
+            return link
+
+    srv = AddFails(task=TASK, by_slug={"tk-new": {**TASK, "slug": "tk-new"}})
+    base = TaskForm.from_task(TASK)
+    form = TaskForm.from_task(
+        {**TASK, "parent_slug": "tk-new", "blocked_by": ["tk-b2"]}
+    )
+    TaskService(srv).update("tk-a", base, form, base_updated_at="T1")
+    removed = [kw for kw in srv.named("task_link") if kw.get("remove")]
+    assert [(kw["from_slug"], kw["kind"]) for kw in removed] == [("tk-p", "parent")]
+
+
+def test_unreadable_state_dir_does_not_block_closing_after_a_save(
+    tmp_path, monkeypatch
+):
+    blocker = tmp_path / "plain-file"
+    blocker.write_text("not a directory")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocker))
+
+    async def go():
+        app = TaskEditor(Local(FakeSrv(task=TASK)), "tk-a")
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#title", Input).value = "renamed"
+            await pilot.press("ctrl+s")
+            await pilot.pause(0.5)
+            return app.return_value
+
+    result = run(go())
+    assert result is not None and result.kind == "saved"
+
+
+def test_keep_draft_stays_open_when_the_draft_cannot_be_written(tmp_path, monkeypatch):
+    blocker = tmp_path / "plain-file"
+    blocker.write_text("not a directory")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocker))
+
+    async def go():
+        app = TaskEditor(Local(FakeSrv(task=TASK)), "tk-a")
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#title", Input).value = "unsaved"
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.click("#keep-draft")
+            await pilot.pause()
+            return app.is_running
+
+    assert run(go())
 
 
 def test_the_parent_removed_is_the_one_stored_now_not_the_one_opened_with():
@@ -94,7 +159,8 @@ def test_the_parent_removed_is_the_one_stored_now_not_the_one_opened_with():
         )
         assert result.kind == "saved"
         removed = [kw for kw in srv.named("task_link") if kw.get("remove")]
-        assert [kw["from_slug"] for kw in removed] == ["tk-q"]
+        # Both the parent stored now and the one the editor opened with go.
+        assert sorted(kw["from_slug"] for kw in removed) == ["tk-p", "tk-q"]
 
 
 def test_a_close_warning_reaches_the_result():
