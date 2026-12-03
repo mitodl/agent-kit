@@ -102,6 +102,54 @@ class ClassifyTests(unittest.TestCase):
         )
         self.assertEqual(aai.classify(item)[0], "human")
 
+    def test_claude_session_link_and_trailer(self):
+        url = "https://claude.ai/code/session_01FGZebDm7XThayNxc9fCNv2"
+        self.assertEqual(aai.classify(pr(body=url))[2], {"Claude Code"})
+        trailer = aai.classify(pr(commits=[f"fix\n\nClaude-Session: {url}"]))
+        self.assertEqual(trailer[:1] + (trailer[2],), ("human+agent", {"Claude Code"}))
+
+    def test_a_bare_claude_session_trailer_counts_but_a_url_prefix_does_not(self):
+        self.assertEqual(
+            aai.classify(pr(commits=["x\n\nClaude-Session: 01FGZebDm7"]))[2],
+            {"Claude Code"},
+        )
+        for text in (
+            "links look like https://claude.ai/code/session_<id>",
+            "Agent-Logs-Url: https://github.com/mitodl/x/sessions/<id>",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(aai.classify(pr(body=text))[0], "human")
+
+    def test_amp_and_optibot_coauthors(self):
+        amp = "x\n\nCo-authored-by: Amp <amp@ampcode.com>"
+        bot = "x\n\nCo-authored-by: agent-optibot[bot] <1+agent-optibot[bot]@users.noreply.github.com>"
+        self.assertEqual(aai.classify(pr(commits=[amp]))[2], {"Amp"})
+        self.assertEqual(aai.classify(pr(commits=[bot]))[2], {"Optibot"})
+
+    def test_copilot_session_trailer_and_cursor_made_with_trailer(self):
+        logs = "x\n\nAgent-Logs-Url: https://github.com/mitodl/mit-learn/sessions/10739a17-647b"
+        self.assertEqual(aai.classify(pr(commits=[logs]))[2], {"Copilot"})
+        self.assertEqual(
+            aai.classify(pr(commits=["x\n\nMade-with: Cursor"]))[2], {"Cursor"}
+        )
+
+    def test_lookalikes_of_the_new_fingerprints_stay_human(self):
+        for text in (
+            "thanks Amp and Optibot for the idea",
+            "Co-authored-by: Amp <other@example.com>",
+            "see https://github.com/mitodl/x/pull/1",
+            "Made-with: Vim",
+            "Made-with: Cursorless",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(aai.classify(pr(commits=[f"x\n\n{text}"]))[0], "human")
+
+    def test_a_claude_ai_link_that_is_not_a_session_is_not_a_fingerprint(self):
+        self.assertEqual(
+            aai.classify(pr(body="docs: https://claude.ai/code/ and claude.ai/new"))[0],
+            "human",
+        )
+
     def test_a_pasted_link_to_claude_code_is_not_a_footer(self):
         self.assertEqual(
             aai.classify(pr(body="See https://claude.com/claude-code for setup"))[0],
