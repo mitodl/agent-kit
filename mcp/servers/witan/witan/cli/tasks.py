@@ -451,6 +451,74 @@ def task_create_cmd(
         )
 
 
+def _run_task_editor(slug: str | None) -> None:
+    """Open the compose editor and print how it ended; exit 1 on a failed save."""
+    import sys
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print_error(
+            "The task editor needs a terminal. For scripts and agents use "
+            "`witan task create` / `witan task update`."
+        )
+        raise SystemExit(1)
+    from ..tui.launch import run_editor
+
+    try:
+        result = run_editor(slug)
+    except ImportError as exc:
+        print_error(exc)
+        raise SystemExit(1) from None
+    if result is None:
+        console.print("[dim]Cancelled; nothing saved.[/dim]")
+        return
+    if not result.ok:
+        print_error(result.message)
+        raise SystemExit(1)
+    if result.kind == "queued":
+        console.print(f"[yellow]Queued.[/yellow] {esc(result.message)}")
+        return
+    verb = "Updated" if slug else "Created"
+    console.print(f"[green]{verb} task:[/green] [bold]{result.slug}[/bold]")
+    for warning in result.warnings:
+        console.print(f"  [yellow]{esc(warning)}[/yellow]")
+    for hit in result.similar:
+        repo_s = (
+            f" [dim]{esc(_short_repo(hit['repo']))}[/dim]" if hit.get("repo") else ""
+        )
+        console.print(
+            f"  [yellow]similar:[/yellow] {hit['slug']} "
+            f"[{_styled(hit['status'], _STATUS_STYLE)}]{repo_s} {esc(hit['title'])}"
+        )
+
+
+@task_app.command(name="new")
+def task_new_cmd() -> None:
+    """Compose a new task in a terminal editor.
+
+    Metadata fields sit above a large description pane, like a mail client's
+    compose window. Ctrl-S saves, F2 edits the description in $EDITOR, Esc
+    cancels. Needs a terminal and the ``tui`` extra; scripts and agents should
+    use ``task create``.
+    """
+    _run_task_editor(None)
+
+
+@task_app.command(name="edit")
+def task_edit_cmd(slug: str) -> None:
+    """Edit an existing task in the terminal editor.
+
+    Only the fields you change are written. If the task changed since you
+    opened it you are asked whether to reload or overwrite. Claiming, releasing
+    and closing stay on their own commands.
+
+    Parameters
+    ----------
+    slug:
+        The ``tk-`` slug to edit.
+    """
+    _run_task_editor(slug)
+
+
 @task_app.command(name="comment")
 def task_comment_cmd(slug: str, body: str) -> None:
     """Leave an attributed, append-only comment on a task.
