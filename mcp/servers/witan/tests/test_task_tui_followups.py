@@ -300,17 +300,40 @@ def test_drafts_do_not_cross_stores():
     assert run(go()) == ""
 
 
-def test_escape_is_ignored_while_a_save_is_in_flight():
-    """An Overwrite save runs on a worker with keys live; Esc must not offer Discard."""
-    from tests.test_task_tui_app import Service  # noqa: PLC0415
+def test_escape_is_ignored_while_an_overwrite_save_is_in_flight():
+    """Overwrite saves on a worker with keys live; Esc must not offer Discard."""
+    import threading
+
+    release = threading.Event()
+
+    class Slow(FakeSrv):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            plain = self.task_update
+
+            def blocked(**kwargs):
+                release.wait(5)
+                return plain(**kwargs)
+
+            self.task_update = blocked
+
+    srv = Slow(task={**TASK, "updated_at": "T2"})
 
     async def go():
-        app = TaskEditor(Service(FakeSrv(task=TASK)), "tk-a")
+        app = TaskEditor(Local(srv), "tk-a")
         async with app.run_test(size=(120, 40)) as pilot:
-            app.query_one("#description", TextArea).text = "edited"
-            app._saving = True
+            app.base_updated_at = "T1"  # stale: the task moved on to T2
+            app.query_one("#description", TextArea).text = "my long description"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            await pilot.click("#overwrite")
+            await pilot.pause()
+            assert app._saving
             await pilot.press("escape")
             await pilot.pause()
-            return app.screen.__class__.__name__
+            during = type(app.screen).__name__
+            release.set()
+            await pilot.pause()
+            return during
 
     assert run(go()) != "Choice"
