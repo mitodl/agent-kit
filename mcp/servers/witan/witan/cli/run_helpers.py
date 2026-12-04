@@ -285,6 +285,34 @@ def _overlap_lines(overlaps: list[dict]) -> list[str]:
     return lines
 
 
+def _lease_length(lease_seconds: int) -> str:
+    """A claim's lease length as a person or agent reads it.
+
+    Minutes only when the lease is whole minutes: the server accepts any
+    positive number of seconds, and flooring a 90s lease would say it lapses
+    after 1 minute.
+
+    :param lease_seconds: The lease ``task_claim`` reported.
+    :returns: e.g. ``"120 minutes"`` or ``"90 seconds"``.
+    :rtype: str
+    """
+    if lease_seconds % 60 == 0:
+        return f"{lease_seconds // 60} minutes"
+    return f"{lease_seconds} seconds"
+
+
+def _lease_note(claim: dict) -> str:
+    """The lease a granted claim reported, for the line that confirms the claim.
+
+    :param claim: What ``task_claim`` returned for a granted claim.
+    :returns: e.g. ``", lease 120 minutes"``, or ``""`` from a deployment older
+        than lease reporting, which grants the claim without one.
+    :rtype: str
+    """
+    lease = claim.get("lease_seconds")
+    return f", lease {_lease_length(lease)}" if lease is not None else ""
+
+
 def _run_prompt(
     t: dict,
     *,
@@ -335,12 +363,11 @@ def _run_prompt(
     # `task_claim` renews it, which the agent can only do if it is told to.
     # The length comes from the claim, never a local constant: a deployment
     # sets its own, and this process is only its client.
-    if lease_seconds is None:
-        lapses = "lapses after the lease task_claim reports as lease_seconds"
-    elif lease_seconds % 60 == 0:
-        lapses = f"lapses after {lease_seconds // 60} minutes"
-    else:
-        lapses = f"lapses after {lease_seconds} seconds"
+    lapses = (
+        "lapses after the lease task_claim reports as lease_seconds"
+        if lease_seconds is None
+        else f"lapses after {_lease_length(lease_seconds)}"
+    )
     held = (
         f"This task is claimed for you. The claim is a lease, not a lock: it "
         f"{lapses} and nothing renews it for you, "
@@ -760,8 +787,10 @@ def _deliver(spec: LaunchSpec | LaunchRefusal, cfg, *, emit_spec: bool) -> None:
             stderr_console.print(f"  [yellow]{esc(spec['claim']['remedy'])}[/yellow]")
         raise SystemExit(1)
     if spec["claim"]:
+        claim = spec["claim"]
         console.print(
-            f"[cyan]Claimed {spec['slug']} (assignee={spec['claim']['assignee']}).[/cyan]"
+            f"[cyan]Claimed {spec['slug']} "
+            f"(assignee={claim['assignee']}{_lease_note(claim)}).[/cyan]"
         )
     _launch_agent(
         cfg,

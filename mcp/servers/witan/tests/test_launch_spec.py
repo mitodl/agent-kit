@@ -494,6 +494,22 @@ def test_emit_spec_prints_the_spec_and_does_not_launch(folders, monkeypatch, cap
     assert not launched
 
 
+def test_task_run_prints_the_lease_it_claimed_with(folders, monkeypatch, capsys):
+    """`witan task run` claims too, so its confirmation says when the claim lapses."""
+    from witan.cli import run_helpers, tasks
+
+    here, _ = folders
+    claim = {**_CLAIMED, "lease_seconds": 7200}
+    _cli(monkeypatch, _Fake(task=_task(), claim=claim), here)
+    monkeypatch.setattr(run_helpers, "_launch_agent", lambda *a, **kw: None)
+
+    tasks.task_run("tk-a")
+
+    assert (
+        "Claimed tk-a (assignee=pytest, lease 120 minutes)." in capsys.readouterr().out
+    )
+
+
 def test_emit_spec_exits_non_zero_on_a_refusal(folders, monkeypatch, capsys):
     from witan.cli import projects
 
