@@ -300,6 +300,18 @@ def _lease_length(lease_seconds: int) -> str:
     return f"{lease_seconds} seconds"
 
 
+def _lease_note(claim: dict) -> str:
+    """The lease a granted claim reported, for the line that confirms the claim.
+
+    :param claim: What ``task_claim`` returned for a granted claim.
+    :returns: e.g. ``", lease 120 minutes"``, or ``""`` from a deployment older
+        than lease reporting, which grants the claim without one.
+    :rtype: str
+    """
+    lease = claim.get("lease_seconds")
+    return f", lease {_lease_length(lease)}" if lease is not None else ""
+
+
 def _run_prompt(
     t: dict,
     *,
@@ -779,8 +791,10 @@ def _deliver(spec: LaunchSpec | LaunchRefusal, cfg, *, emit_spec: bool) -> None:
             stderr_console.print(f"  [yellow]{esc(spec['claim']['remedy'])}[/yellow]")
         raise SystemExit(1)
     if spec["claim"]:
+        claim = spec["claim"]
         console.print(
-            f"[cyan]Claimed {spec['slug']} (assignee={spec['claim']['assignee']}).[/cyan]"
+            f"[cyan]Claimed {spec['slug']} "
+            f"(assignee={claim['assignee']}{_lease_note(claim)}).[/cyan]"
         )
     _launch_agent(
         cfg,
