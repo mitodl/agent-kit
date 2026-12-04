@@ -298,3 +298,19 @@ def test_drafts_do_not_cross_stores():
             return app.query_one("#title", Input).value
 
     assert run(go()) == ""
+
+
+def test_escape_is_ignored_while_a_save_is_in_flight():
+    """An Overwrite save runs on a worker with keys live; Esc must not offer Discard."""
+    from tests.test_task_tui_app import Service  # noqa: PLC0415
+
+    async def go():
+        app = TaskEditor(Service(FakeSrv(task=TASK)), "tk-a")
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#description", TextArea).text = "edited"
+            app._saving = True
+            await pilot.press("escape")
+            await pilot.pause()
+            return app.screen.__class__.__name__
+
+    assert run(go()) != "Choice"

@@ -384,7 +384,9 @@ class TaskEditor(App[SaveResult | None]):
             )
 
     def action_cancel(self) -> None:
-        if self._modal_open():
+        # A save still in flight (the Overwrite worker keeps keys live) may land
+        # after we exit; closing now would report "nothing saved" wrongly.
+        if self._modal_open() or self._saving:
             return
         if not self.dirty:
             self._drop_draft()
@@ -414,7 +416,7 @@ class TaskEditor(App[SaveResult | None]):
         )
 
     def action_external_editor(self) -> None:
-        if self._modal_open():
+        if self._modal_open() or self._saving:
             return
         area = self.query_one("#description", TextArea)
         try:
