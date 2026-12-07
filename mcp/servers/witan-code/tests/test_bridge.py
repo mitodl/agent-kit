@@ -1184,3 +1184,44 @@ def test_operation_keys_fall_back_to_the_path_without_the_query():
     assert srv._expand_endpoint_keys(NewServer(), path) == [path, "op:a:x"]
     # An operation key is already the join key.
     assert srv._expand_endpoint_keys(OldServer(), "op:a:x") == ["op:a:x"]
+
+
+def test_a_shared_path_labels_each_client_call_with_its_provider(monkeypatch):
+    """mit-learn and mitxonline both serve /api/v0/users/me as users_me_retrieve.
+    A path query returns the client calls of both operations, each naming the
+    provider repo its operation comes from, so a caller can tell them apart."""
+    import asyncio
+
+    from witan_code import server as srv
+
+    learn, mitx = (
+        "https://github.com/test/mit-learn",
+        "https://github.com/test/mitxonline",
+    )
+    learn_op = f"op:{LEARN_CLIENT}:usersmeretrieve"
+    mitx_op = f"op:{MITX_CLIENT}:usersmeretrieve"
+    path = "/api/v0/users/me"
+    consumers = {
+        path: [],
+        learn_op: [{"repo": learn, "key_norm": learn_op, "confidence": 0.3}],
+        mitx_op: [{"repo": learn, "key_norm": mitx_op, "confidence": 0.8}],
+    }
+
+    class Bridge:
+        def read(self, file, name, params):
+            if name == "operation_bindings_for_path":
+                assert params["key"] == path
+                return [
+                    {"key_norm": learn_op, "repo": learn},
+                    {"key_norm": mitx_op, "repo": mitx},
+                    {"key_norm": mitx_op, "repo": mitx},
+                ]
+            assert name == "bindings_by_key_role"
+            return [dict(r) for r in consumers[params["key_norm"]]]
+
+    monkeypatch.setattr(srv, "_bridge_client", lambda: Bridge())
+    rows = asyncio.run(srv._bindings_by_role("endpoint", path + "/", "consumer"))
+    assert [(r["key_norm"], r["operation_providers"]) for r in rows] == [
+        (learn_op, [learn]),
+        (mitx_op, [mitx]),
+    ]

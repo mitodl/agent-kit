@@ -1139,25 +1139,31 @@ async def _bindings_by_role(
     # A path's consumers include the calls through a generated client, which
     # are keyed on the operation the spec serves at that path. Its providers
     # are the spec's own path rows already.
-    key_norms = (
-        _expand_endpoint_keys(client, key_norm)
+    operations = (
+        _operation_providers(client, key_norm)
         if kind == "endpoint" and role == "consumer"
-        else [key_norm]
+        else {}
     )
     rows: list[dict] = []
-    for norm in key_norms:
+    for norm in [key_norm, *operations]:
         if in_repo:
-            rows += client.read(
+            found = client.read(
                 "bridge.gq",
                 "bindings_by_key_role_repo",
                 {"kind": kind, "key_norm": norm, "role": role, "repo": in_repo},
             )
         else:
-            rows += client.read(
+            found = client.read(
                 "bridge.gq",
                 "bindings_by_key_role",
                 {"kind": kind, "key_norm": norm, "role": role},
             )
+        # Two repos' specs can serve the same path, so a path query can reach
+        # client calls to either; each call names the provider it is through.
+        if norm in operations:
+            for row in found:
+                row["operation_providers"] = operations[norm]
+        rows += found
     return _filter_by_precision(rows, min_precision)
 
 
@@ -1171,8 +1177,20 @@ def _expand_endpoint_keys(client: OmnigraphClient, key_norm: str) -> list[str]:
     ``operation_bindings_for_path`` the read fails, and the query answers for
     the path alone.
     """
+    return [key_norm, *_operation_providers(client, key_norm)]
+
+
+def _operation_providers(
+    client: OmnigraphClient, key_norm: str
+) -> dict[str, list[str]]:
+    """The ``op:`` keys of the operations specs serve at the path ``key_norm``,
+    each with the repos whose spec serves it, in the order first read.
+
+    Empty for an ``op:`` key, and through a deployed witan whose ``bridge.gq``
+    predates ``operation_bindings_for_path``.
+    """
     if key_norm.startswith("op:"):
-        return [key_norm]
+        return {}
     try:
         rows = client.read(
             "bridge.gq",
@@ -1187,8 +1205,15 @@ def _expand_endpoint_keys(client: OmnigraphClient, key_norm: str) -> list[str]:
     except Exception:  # a deployment older than the query
         # Warning: the answer goes on without the client calls at this path.
         logger.warning("witan.code.bridge.operation_keys_failed", exc_info=True)
-        return [key_norm]
-    return [key_norm, *dict.fromkeys(r["key_norm"] for r in rows if r.get("key_norm"))]
+        return {}
+    providers: dict[str, list[str]] = {}
+    for row in rows:
+        if not row.get("key_norm"):
+            continue
+        repos = providers.setdefault(row["key_norm"], [])
+        if row.get("repo") and row["repo"] not in repos:
+            repos.append(row["repo"])
+    return providers
 
 
 @mcp.tool(annotations=READ)
