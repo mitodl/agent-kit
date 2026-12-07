@@ -8,6 +8,24 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.36.0] - 2026-12-07
+
+### Added
+
+- The indexer records each use of a name imported from a shared package namespace (today `mitol.*`, the namespaces package consumers are extracted for) whose module is not a file of the repo, as `ExternalUse` rows in the bridge: every load of the name (a call, a base class, a constant), with its line and enclosing symbol. A reindex replaces a re-parsed file's uses, and a full-repo index drops the uses of a file that left the repo.
+- `code_find_references` on a definition in a shared package namespace also returns its uses in other indexed repos (at most 200), matched by its module path and by the parent package that re-exports it (`mitol.common.utils.now_in_utc` as well as `mitol.common.utils.datetime.now_in_utc`). A package's name for a definition counts only when the package's `__init__` re-exports it from that submodule. The language server's references therefore cross repos, and hovering a definition's own line names its uses in repos no workspace folder has open. This replaces the 0.34.0 limit of references to the definition's own repo. When the bridge cannot answer the uses read (a bridge or deployment from before `ExternalUse`), references log a warning and return the definition repo's own rows.
+- The indexer writes an `Imports` edge from a Python package's `__init__` to each definition it re-exports from one of its own submodules: a `from .sub import name` or `from pkg.sub import name` at the top level of the `__init__` (not inside a function, `if` or `try`) (an `as` alias to another name is not followed, since the edge cannot carry it), or `from .sub import *`. A star import takes the submodule's public top-level definitions when it declares no `__all__`, the names of a single literal `__all__ = [...]` when it does, and nothing for any other `__all__` (`+=`, a computed value). As at runtime, whatever binds a name last wins: a later import, a star import of another module of the repo, or a definition in the `__init__`. `importing_files` in `code_read.gq` reads them. Before this, `Imports` edges only linked a file to its own definitions.
+
+- `code_find_references` takes an optional `consumer_branches` (`{repo URI: git branch}`). Each repo named there whose branch has a bridge overlay has its uses of the definition read from that overlay instead of from the view the definition's repo is read at, before the 200-row cap. The language server passes the branch of every workspace folder on a non-default branch, so Find References on a library definition lands on the line a consumer's feature branch has, rather than the default branch's line. An overlay is a copy of bridge main from when the branch was first indexed, so one forked before main had the repo's uses lists them only in files the branch has re-indexed since. Against a deployment older than this release, which refuses the argument, the language server reads the references again without it.
+
+### Changed
+
+- `INDEX_VERSION` is 3, so each repo's next index of its default branch re-parses every file and writes its uses and re-exports. The `code-bridge` graph has to carry the `ExternalUse` schema (0.35.0) before this release indexes into it, because a load carrying a type the graph lacks fails the whole bridge write. A branch index through a deployed witan older than this release still writes its bindings and uses, but deletes uses in every re-parsed file rather than only where some are stored, and a full-repo index leaves the uses of a file that left the repo carrying no package binding, because that server lacks the new `external_use_files` query.
+
+### Fixed
+
+- Indexing a repo's default view no longer leaves a re-parsed file's symbols and edges missing while the run is in progress. The indexer used to delete each changed file's rows and then load them again, so readers of a shared graph saw those files empty until the load committed, which on a `--force` run or the first CI run after an `INDEX_VERSION` bump was every file of the graph. The default view now loads first, then reads what the changed files held before the run (their symbols and outgoing edges, and the `Calls`, `References` and `Imports` edges that re-linked files point into them) and deletes only what the new parse no longer produces. The content hashes of a run that has rows to prune are committed after the prune, so a run that dies in between parses those files again next time. Files that left the repo are still purged before the load. Branch views still delete first, since their per-edit runs would pay the extra reads. The new reads and deletes are in `code_read.gq` and `delete.gq`.
+
 ## [0.35.0] - 2026-11-24
 
 ### Added
