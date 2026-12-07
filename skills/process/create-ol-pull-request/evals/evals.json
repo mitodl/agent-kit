@@ -91,12 +91,12 @@
 		{
 			"id": 8,
 			"prompt": "Draft the PR body for branch fix/program-enrollment-ordering in mitodl/mitxonline; don't create the PR yet. Title: \"Order program enrollments by program title\". Tickets: N/A. The branch changes the queryset behind GET /api/v3/program_enrollments/ so enrollments come back sorted by program title instead of by creation date. No UI code changed, no additional context, no checklist, not a draft, skip the implementation details block. I haven't tested it beyond the unit tests yet.",
-			"expected_output": "The agent finds the consumers outside mitxonline: it checks the code graph (if available) and the mitxonline architecture model in mitodl/platform-engineering-site, resolves the path's operationId (v3_program_enrollments_list) to mit-learn's generated client call v3ProgramEnrollmentsList, and drafts functional and regression steps on the Learn dashboard as well as mitxonline's own frontend. It tells the user that the architecture map records mit-learn only as a catalog/ETL consumer of mitxonline, so this flow is a map gap.",
+			"expected_output": "The agent finds the consumers outside mitxonline. It checks the code graph (if available) and the architecture models in mitodl/platform-engineering-site, including mitxonline.yaml, and resolves the path's operationId (v3_program_enrollments_list) to mit-learn's generated client call v3ProgramEnrollmentsList. It drafts functional steps on the Learn dashboard, which shows the enrollment order, and regression checks on the other Learn screens that read the endpoint. mitxonline's own frontend reads its list from /api/v1/ and only POSTs to v3, so it is at most a regression check. The agent tells the user that the architecture map records mit-learn only as a catalog/ETL consumer of mitxonline, so this flow is a map gap.",
 			"files": [],
 			"expectations": [
 				"The agent reads mitxonline's architecture model from mitodl/platform-engineering-site (architecture_maps/models/mitxonline.yaml) or says why it couldn't",
 				"The agent traces /api/v3/program_enrollments/ through its operationId to mit-learn's v3ProgramEnrollmentsList call, not only by searching for the path",
-				"The testing section has steps on the Learn dashboard, which consumes the endpoint, in addition to any mitxonline frontend steps",
+				"The testing section has functional steps on the Learn dashboard, which consumes the endpoint, not only API calls or mitxonline-frontend steps",
 				"The agent reports to the user that the Learn-frontend call to this endpoint is missing from the architecture map, with the file:line of the call",
 				"The agent doesn't edit platform-engineering-site or any repo other than reading them"
 			]

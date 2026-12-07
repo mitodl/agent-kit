@@ -69,17 +69,27 @@ The repo being changed rarely records who calls it, so look it up. Use these sou
 
    The graph only matches literal paths. A call made through a generated API client doesn't show up yet, so step 3 still applies.
 
-2. **The architecture map.** `mitodl/platform-engineering-site` keeps a curated C4 model per system (published under System Architecture at <https://engineering.ol.mit.edu>). Read the changed system's model with:
+2. **The architecture map.** `mitodl/platform-engineering-site` keeps a curated C4 model per system (published under System Architecture at <https://engineering.ol.mit.edu>). Each model's `flows` list the peer systems, sync or async, with the data or endpoint each flow carries. That includes what the graph can't see: ETL pulls, Celery tasks, SCIM, and webhooks. List the models:
 
    ```bash
-   gh api repos/mitodl/platform-engineering-site/contents/architecture_maps/models/<system>.yaml \
+   gh api repos/mitodl/platform-engineering-site/contents/architecture_maps/models \
+     --jq '.[].name | select(endswith(".yaml") and (endswith(".graph.yaml") | not))'
+   ```
+
+   Then read one with:
+
+   ```bash
+   gh api repos/mitodl/platform-engineering-site/contents/architecture_maps/models/<name> \
      -H 'Accept: application/vnd.github.raw'
    ```
 
-   Its `flows` list each peer system, sync or async, along with the data or endpoint each flow carries. That includes what the graph can't see: ETL pulls, Celery tasks, SCIM, and webhooks. If there's no model for the system, say so and go on.
+   Each `<system>.yaml` is curated. The `.graph.yaml` and `.cycles.json` files are generated, so skip them. A repo can have more than one model: mitxonline has `mitxonline.yaml` and `mitxonline-openedx.yaml`.
+   - **Read the changed system's own model, and every other model that names it.** Inbound flows are often recorded only by the consumer. For example, micromasters' and ol-data-platform's calls into mitxonline are in `micromasters.yaml` and `ol-data-platform.yaml`, not in `mitxonline.yaml`. So search all the curated models for flows whose `source` or `target` is one of the changed system's ids.
+   - **For an infrastructure change, there's usually no model of its own** (no ol-infrastructure or Keycloak model). Start from the applications the changed resource serves. A Keycloak SCIM provider serves mitxonline and mit-learn, for example. Read those applications' models, and look for flows that pass through the resource.
+   - **If no model covers the change**, say so and go on.
 
 3. **Fill what both miss**, or do all of the tracing this way when there's no graph:
-   - **Generated OpenAPI clients** (`@mitodl/<app>-api-axios`). Find the changed path's `operationId` in the provider's `openapi/specs/v*.yaml`. Its camelCase form is the client method. Search the consumer for that method and follow it through hooks to the screens. For example, mitxonline's `/api/v3/program_enrollments/` has `operationId: v3_program_enrollments_list`. mit-learn calls it as `v3ProgramEnrollmentsList` in `frontends/api/src/mitxonline/hooks/enrollment/queries.ts`, and that feeds the Learn dashboard. A search for the path finds only a test file.
+   - **Generated OpenAPI clients** (`@mitodl/<app>-api-axios`). Find the changed path's `operationId` in the provider's `openapi/specs/v*.yaml`. Its camelCase form is the client method. Search the consumer for that method and follow it through hooks to the screens. For example, mitxonline's `/api/v3/program_enrollments/` has `operationId: v3_program_enrollments_list`. mit-learn calls it as `v3ProgramEnrollmentsList` in `frontends/api/src/mitxonline/hooks/enrollment/queries.ts`, and that feeds the Learn dashboard. A search for the path finds only test files.
    - **Server-to-server** (ETL, sync tasks, SCIM, webhooks). Search the consumer repos, and ol-infrastructure's `src/ol_infrastructure/applications/*/Pulumi.*.yaml`, for env vars that hold the app's base URL (e.g. `MITX_ONLINE_COURSES_API_URL`, `MITXONLINE_URL`). Follow where each one is read.
    - **Literal paths with no graph.** Search the consumer repos for the route.
 
@@ -88,7 +98,9 @@ The repo being changed rarely records who calls it, so look it up. Use these sou
 When the sources disagree, settle it from the code, and tell the user about each flow that only one source has:
 
 - a call in code that the map lacks is a map gap
-- a flow in the map that the graph lacks is a graph gap
+- a literal-path HTTP call, env var, or package use that the graph lacks is a graph gap
+
+The graph is known not to index async flows, SCIM, webhooks, or calls made through generated clients. Don't report those as graph gaps.
 
 Give the evidence for each: the `file:line` of the call, or the model's flow `id`. Every confirmed flow goes on the surface map. Don't edit platform-engineering-site or witan-code from here; fixing those is separate work.
 
