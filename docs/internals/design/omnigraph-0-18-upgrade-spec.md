@@ -413,9 +413,23 @@ Per graph, on the new root, before the repoint:
    matched 1.
 
 After the repoint, the per-environment checks of the format-14 cutover still
-apply: `/readyz` `ready_graph_count` equals the declared count, the council
-probe passes, a write and a search round-trip through witan, and one
-maintenance window completes with `--claim`.
+apply, in two groups, because witan-server's return is what releases the
+client journals. The CLI proxy replays the journal on its first successful
+connection, before it dispatches the call (`witan_core/remote/proxy.py:1208`),
+so a write replayed onto `fmt20` has left the client and is lost if a later
+check sends us back to `fmt14`.
+
+- omnigraph-level, with witan-server still at zero: `/readyz`
+  `ready_graph_count` equals the declared count, `index status` is still
+  clean on the served root, the council probe passes (it queries
+  omnigraph-server directly as `svc-witan-probe`,
+  `applications/omnigraph/scripts/check_council_health.py` in
+  ol-infrastructure), and one maintenance window completes with `--claim`.
+  A failure here rolls back with nothing replayed.
+- witan-level, after the witan deploy: a write and a search round-trip
+  through witan. The journals replay from this point, so a rollback decided
+  here loses the replayed writes along with every other write on `fmt20`
+  (see the rollback decision).
 
 ### `--base` cannot rehearse against our roots, so the rehearsal runs on a copy of CI's root
 
@@ -452,7 +466,9 @@ Rollback for one environment:
   for a move down (`omnigraph/storage.py:318-390`);
 - roll the image that served `fmt14` (0.17.1 under the first export decision).
 
-Writes accepted on `fmt20` after the repoint are lost by a rollback. 0.17.1
+Writes accepted on `fmt20` after the repoint are lost by a rollback, and that
+includes task writes the client journals replayed when witan-server came back.
+That is why the omnigraph-level checks run before the witan deploy. 0.17.1
 can't open a v5 root or a format-20 graph. The way to carry them back would be
 a 0.18 export of the new root merged into the old one through the 0.17.1
 server. That is unverified.
@@ -748,10 +764,16 @@ Work none of these covers:
       `migrate_to_prefix`, with the 0.18 image. Clearing `migrate_from_image`
       is what scales omnigraph-server back to 1 (`data_tier.py:960-971`), and
       the stack refuses `migrate_to_prefix` left behind without it
-      (`omnigraph/__main__.py:236-265`). Then deploy the witan stack, which
-      brings witan-server and its CronJobs back, and resume the probe.
-   4. Post-repoint checks, then let the journals replay. Record the
-      write-outage length.
+      (`omnigraph/__main__.py:236-265`). Resume the probe.
+   4. The omnigraph-level post-repoint checks, with witan-server still at
+      zero so no journal replays yet. The witan pipeline deploys on a fresh
+      agent-kit build, not on the omnigraph stack
+      (`ol_concourse/pipelines/infrastructure/witan/pipeline.py:122,161`), so
+      nothing brings witan-server back early as long as no agent-kit change
+      merges to `main` during CI's window.
+   5. Deploy the witan stack, which brings witan-server and its CronJobs
+      back and lets the journals replay. Then the witan-level checks. Record
+      the write-outage length.
 4. Local stores follow the pin release: `witan setup`, then the command it
    names.
 
