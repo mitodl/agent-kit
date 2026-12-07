@@ -83,8 +83,8 @@ The repo being changed rarely records who calls it, so look it up. Use these sou
      -H 'Accept: application/vnd.github.raw'
    ```
 
-   Each `<system>.yaml` is curated. The `.graph.yaml` and `.cycles.json` files are generated, so skip them. A repo can have more than one model: mitxonline has `mitxonline.yaml` and `mitxonline-openedx.yaml`.
-   - **Read the changed system's own model, and every other model that names it.** Inbound flows are often recorded only by the consumer. For example, micromasters' and ol-data-platform's calls into mitxonline are in `micromasters.yaml` and `ol-data-platform.yaml`, not in `mitxonline.yaml`. So search all the curated models for flows whose `source` or `target` is one of the changed system's ids.
+   Each `<system>.yaml` is curated. The `.graph.yaml` and `.cycles.json` files are generated, so skip them. A model is named for its system (`meta.primary_system`), which is usually, but not always, the repo name.
+   - **Read the changed system's own model, and every other model that names it.** Inbound flows are often recorded only by the consumer. For example, micromasters' and ol-data-platform's calls into mitxonline are in `micromasters.yaml` and `ol-data-platform.yaml`, not in `mitxonline.yaml`. So search all the curated models for flows whose `source` or `target` is the changed system's id or one of its container ids (such as `mitxonline` or `django-web`).
    - **For an infrastructure change, there's usually no model of its own** (no ol-infrastructure or Keycloak model). Start from the applications the changed resource serves. A Keycloak SCIM provider serves mitxonline and mit-learn, for example. Read those applications' models, and look for flows that pass through the resource.
    - **If no model covers the change**, say so and go on.
 
