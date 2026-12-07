@@ -27,8 +27,10 @@ runs both policies:
 4. Copy the root back and query it locally: every loaded row must survive
    maintenance.
 
-It also checks the boundary: a data command (``query``) against the S3
-root still refuses.
+It also reads the S3 copy directly after the apply. Through 0.16 a data
+command (``query``) refused an inline S3 root ("inline access supports local
+storage only"); from 0.17 direct reads accept one (upstream PR #1557), so the
+read must return every loaded row.
 
 The AWS destination comes from the environment (``AWS_REGION``,
 ``AWS_ENDPOINT_URL_S3``, credentials), which the CLI captures once
@@ -289,20 +291,11 @@ def _run(binary: Path, s3_root: str, work: Path) -> None:
     plan = s3.json("cluster", "plan", "--config", str(config))
     _expect(plan["changes"] == [], f"the S3 root did not converge: {plan}")
 
-    query = s3.run(
-        "--graph",
-        GRAPH,
-        "query",
-        "everyone",
-        "--query",
-        str(config / "people.gq"),
-        ok=False,
-    )
     _expect(
-        "local storage only" in query.stdout + query.stderr,
-        f"query on the S3 root failed for another reason:\n{query.stdout}{query.stderr}",
+        _query_names(s3, config) == loaded,
+        "a direct read of the S3 root does not return every loaded row",
     )
-    print("  data commands still refuse an inline S3 root")
+    print("  a direct read of the inline S3 root returns every loaded row")
 
     # optimize and cleanup name the actor the graph's policy grants `maintain`
     # and `reclaim`, as the maintenance window does: from 0.16 the policy
