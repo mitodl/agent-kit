@@ -639,9 +639,16 @@ def _external_uses(
         return []
     alias = bridge.package_alias(symbol_id)
     if alias is not None:
-        importers = repo_client.read(
-            "code_read.gq", "importing_files", {"id": alias.exported}
-        )
+        try:
+            importers = repo_client.read(
+                "code_read.gq", "importing_files", {"id": alias.exported}
+            )
+        except Exception:  # a deployed witan whose code_read.gq predates it
+            # Unconfirmed, the package's name is left out: matching it without
+            # the re-export could list another submodule's same-named
+            # definition's uses.
+            logger.warning("witan.code.references.re_export_read_failed", exc_info=True)
+            importers = []
         if any(row["slug"] in alias.init_files for row in importers):
             targets.append(alias.name)
     store = store_module.bridge_store(cfg)
