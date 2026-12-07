@@ -114,9 +114,11 @@ def _gq_branch_name(name: str) -> str:
     GQ *does* honour ``\\"`` inside the quotes, so the danger is not that a
     ``"`` fails to parse. It is that it parses fine and the statement then
     means something other than what the caller asked. What refuses
-    ``"we\\"ird"`` is the storage layer, one level down and after the parse:
-    ``storage: Ref is invalid: Branch segment 'we"ird.<ulid>' contains invalid
-    characters``. So :func:`_is_quotable_branch`, which admits no ``"`` and no
+    ``"we\\"ird"`` is a check after the parse: through 0.16 the storage layer
+    (``storage: Ref is invalid: Branch segment 'we"ird.<ulid>' contains invalid
+    characters``), from 0.17 the engine's name check (``branch name 'we"ird'
+    contains '"'; only letters, digits, '.', '-', '_' and '/' are allowed``).
+    So :func:`_is_quotable_branch`, which admits no ``"`` and no
     ``\\``, is what keeps a name from reaching that point at all. Nor can
     anything it admits smuggle in a second statement: every character it
     accepts is alphanumeric, a combining mark, or one of ``._-/``, and none of
