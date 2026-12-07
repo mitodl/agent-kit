@@ -10,6 +10,7 @@ branch's own last write is recoverable from `commit list --branch` via
 identically, so it is asserted rather than mocked.
 """
 
+import contextlib
 import threading
 import time
 from pathlib import Path
@@ -626,3 +627,51 @@ def test_the_report_says_why_a_half_made_view_was_reaped(capsys):
         in out
     )
     assert "stale  act-bob/old (owner act-bob, idle 20.0d)" in out
+
+
+@pytest.mark.parametrize("healed", [True, False])
+def test_a_local_half_made_view_is_aged_again_under_the_lock(healed):
+    """An indexer on the same store heals a half-made view under the write
+    lock and indexes onto it. One that did so after the survey has a healthy
+    view the sweep must leave; one still half made is deleted, inside the
+    lock its re-check ran under."""
+
+    class _Local(_FakeClient):
+        def __init__(self):
+            super().__init__(is_remote=False)
+            self.surveyed = False
+            self.locked = 0
+            self.events: list[tuple[str, int]] = []
+
+        def list_branches(self):
+            return ["main", "act-alice/torn"]
+
+        @contextlib.contextmanager
+        def hold_write_lock(self):
+            self.locked += 1
+            try:
+                yield
+            finally:
+                self.locked -= 1
+
+        def branch_last_write(self, name):
+            self.events.append(("age", self.locked))
+            if not self.surveyed or not healed:
+                self.surveyed = True
+                raise _NOT_READY
+            return NOW - DAY
+
+        def delete_branch(self, name):
+            self.events.append(("delete", self.locked))
+            super().delete_branch(name)
+
+    client = _Local()
+    report = reap(client, graph="code-x", now=NOW, max_idle=14, apply=True, cfg=_cfg())
+
+    if healed:
+        assert client.deleted == []
+        assert report.spared == ["act-alice/torn"]
+        assert client.events == [("age", 0), ("age", 1)]
+    else:
+        assert client.deleted == report.deleted == ["act-alice/torn"]
+        assert client.events == [("age", 0), ("age", 1), ("delete", 1)]

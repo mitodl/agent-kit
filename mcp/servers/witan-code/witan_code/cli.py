@@ -1322,9 +1322,15 @@ def _print_reap_report(report, *, idle: float) -> None:
         f"{len(report.stale) - torn} idle ≥{idle:g}d"
         + (f", {torn} left half made" if torn else "")
     )
-    deleted = set(report.deleted)
+    deleted, spared = set(report.deleted), set(report.spared)
     for age in report.stale:
-        verb = "reaped" if age.view in deleted else "stale "
+        verb = (
+            "reaped"
+            if age.view in deleted
+            else "spared"
+            if age.view in spared
+            else "stale "
+        )
         why = (
             f"left half made, {age.torn}"
             if age.torn is not None

@@ -196,6 +196,9 @@ class ReapReport:
     deleted: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     """``(view, error)`` for views that were stale but could not be deleted."""
+    spared: list[str] = field(default_factory=list)
+    """Views left half made at the survey that a local indexer had created
+    again by the time the sweep reached them."""
 
     @property
     def kept(self) -> int:
@@ -297,11 +300,34 @@ def reap(
         return report
     for age in stale:
         try:
-            client.delete_branch(age.view)
+            deleted = _delete(client, age)
         except RuntimeError as exc:
             # One unreapable view must not strand the rest of the sweep: a
             # scheduled job that aborts on the first failure never gets past it.
             report.failed.append((age.view, str(exc)))
         else:
-            report.deleted.append(age.view)
+            (report.deleted if deleted else report.spared).append(age.view)
     return report
+
+
+def _delete(client, age: ViewAge) -> bool:
+    """Delete ``age.view``, unless it was half made at the survey and has been
+    created again since.
+
+    On a local store an indexer heals a half-made view itself
+    (:meth:`~witan_code.graph.OmnigraphClient.read_view`) and then indexes
+    onto it, and the survey may have run before that. So the view is aged
+    again under the store's write lock, which that heal also holds, and the
+    lock is kept through the delete. A served graph's views are healed only
+    here, so there is nothing to re-check.
+
+    :returns: whether the view was deleted.
+    """
+    if age.torn is None or client.is_remote:
+        client.delete_branch(age.view)
+        return True
+    with client.hold_write_lock():
+        if _age(client, age.view).torn is None:
+            return False
+        client.delete_branch(age.view)
+    return True
