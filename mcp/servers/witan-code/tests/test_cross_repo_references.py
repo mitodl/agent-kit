@@ -264,6 +264,30 @@ def test_references_keep_the_in_repo_rows_when_the_bridge_read_fails(
     ]
 
 
+@requires_stack
+def test_references_without_the_re_export_query_keep_the_module_path_uses(
+    stores, monkeypatch
+):
+    """Through a deployed witan older than this release the package re-export
+    read fails. Uses by the module path still come back; uses through the
+    package's name for it are not confirmed, so they are left out."""
+    from witan_code.graph import OmnigraphClient
+
+    read = OmnigraphClient.read
+
+    def without_importing_files(self, query_file, query_name, params):
+        if query_name == "importing_files":
+            raise KeyError(f"query {query_name!r} not found")
+        return read(self, query_file, query_name, params)
+
+    monkeypatch.setattr(OmnigraphClient, "read", without_importing_files)
+    refs = _references(NOW_IN_UTC)
+
+    assert (APP, "courses/api.py", 4, "created") in refs
+    assert (LIB, "src/common/mitol/common/factories.py", 4, "stamp") in refs
+    assert (APP, "courses/models.py", 7, "Course.stamp") not in refs
+
+
 def _app_on_a_branch(stores, branch: str = "feature/move") -> None:
     """The app switched to ``branch`` and indexed there: `api.py`'s use moves
     down two lines and `legacy.py`, with its use, is deleted."""
