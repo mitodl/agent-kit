@@ -23,13 +23,15 @@ import yaml
 
 # Per-graph actions bind to Omnigraph::Graph::"<id>"; graph_list is server-scoped
 # (Omnigraph::Server::"root"). Matches omnigraph-policy's PolicyAction.
-# `maintain` (optimize, index builds) and `reclaim` (cleanup) arrived in 0.16.
+# `maintain` (optimize, index builds) and `reclaim` (cleanup) arrived in 0.16,
+# `branch_claim` (a direct command's `--claim` of a writer epoch) in 0.18.
 BRANCH_SCOPE_ACTIONS = {"read", "export", "change", "maintain"}
 TARGET_BRANCH_SCOPE_ACTIONS = {
     "schema_apply",
     "branch_create",
     "branch_delete",
     "branch_merge",
+    "branch_claim",
 }
 UNSCOPED_GRAPH_ACTIONS = {"invoke_query", "admin", "reclaim"}
 SERVER_ACTIONS = {"graph_list"}
