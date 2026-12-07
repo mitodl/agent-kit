@@ -93,6 +93,8 @@ The repo being changed rarely records who calls it, so look it up. Use these sou
    - **Server-to-server** (ETL, sync tasks, SCIM, webhooks). Search the consumer repos, and ol-infrastructure's `src/ol_infrastructure/applications/*/Pulumi.*.yaml`, for env vars that hold the app's base URL (e.g. `MITX_ONLINE_COURSES_API_URL`, `MITXONLINE_URL`). Follow where each one is read.
    - **Literal paths with no graph.** Search the consumer repos for the route.
 
+   A consumer repo that isn't checked out can still be searched remotely: `gh search code --repo mitodl/<repo> '<method or path>'` finds the file. Then `gh api repos/mitodl/<repo>/contents/<path> -H 'Accept: application/vnd.github.raw'` fetches it, so you can read the line number.
+
    Trace data the app pushes out (SCIM, webhooks, events) the same way, toward its receivers.
 
 When the sources disagree, settle it from the code, and tell the user about each flow that only one source has:
@@ -100,7 +102,7 @@ When the sources disagree, settle it from the code, and tell the user about each
 - a call in code that the map lacks is a map gap
 - a literal-path HTTP call, env var, or package use that the graph lacks is a graph gap
 
-The graph is known not to index async flows, SCIM, webhooks, or calls made through generated clients. Don't report those as graph gaps.
+The graph is known not to index async flows, SCIM, webhooks, or calls made through generated clients. Don't report those as graph gaps. Before calling anything else a graph gap, check with `code_indexed_repos` that both repos are indexed. An empty result for a repo that isn't indexed means the repo is unexamined, not that the graph lacks the flow.
 
 Give the evidence for each: the `file:line` of the call, or the model's flow `id`. Every confirmed flow goes on the surface map. Don't edit platform-engineering-site or witan-code from here; fixing those is separate work.
 
@@ -392,6 +394,8 @@ when the secret scan was a manual read. Then wait for explicit approval.
 Showing the changes is not consent, and the user confirmed a body in
 Step 3, not code or claims changed after it. Don't paste findings tables
 into the PR body.
+
+If a fix from 4a or 4b changed behavior, re-run the surface map from Step 1 for what it changed. Update the testing steps that no longer match, and add steps for any consumer the fix newly reaches. Show those steps in the same hand-off, and mark them as needing the author's reconfirmation. A step the author already ran stops counting as run if the fix changed what it checks, so drop its `(ran on ...)` marker until they run it again.
 
 ## Step 5 — Push and create the PR
 
