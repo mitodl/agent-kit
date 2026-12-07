@@ -57,8 +57,8 @@ root, and commit history, branch topology and old snapshots start fresh
   The 0.17.1 bump is in progress (tk-upgrade-the-omnigraph-pin-from-0-16-0-to-0-17-1-6fd94d,
   #762).
 - All three stacks serve `storage_prefix: fmt14` with
-  `internal_schema_version: 14` (`Pulumi.CI.yaml:92,100`,
-  `Pulumi.QA.yaml:77,80`, `Pulumi.Production.yaml:80,83`). Those roots were
+  `internal_schema_version: 14` (`omnigraph/Pulumi.CI.yaml:92,100`,
+  `omnigraph/Pulumi.QA.yaml:77,80`, `omnigraph/Pulumi.Production.yaml:80,83`). Those roots were
   bootstrapped by 0.13, which wrote the v2 ledger the entrypoint's lock
   handover was built for (`omnigraph_install.py:566-571`). Branches written
   since 0.14 are stamped 16 (the format-16 stamp in the 0.14 spec's "Storage
@@ -68,7 +68,7 @@ root, and commit history, branch topology and old snapshots start fresh
   "serves": [14, 20]}` (Verified (binary)). So, unlike the 0.14 cutover, there
   is no contract reason to roll witan before omnigraph, and the council
   probe's `SUPPORTED_HTTP_API_CONTRACTS = ("0.14", "0.13")`
-  (`omnigraph/scripts/check_council_health.py:131`) already covers it.
+  (`omnigraph/scripts/check_council_health.py:141`) already covers it.
 
 ## Decisions
 
@@ -81,8 +81,8 @@ requires a v5 ledger with recorded graph roots; this root has v2", disposition
 plan`, `cluster apply` and `optimize --claim`. Verified (source): the refusal
 is `require_current_version` (`crates/omnigraph-cluster/src/admission/stamps.rs:105-116`),
 called before admission (`crates/omnigraph-cluster/src/admission.rs:769`).
-Upstream's export table says to use the original toolchain for a v1 to v4
-cluster (`docs/user/clusters/index.md:211-213`).
+Upstream says an existing v1 to v4 root stays usable only with its original
+build (`docs/user/clusters/index.md:211-213`).
 
 Verified (binary): 0.16.0 can't export from an S3 cluster root either.
 `export` and `snapshot` with `--target s3://<root> --graph council` refuse with
@@ -93,20 +93,29 @@ upstream #1557). A full 0.17.1 export from a real S3 root is unverified.
 
 So the export binary is 0.17.1. Two ways to get there:
 
-- (a) Land the 0.17.1 pin (6fd94d) and roll it to each environment's data tier
-  before that environment's 0.18 cutover. The migration Job then stages the
-  0.17.1 CLI from the running image, as it stages the old binary today
+- (a) Land the 0.17.1 pin (the task to upgrade the omnigraph pin from 0.16.0
+  to 0.17.1) and roll it to each environment's data tier before that
+  environment's 0.18 cutover. The migration Job then stages the 0.17.1 CLI
+  from the running image, as it stages the old binary today
   (`omnigraph/storage_migration.py:390-406`). Cost: one more data-tier rollout
   per environment, and 0.17 creates any new graph at format 18, which 0.16
-  can't open (`docs/releases/v0.17.0.md:36`).
+  can't open (`docs/releases/v0.17.0.md:36`). The Job's export call changes
+  shape too: it runs `export --store {old_root}/graphs/{graph}.omni`
+  (`migrate_storage_format.py:857`), and 0.16.0, 0.17.1 and 0.18.0 all refuse
+  `--store` (Verified (binary): "unexpected argument '--store' found"). 0.17.1
+  takes the same graph URI as `--target` (Verified (binary): it binds S3 and
+  sends the request).
 - (b) Export through the old server's `POST /graphs/{id}/export` route (served
   since 0.13, per the 0.14 spec's "witan stops using the CLI against a
   deployed server") before scaling it down. No dependency on 0.17.1, but the
   Job would export while omnigraph-server still serves, and the Job's export
   step would change from a CLI call to HTTP.
 
-I recommend (a), because 6fd94d is already in flight and keeps the Job on the
-CLI path it has run three times. (b) is the fallback if 0.17.1 stalls.
+I recommend (a). The 0.17.1 pin is already in flight, and its export is a CLI
+call in the Job's own pod against a stopped server, so it needs only the
+`--store` to `--target` rewrite every other Job call needs anyway (next
+decision). (b) exports from a live server and is the fallback if 0.17.1
+stalls.
 
 ### Each environment moves to a parallel v5 root at prefix `fmt20`, keeping every graph ID
 
@@ -132,7 +141,14 @@ Bootstrap. Verified (binary): on an empty `file://` root, 0.18 `cluster apply
 same release for S3 (`docs/user/operations/s3-cluster-roots.md:22-24`,
 `docs/user/deployment.md:301-303`). The migration Job already bootstraps a new
 root by a direct apply (`omnigraph/scripts/migrate_storage_format.py:938-946`),
-so that step carries over.
+but the wrapper around it doesn't carry over. `run_and_unlock` (`:869-906`)
+calls `cluster force-unlock --config <dir> <id>` without `--target`, which 0.18
+refuses ("force-unlock requires an explicit --target",
+`crates/omnigraph-cli/src/commands/cluster/mod.rs:191-192`). And 0.18's apply
+still prints `Admission lock: <id>` after releasing that lock (Verified
+(binary)), so the wrapper would try to unlock a lock that is gone. On 0.18 the
+bootstrap apply runs bare, and the Job checks with `cluster status` that no
+lock is held.
 
 The entrypoint would bootstrap an empty root too, which is the hazard.
 Verified (binary): 0.18 `cluster plan` on an empty root reports
@@ -160,10 +176,14 @@ The per-creation layout breaks anything that builds `graphs/<id>.omni`:
   On a v5 root the captured `graph` becomes `council.<ULID>`, so the
   `graph=` label in `infrastructure/grafana_alerting/log_rules/omnigraph_versions.py`
   changes on every cutover and on every remove-and-redeclare.
-- The migration Job addresses the old root's graphs as
-  `{old_root}/graphs/{graph}.omni` (`migrate_storage_format.py:840-866`).
-  That still names the old root's graphs, but the new root's graphs have to be
-  addressed by `--target <root> --graph <id>` or through a server.
+- The migration Job names every graph with `--store`: snapshot
+  (`migrate_storage_format.py:396,415`), export (`:857`), load (`:969`),
+  optimize (`:1022`) and the verify step's table snapshot (`:1049`). 0.16.0,
+  0.17.1 and 0.18.0 all refuse `--store` (Verified (binary)). The format-14
+  run used 0.11 and 0.13, which still took it. The migration-Job task rewrites
+  every one of these calls: old-root reads become `--target
+  {old_root}/graphs/{graph}.omni` on 0.17.1, and new-root calls become
+  `--target <root> --graph <id>` or go through the loopback server.
 - The teammates' note pf-omnigraph-cli-addressing-store-for-data-commands-f704d6
   (`--store s3://<root>/graphs/<graph-id>.omni`) is stale for v5 roots.
 
@@ -198,14 +218,15 @@ load:
 
 - Upstream's parallel-root recipe loads through the new root's server
   (`upgrade.md:333-342`).
-- Every direct writer on a cluster root takes and keeps the admission lock
-  (`s3-cluster-roots.md:22-30`). Verified (binary): direct `optimize --claim`
+- Ordinary direct writes on a cluster root take and keep the admission lock;
+  only `cluster apply` releases it (`s3-cluster-roots.md:22-30`). Verified (binary): direct `optimize --claim`
   and `cleanup --confirm --claim` each end with "cluster admission retained …
   use exact-ID cluster force-unlock". The Job unlocks after every direct write
   today (`migrate_storage_format.py:869-906`). A server takes admission once
   and claims `main` itself.
 - The entrypoint already starts a loopback server for branch drops
-  (`docker/omnigraph_server_entrypoint.py:1263-1352`), so the pattern exists.
+  (`loopback_server`, `docker/omnigraph_server_entrypoint.py:1107-1176`, used
+  by `drop_views_on_loopback` at `:1561`), so the pattern exists.
 
 Batches stay as the Job cuts them, at most 8,000 rows and 16 MiB
 (`migrate_storage_format.py:105-117`). That is under 0.18's 32 MiB
@@ -218,10 +239,18 @@ A load builds no index (`docs/user/operations/index-status.md:6-12`).
 Verified (binary): after loading the export through a 0.18 server, every
 `node:Memory` index reads `missing` in `index status`. After a direct
 `optimize --claim` with the server stopped, all eleven read `current`. The Job
-builds indexes the same way before verifying, either by a direct `optimize
---claim` and an exact-ID unlock once the loopback server has stopped, or by
-submitting `optimize` to the loopback server as a recorded operation
-(`docs/user/operations/maintenance.md:11-13`).
+builds indexes that way before verifying: once the loopback server has
+stopped, a direct `optimize --claim --target <root> --graph <id>` per graph,
+then `cluster force-unlock --target <root>` with the exact ID it reports. That
+is the path I ran. Submitting `optimize` to the loopback server as a recorded
+operation (`docs/user/operations/maintenance.md:11-13`) would skip the unlock,
+but I didn't run it, so it isn't the plan.
+
+`--claim` is a policy action that needs `branch_claim` (`maintenance.md:34-35`).
+The Job's comment says a direct apply authorizes as the storage owner whatever
+the bundles' group membership says (`migrate_storage_format.py:938-946`).
+Whether that also covers `--claim` is unverified. The dry run shows it, and the
+`branch_claim` grant in the maintenance decision covers the Job's actor if not.
 
 ### Losing history costs witan the reaper's idle clocks and nothing else
 
@@ -278,6 +307,9 @@ There is no witan-council Deployment. The only witan Deployment is
 
 - `omnigraph-maintenance` (omnigraph namespace);
 - `witan-ci-indexer` and `witan-view-reaper` (witan namespace);
+- the witan pre-deploy migrations Job (`witan/migrations.py`, created at
+  `witan/__main__.py:897`), which runs `migrate topics` and `migrate
+  repo-keys` against the council on every witan deploy;
 - Deployments `omnigraph-server` and `witan-server`.
 
 Also suspend `witan-council-probe` so it doesn't alert through a planned
@@ -287,45 +319,65 @@ Arming the migration already covers most of this. It suspends the maintenance
 window, scales omnigraph-server to 0 (`omnigraph/__main__.py:1183,1186`;
 `data_tier.py:941,972`), and exports `writers_frozen`, which suspends the two
 witan CronJobs (`witan/__main__.py:263-265,1092,1114`). Nothing scales
-witan-server. That is the gap.
+witan-server or holds back the migrations Job. That is the gap.
+
+witan-server's `replicas=1` is a literal (`witan/deployment.py:567`) with no
+config knob, and a `kubectl scale` would be undone by the next witan deploy,
+the trap `omnigraph/data_tier.py:960-971` records for omnigraph-server.
+Decided: the witan stack sets witan-server's replicas to 0 while
+`writers_frozen` is set and skips its migrations Job then, so arming stays one
+knob (`witan/__main__.py:255-259` gives that reason for the CronJobs). The
+migration Job's writer pre-flight, which already waits for the CronJobs to
+show `suspend: true` (`migrate_storage_format.py:258-278`), also waits for
+witan-server to have no pods.
 
 Queue or refuse. The journal sits on the client side of the client to
-deployed-witan hop (`witan_core/remote/journal.py:44-57`). It queues a write
-only when the MCP connection can't be opened (`RemoteNotSent`,
-`witan_core/remote/proxy.py:1189-1200`) or a gateway answers 502/504 on a
-dispatched write (`proxy.py:313-324`), and only for the task tools in
+deployed-witan hop (`witan_core/remote/journal.py:44-57`). It queues only task
+writes, in two cases. When the MCP connection can't be opened (`RemoteNotSent`,
+`witan_core/remote/proxy.py:1189-1200`), it queues the five in
 `_BUFFERED_WRITES` (`task_comment`, `task_create`, `task_update`, `task_close`,
-`task_release`; `mcp/servers/witan/witan/remote/proxy.py:344-352`).
-`task_claim` and `task_record_outcome` are deliberately excluded
-(`:333-343`). Everything else fails.
+`task_release`; `mcp/servers/witan/witan/remote/proxy.py:344-346`). When a
+gateway answers 502/504 on a dispatched write
+(`witan_core/remote/proxy.py:313-324`), it queues only the idempotent three in
+`_IDEMPOTENT_WRITES` (`task_update`, `task_close`, `task_release`;
+`mcp/servers/witan/witan/remote/proxy.py:352,493`), since a comment or create
+that did land would be duplicated on replay. `task_claim` and
+`task_record_outcome` are deliberately excluded (`:333-343`). Everything else
+fails.
 
 - witan-server left running against a stopped omnigraph retries each graph
   call for up to 150 s (`_UNAVAILABLE_MAX_WAIT`, `omnigraph.py:479`), then
-  returns a tool error. A tool error reaches the client as `RemoteToolFailed`,
-  which is never journaled (`proxy.py:964-967`). Every write hangs and is
-  lost.
+  returns a tool error. A tool error reaches the client as `RemoteToolFailed`
+  (`witan_core/remote/proxy.py:960-962`), which is never journaled. Every
+  write hangs and is lost.
 - witan-server at zero makes the connection fail, which the proxy journals for
   the five task writes. The proxy's docstring counts "a 5xx from an ingress"
-  as not sent (`proxy.py:1104-1107`). Replay sends entries oldest first after
-  the outage (`proxy.py:1329-1447`). It isn't fenced on a graph head, and the
-  file is keyed by the deployment URL (`journal.py:54-57`), which doesn't
-  change. So the entries land on the new root.
+  as not sent (`witan_core/remote/proxy.py:1104-1107`). Replay sends entries
+  oldest first after the outage (`witan_core/remote/proxy.py:1329-1447`). It
+  isn't fenced on a graph head, and the file is keyed by the deployment URL
+  (`journal.py:54-57`), which doesn't change. So the entries land on the new
+  root.
 
-Decided: witan-server goes to zero first, then omnigraph-server, and the
-export runs after both. Clients journal the task writes the journal already
-covers. Memory writes, claims and agents' direct MCP writes fail fast and are
-redone after the window, so the window is announced. Which status the
-deployed ingress returns with no witan endpoints was not observed, so that the
-CLI proxy actually journals in this state is unverified until the CI cutover
-shows it.
+Decided: the export runs only after both servers are at zero, and clients
+journal the task writes the journal covers. Memory writes, claims and agents'
+direct MCP writes fail fast and are redone after the window, so the window is
+announced. `writers_frozen` is an omnigraph stack output, so omnigraph-server
+stops in the omnigraph deploy that arms the migration and witan-server in the
+witan deploy after it. Writes in the minutes between the two wait out the
+150 s retry and are lost. I accept that gap rather than add a second knob that
+stops witan-server first, because the window is announced and those writes are
+redone with the rest. Which status the deployed ingress returns with no witan
+endpoints was not observed, so that the CLI proxy actually journals in this
+state is unverified until the CI cutover shows it.
 
 ### A graph is verified by counts per type, sampled rows, the BM25 stem pairs and a clean index status
 
 Per graph, on the new root, before the repoint:
 
-1. Row counts per type equal the old root's. The Job does this today
+1. Row counts per type equal the old root's. The Job has this check
    (`migrate_storage_format.py:1031-1070`), with types new to the schema
-   expected at 0.
+   expected at 0. It reads counts through `snapshot --store`, so it runs again
+   once those calls take `--target`.
 2. Sampled rows. For each type, export a sample of ids from the old export
    and the new root and compare the full JSON rows, nulls included. No witan
    schema declares a vector property (no `Vector` or `@embed` in
@@ -372,7 +424,7 @@ applied, its server stopped" (`docs/user/operations/shallow-clone-server.md:25-2
 so rehearsing against Production's base means stopping Production. And the
 option "has no test on S3 yet" (`:44-46`).
 
-So 1bf396's dry run copies CI's `fmt14` root to a scratch prefix and runs the
+So the migration-Job task's dry run copies CI's `fmt14` root to a scratch prefix and runs the
 reworked Job against the copy, with the real 0.17.1 and 0.18.0 images on the
 two sides (les-a-rehearsal-that-runs-the-same-binary-on-both-si-fdcd7f). After
 the cutover every root is v5, so `--base` becomes an option for rehearsing
@@ -445,10 +497,15 @@ Decided:
   on each live branch, and run `index rebuild --kind full-text` on each branch
   that reports an `incompatible` full-text index.
 - `witan migrate storage`'s export/rebuild path sends the whole export as one
-  `load --mode overwrite` (`server.py:2464-2476`). It will chunk the load with
+  `load --mode overwrite` into a freshly `init`ed store (`server.py:2464-2476`).
+  0.18 refuses a JSONL source over 32 MiB at every door, local direct loads
+  included (Verified (binary)). So the load is split with
   `witan_core.chunking.chunk_records` at `LOAD_MAX_BYTES` (8 MiB,
-  `chunking.py:58`), because 0.18 refuses a JSONL source over 32 MiB at every
-  door, local direct loads included (Verified (binary)).
+  `chunking.py:58`) and `LOAD_MAX_ROWS`, and each chunk loads with `--mode
+  merge`. Overwrite can't be chunked: it replaces whole tables, so each chunk
+  would wipe the last (`chunking.py:97-100`). A merge into an empty store is a
+  full load, which is how ol-infrastructure's Job loads too
+  (`migrate_storage_format.py:958`).
 - `witan setup` stays read-only on stores. After it installs 0.18 over an
   older binary, it runs `index status` on the default council store and each
   code store and prints `witan migrate storage` or `witan code reindex
@@ -486,10 +543,14 @@ The only stores it can strand are code stores, which a reindex rebuilds.
   both images, and the value to `just check-omnigraph-pins`. ol-infrastructure
   then requires `internal_schema_version` to be at least that label. Every root
   we have below 20 is a v2 ledger, so the format floor also stands in for the
-  ledger check.
+  ledger check. The floor is 19 while every v5 root is format 20, because 0.18
+  creates every graph at 20. No format-19 root exists, so 19 and 20 refuse the
+  same roots today. The label carries 19 because that is the engine's own
+  claim threshold.
 - Dockerfile args in both images: `OMNIGRAPH_INTERNAL_SCHEMA=20`,
   `OMNIGRAPH_MIN_INTERNAL_SCHEMA=14`, the new cluster floor 19, and the HTTP
-  contract args unchanged at `0.14` (`docker/omnigraph-server.Dockerfile:67,73,79`,
+  contract args unchanged (`0.14` on omnigraph-server, `0.14,0.13` on witan;
+  `docker/omnigraph-server.Dockerfile:67,73,79`,
   `docker/witan.Dockerfile:45,49,56`).
 
 ### Maintenance passes `--claim`, still unlocks its own lock, and its actor gains `branch_claim`
@@ -561,7 +622,7 @@ refused. Whether anyone has one is unverified.
   explicit old commit, or a merge whose base was released, can meet it. witan-code
   forks views from `main` by name.
 - `staged_object_expired`: HTTP 409, disposition `effects: none, action: retry`
-  (`crates/omnigraph-server/src/lib.rs:2392-2407`). `classify_disposition`
+  (asserted by a unit test, `crates/omnigraph-server/src/lib.rs:2392-2407`). `classify_disposition`
   reads `retry` as `ADMISSION_CAP` (`omnigraph_http.py:441-445`), so it would
   be retried with admission-cap backoff. That is safe, but the right kind is
   plain `RETRYABLE`, since nothing was written and resending is the remedy
@@ -583,9 +644,10 @@ releases on clean shutdown (Verified (binary), above). Upstream still says
 read replicas and overlapping writers are unsupported and to prefer
 stop-then-start (`deployment.md:322-324`), and direct writes still keep
 admission (`deployment.md:301`). The maintenance window's exact-ID unlocks and
-the Lease therefore stay. Which entrypoint steps become redundant is for
-tk-decide-what-the-omnigraph-server-entrypoint-s-lo-07a234, after a CI rollout
-with overlapping pods.
+the Lease therefore stay. Which entrypoint steps become redundant is for the task deciding what the
+entrypoint's lock handover keeps
+(tk-decide-what-the-omnigraph-server-entrypoint-s-lo-07a234), after a CI
+rollout with overlapping pods.
 
 ### Features adopted after the cutover, each measured before a speedup is claimed
 
@@ -608,8 +670,8 @@ with overlapping pods.
   on `/load/ndjson` first.
 - Resumable cleanup on format-20 graphs (#1597, #1618) is the case for
   re-enabling scheduled cleanup in QA and Production. Their
-  `cleanup_iso_weekdays: []` turns it off today (`Pulumi.QA.yaml:174`,
-  `Pulumi.Production.yaml:139`).
+  `cleanup_iso_weekdays: []` turns it off today (`omnigraph/Pulumi.QA.yaml:174`,
+  `omnigraph/Pulumi.Production.yaml:139`).
 - Served `optimize` as a recorded operation (`maintenance.md:11-13`) could
   keep the server up through optimize-only nights. Cleanup has no served form.
   Not adopted here.
@@ -621,7 +683,7 @@ with overlapping pods.
 | --- | --- |
 | Pin omnigraph 0.18.0: release tag, digests, format declarations, and the new 410 / staged_object_expired / load-size refusals (tk-pin-omnigraph-0-18-0-release-tag-digests-format--c7a0cb) | the format declarations and cluster floor; the `snapshot_released` / `staged_object_expired` classification; the local-stores changes to `witan migrate storage` and `witan setup` |
 | Pass --claim in the omnigraph maintenance window's optimize and cleanup under 0.18's main-writer fencing (tk-pass-claim-in-the-omnigraph-maintenance-window-s-e98d85) | the maintenance `--claim` decision, including the `branch_claim` grant in each policy bundle |
-| Adapt the storage-format migration Job to bootstrap a v5 omnigraph cluster root and load each graph through a 0.18 server (tk-adapt-the-storage-format-migration-job-to-bootst-1bf396) | the parallel `fmt20` root, the export-with-0.17.1 route, load through a loopback 0.18 server, the verification list, the CI-copy rehearsal and its timing measurements, and scaling `witan-server` with the other writers |
+| Adapt the storage-format migration Job to bootstrap a v5 omnigraph cluster root and load each graph through a 0.18 server (tk-adapt-the-storage-format-migration-job-to-bootst-1bf396) | the parallel `fmt20` root, the export-with-0.17.1 route, rewriting every `--store` call and the bootstrap's unlock wrapper, load through a loopback 0.18 server, the index build, the verification list, the CI-copy rehearsal and its timing measurements, and stopping `witan-server` and the witan migrations Job under `writers_frozen` |
 | Run the omnigraph 0.18 cluster cutover per environment: CI, then QA, then Production (tk-run-the-omnigraph-0-18-cluster-cutover-per-envir-4e270a) | writer quiesce and journal order, the repoint, post-repoint checks, rollback, and recording each old root's retention end date |
 | Fail the witan council probe when omnigraph index status reports a full-text index needing work (tk-fail-the-witan-council-probe-when-omnigraph-inde-d260af) | `index status` adoption: alarm on `incompatible`/`missing`, not steady-state `lagging` |
 | Re-measure the witan write ceiling, concurrent reads and branch-view cost on a fresh omnigraph 0.18 cluster (tk-re-measure-the-witan-write-ceiling-concurrent-re-c4a572) | the measured features; drop the traversal-scoped `bm25` item |
@@ -634,32 +696,52 @@ Work none of these covers:
 
 - ol-infrastructure's steady-state format guard reading the new
   `min-cluster-internal-schema` label (the cluster-floor decision). The label
-  side is in c7a0cb. The guard is an ol-infrastructure change that should land
-  before any 0.18 image can reach a stack.
+  side is in the 0.18 pin task. The guard is an ol-infrastructure change that
+  has to land before any 0.18 image can reach a stack, so it needs a task
+  before sequencing step 1 can finish.
 - The version census and its alert rules keying on the graph ID without the
-  `.<ULID>` incarnation (`count_store_versions.py:43`).
+  `.<ULID>` incarnation (`count_store_versions.py:43`). Also a sequencing
+  step 1 prerequisite with no task.
 
 ## Sequencing
 
 1. Before any 0.18 image exists, in any order:
-   - the 0.17.1 pin (6fd94d), rolled to each environment's data tier;
-   - c7a0cb's classification and local-store changes, which are safe on 0.16
+   - the 0.17.1 pin, rolled to each environment's data tier, QA and
+     Production included (see step 3 for why this has to come first);
+   - the 0.18 pin task's classification and local-store changes, which are safe on 0.16
      and 0.17 because they key on codes those servers never send;
    - the `branch_claim` grants, inert until a `--claim` is sent;
    - ol-infrastructure's cluster-floor guard and the census fix.
-2. 1bf396: rework the Job, then dry-run against a copy of CI's root and record
+2. The migration-Job task: rework the Job, then dry-run against a copy of CI's root and record
    the timings and the reindex comparison.
-3. Per environment, CI, then QA, then Production (4e270a). The 0.18 pin
-   (c7a0cb, with e98d85's `--claim`) merges in CI's window, because merging
-   ships the images. Merging it and the Production cutover are reserved.
+3. Per environment, CI, then QA, then Production (the cutover task). The 0.18
+   pin (with the `--claim` task's change) merges in CI's window, because
+   merging ships the images. Merging it and the Production cutover are
+   reserved.
+
+   The omnigraph pipeline auto-deploys only CI. QA and Production deploy by
+   hand an image that has passed the stage before
+   (`ol_concourse/pipelines/infrastructure/omnigraph/pipeline.py:13-16,141`).
+   So once the 0.18 image passes CI, the image a QA or Production deploy
+   picks up is 0.18, which is why the 0.17.1 rollout to both comes first.
+   Between CI's cutover and their own, QA and Production aren't deployed; a
+   deploy would take the 0.18 image, and the cluster-floor guard refuses it at
+   preview. A config change needed in that time deploys with the stage's
+   image resource pinned to the 0.17.1 digest.
    1. Arm the migration with `migrate_to_prefix: fmt20` and the 0.17.1 image
-      as `migrate_from_image`. Scale witan-server to 0, then let arming stop
-      omnigraph-server and the CronJobs. Suspend the council probe.
+      as `migrate_from_image`, which stops omnigraph-server and the
+      maintenance window. Deploy the witan stack, which reads
+      `writers_frozen` and stops witan-server, its CronJobs and its
+      migrations Job. Suspend the council probe.
    2. The Job exports each graph's `main` with 0.17.1, bootstraps `fmt20`,
       loads through a loopback 0.18 server, builds indexes and verifies.
-   3. Commit `storage_prefix: fmt20` / `internal_schema_version: 20` with the
-      0.18 image. Roll omnigraph-server, then witan-server, and resume the
-      CronJobs and the probe.
+   3. In one committed change, set `storage_prefix: fmt20` /
+      `internal_schema_version: 20` and clear both `migrate_from_image` and
+      `migrate_to_prefix`, with the 0.18 image. Clearing `migrate_from_image`
+      is what scales omnigraph-server back to 1 (`data_tier.py:960-971`), and
+      the stack refuses `migrate_to_prefix` left behind without it
+      (`omnigraph/__main__.py:236-265`). Then deploy the witan stack, which
+      brings witan-server and its CronJobs back, and resume the probe.
    4. Post-repoint checks, then let the journals replay. Record the
       write-outage length.
 4. Local stores follow the pin release: `witan setup`, then the command it
@@ -671,7 +753,10 @@ Work none of these covers:
   was observed.
 - The per-graph stamp of the deployed graphs today (16 or 17). Read it with
   `snapshot` in the dry run.
-- Export/load vs reindex wall time for the code graphs. Measured in 1bf396.
+- Export/load vs reindex wall time for the code graphs. Measured in the
+  migration-Job task's dry run.
+- Whether the Job's direct `optimize --claim` passes policy as the storage
+  owner without a `branch_claim` grant.
 - What the deployed ingress answers with no witan-server endpoints, and so
   whether the CLI proxy journals in the window.
 - Whether the deployed policies deny `--claim` without `branch_claim` (not run
