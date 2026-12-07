@@ -263,14 +263,9 @@ dependencies = [
     # fastmcp release that drops authlib would break private-repo cloning at
     # runtime, in a CronJob, rather than at resolve time here.
     "joserfc>=1.0,<2",
-    # Pinned to 0.25.x: tree-sitter 0.26.0 has a use-after-free in its pyo3 Node
-    # binding that segfaults (exit 139) under the heavy .parent()/.children()
-    # churn _walk_defs does on real-world-sized files — deterministically on the
-    # 2nd-3rd parse in one process, so `witan-code index` on any real repo hard-
-    # crashes. 0.25.0/0.25.1/0.25.2 are all crash-free with the same ABI-15
-    # grammar wheels (0.24 rejects them: needs ABI 15 => ts>=0.24). Do NOT bump
-    # to 0.26 until upstream fixes this. See tk-critical-indexer-segfaults and
-    # https://github.com/tree-sitter/py-tree-sitter/issues/472 (upstream report).
+    # Keep the floor above 0.26.0: its Point.row refcount bug segfaults the
+    # indexer on files past line 256 (fixed in 0.26.1 by py-tree-sitter#466).
+    # tests/test_parse_large_files.py fails on a version that has it.
     "tree-sitter>=0.27,<0.28",
     # Individual grammar wheels (not tree-sitter-language-pack): each returns a
     # standalone tree_sitter.Language usable with tree_sitter.Parser/Query. Pins
