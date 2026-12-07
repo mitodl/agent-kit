@@ -21,6 +21,7 @@ import { downloadAndUnzipVSCode, runTests } from "@vscode/test-electron";
 /** The VS Code release the handoff command names are pinned against. */
 const VSCODE_VERSION = "1.146.0";
 const REPO = "https://github.com/test/repo";
+const OTHER_REPO = "https://github.com/test/other";
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const root = path.resolve(pkg, "../..");
@@ -145,8 +146,8 @@ run("git", ["remote", "add", "origin", REPO], { cwd: repo });
 
 // ── seed the store and the code graph ───────────────────────────────────
 // `create` prints "Created task: tk-..." whatever --output-format says.
-const created = (args) => {
-	const out = run(witan, args, { cwd: repo });
+const created = (args, cwd = repo) => {
+	const out = run(witan, args, { cwd });
 	const slug = out.match(/\b(?:tk|wp)-[a-z0-9-]+/)?.[0];
 	if (!slug) {
 		throw new Error(`no slug in the output of witan ${args.join(" ")}: ${out}`);
@@ -173,6 +174,35 @@ const failTask = create("Smoke failed launch");
 const symbolTask = create("Smoke symbol", [
 	"--symbol-refs",
 	`${REPO}#app/svc.py::Service`,
+]);
+// What the scope picker tells apart: a task filed under no repo and one in
+// another repo. The unfiled one is created outside every checkout, so no repo
+// is detected: `work` is inside this one.
+const outside = fs.mkdtempSync(path.join(os.tmpdir(), "witan-smoke-"));
+let unfiledTask;
+try {
+	unfiledTask = created(
+		["task", "create", "--title", "Smoke unfiled"],
+		outside,
+	);
+} finally {
+	fs.rmSync(outside, { recursive: true });
+}
+const otherTask = created([
+	"task",
+	"create",
+	"--title",
+	"Smoke other repo",
+	"--repo",
+	OTHER_REPO,
+]);
+// Two waves in the project: the second waits on the first.
+const waveBase = create("Smoke wave base", ["--project", project]);
+const waveNext = create("Smoke wave next", [
+	"--project",
+	project,
+	"--blocked-by",
+	waveBase,
 ]);
 run(witanCode, ["index", repo], { cwd: repo, stdio: "inherit" });
 
@@ -262,6 +292,11 @@ await runTests({
 			symbolTask,
 			project,
 			symbol: `${REPO}#app/svc.py::Service`,
+			unfiledTask,
+			otherTask,
+			waveBase,
+			waveNext,
+			logs: path.join(userData, "logs"),
 		}),
 	},
 });

@@ -45,6 +45,8 @@ def levels_at_start(monkeypatch):
 
     root = logging.getLogger()
     handlers = root.handlers[:]
+    rpc = logging.getLogger("pygls.protocol.json_rpc")
+    rpc_filters = rpc.filters[:]
     levels = {name: logging.getLogger(name).level for name in (None, *_LOGGERS)}
     reset_logging()
     configure_logging(log_format="json", level="INFO", force=True)
@@ -57,6 +59,7 @@ def levels_at_start(monkeypatch):
     yield run
     reset_logging()
     root.handlers[:] = handlers
+    rpc.filters[:] = rpc_filters
     for name, level in levels.items():
         logging.getLogger(name).setLevel(level)
 
@@ -78,3 +81,26 @@ def test_witan_log_level_restores_verbose_logging(levels_at_start, monkeypatch):
 def test_bare_log_level_does_not_opt_in(levels_at_start, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "INFO")
     assert levels_at_start() == dict.fromkeys(_LOGGERS, logging.WARNING)
+
+
+def _rpc_warnings(caplog) -> list[str]:
+    """What pygls logs when the client cancels an answered request, and when
+    a response names an unknown request, as the editor would receive it."""
+    protocol = LanguageServer("test", "v0").protocol
+    caplog.clear()
+    protocol._handle_cancel_notification(18)
+    protocol._handle_response(19)
+    return [
+        r.getMessage() for r in caplog.records if r.name == "pygls.protocol.json_rpc"
+    ]
+
+
+def test_a_cancel_for_an_answered_request_is_not_logged(levels_at_start, caplog):
+    levels_at_start()
+    assert _rpc_warnings(caplog) == ['Received response to unknown message id "19"']
+
+
+def test_debug_logging_keeps_the_answered_cancel(levels_at_start, monkeypatch, caplog):
+    monkeypatch.setenv("WITAN_LOG_LEVEL", "debug")
+    levels_at_start()
+    assert 'Cancel notification for unknown message id "18"' in _rpc_warnings(caplog)
