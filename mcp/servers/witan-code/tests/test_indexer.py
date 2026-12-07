@@ -198,3 +198,65 @@ def test_the_summary_line_says_when_the_bridge_failed():
 
     assert "bridge=FAILED" not in printed[0], "a clean run must not cry wolf"
     assert "bridge=FAILED" in printed[1]
+
+
+# ── Calls through a generated client instance ────────────────────────────────
+
+_CLIENTS_TS = """\
+import { ProgramEnrollmentsApi } from "@mitodl/mitxonline-api-axios/v3"
+
+export const programEnrollmentsApi = new ProgramEnrollmentsApi(undefined, "")
+"""
+
+_HOOK_TS = """\
+import { programEnrollmentsApi as enrollments } from "./clients"
+
+export function listProgramEnrollments() {
+  return enrollments.v3ProgramEnrollmentsList()
+}
+
+export function notAClient(other) {
+  return other.v3ProgramEnrollmentsList()
+}
+"""
+
+
+@requires_stack
+def test_a_reindexed_hook_resolves_its_client_through_an_unparsed_sibling(
+    tmp_path, monkeypatch
+):
+    """Only the hook is parsed on the second run: the instance it calls is
+    found in `clients.ts` on disk, through the hook's relative import."""
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+    from witan_code.graph import OmnigraphClient
+
+    from .conftest import git_checkout
+
+    repo = "https://github.com/test/frontend"
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_mod.load()
+    base = git_checkout(
+        tmp_path / "frontend",
+        files={"src/clients.ts": _CLIENTS_TS, "src/hook.ts": "export {}\n"},
+    )
+    indexer.index_path(base, repo_override=repo, config=cfg)
+
+    (base / "src" / "hook.ts").write_text(_HOOK_TS)
+    stats = indexer.index_path(base / "src" / "hook.ts", repo_override=repo, config=cfg)
+    assert stats.indexed == 1
+
+    bridge = OmnigraphClient(
+        str(cfg_mod.bridge_store_path(cfg.code_dir)), cfg.queries_dir
+    )
+    rows = bridge.read(
+        "bridge.gq", "bindings_in_file", {"repo": repo, "file": "src/hook.ts"}
+    )
+    assert [(r["key"], r["key_norm"], r["line"], r["symbol_id"]) for r in rows] == [
+        (
+            "enrollments.v3ProgramEnrollmentsList",
+            "op:@mitodl/mitxonline-api-axios:v3programenrollmentslist",
+            4,
+            f"{repo}#src/hook.ts::listProgramEnrollments",
+        )
+    ]

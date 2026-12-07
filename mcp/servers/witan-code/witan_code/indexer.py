@@ -17,7 +17,7 @@ import importlib
 import os
 import posixpath
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -110,7 +110,9 @@ _PENDING_CONTENT_HASH = "pending"
 # 2: cross-file Calls edges through imports (#654, #674).
 # 3: uses of another repo's package names (ExternalUse rows in the bridge), and
 #    a Python package's re-exports as Imports edges.
-INDEX_VERSION = 3
+# 4: calls through a generated OpenAPI client as endpoint consumers keyed on
+#    the operation (`_client_call_bindings`).
+INDEX_VERSION = 4
 
 
 class _StoredFile(NamedTuple):
@@ -327,6 +329,9 @@ class ParsedFile:
     import_bindings: dict[str, xref.ImportBinding] = field(default_factory=dict)
     # (enclosing_qualified_name, callee name chain), for the same languages
     call_chains: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    # (line, (receiver, method)) for each `receiver.method()` call
+    # (TypeScript/JavaScript only), for `_client_call_bindings`
+    member_calls: list[tuple[int, tuple[str, str]]] = field(default_factory=list)
     # (line, name chain) for each load of a name imported from a shared
     # package namespace (Python only); `_cross_file_records` keeps the ones
     # whose module is not a file of this repo
@@ -875,9 +880,17 @@ def index_paths(
     # (docs/BRANCH_INDEXING.md § Bridge store) rather than skipping the bridge
     # entirely: the shared main view still never sees in-flight bindings, but
     # they're no longer dropped on the floor either.
+    bindings.extend(
+        _client_call_bindings(
+            parsed_files,
+            base,
+            _module_index(slug, existing, purged_ids, (p.path for p in parsed_files)),
+        )
+    )
+    identity = package_map.load(base, slug)
     if full_repo:
         repo_bindings, repo_sources = bridge_extractors.extract_repo_bindings(
-            base, slug
+            base, slug, package_map.client_packages(identity)
         )
         bindings.extend(repo_bindings)
         touched_files.extend(sorted(repo_sources))
@@ -889,7 +902,7 @@ def index_paths(
             external_uses=external_uses,
             full_repo=full_repo,
             touched_files=tuple(touched_files),
-            identity=package_map.load(base, slug),
+            identity=identity,
             base=base,
             branch=git_branch,
             actor=actor,
@@ -1539,6 +1552,102 @@ def _resolve_local(
     return matches[0] if matches else None
 
 
+def _module_index(
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+    parsed_paths: Iterable[str],
+) -> xref.ModuleIndex:
+    """Every file the store holds once this run lands: the stored ones it
+    does not drop, plus the ones it parsed."""
+    prefix = f"{slug}#"
+    return xref.ModuleIndex(
+        {fid.removeprefix(prefix) for fid in existing if fid not in dropped}
+        | set(parsed_paths)
+    )
+
+
+def _client_call_bindings(
+    parsed_files: list[ParsedFile], base: Path, modules: xref.ModuleIndex
+) -> list[ParsedBinding]:
+    """Endpoint consumers for the parsed files' calls through generated
+    OpenAPI clients, keyed on the operation (``bridge_extractors.operation_key``).
+
+    A ``receiver.method()`` call counts when ``receiver`` is a client instance
+    (``bridge_extractors.client_instances``) made in the same file, or imported
+    by name through a relative import from the file that makes it, which is
+    how mit-learn's hooks reach the instances its ``clients.ts`` builds. The
+    instance's file is read from disk, whether this run parsed it or not. A
+    call whose receiver resolves to no client package gives no row, so a plain
+    ``foo.bar()`` costs nothing.
+
+    The confidence is the file's endpoint-consumer score plus 0.3: a call
+    through a generated client names its operation exactly. The load-test and
+    same-origin-helper penalties still apply, as ``adjust_confidence``'s
+    self-provided penalty does later, which keeps a repo's calls to its own
+    client under the edge cutoff.
+    """
+    texts: dict[str, str | None] = {}
+    instances: dict[str, dict[str, str]] = {}
+
+    def text_of(rel: str) -> str | None:
+        if rel not in texts:
+            try:
+                texts[rel] = (base / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                texts[rel] = None
+        return texts[rel]
+
+    def instances_in(rel: str) -> dict[str, str]:
+        if rel not in instances:
+            text = text_of(rel)
+            instances[rel] = bridge_extractors.client_instances(text) if text else {}
+        return instances[rel]
+
+    out: list[ParsedBinding] = []
+    for parsed in parsed_files:
+        if not parsed.member_calls:
+            continue
+        # A file builds an instance only after importing its class from an
+        # `@mitodl/` package, which its package consumer rows already show,
+        # so most files are never read again here.
+        imports_client = any(
+            b.kind == "package" and b.role == "consumer" for b in parsed.bindings
+        )
+        confidence: float | None = None
+        for line, (receiver, method) in parsed.member_calls:
+            package = (
+                instances_in(parsed.path).get(receiver) if imports_client else None
+            )
+            if package is None:
+                binding = parsed.import_bindings.get(receiver)
+                if binding is None or binding.member is None:
+                    continue
+                target = modules.find(parsed.language, binding.module, parsed.path)
+                if target is None or target == parsed.path:
+                    continue
+                package = instances_in(target).get(binding.member)
+                if package is None:
+                    continue
+            if confidence is None:
+                score = bridge_extractors._compute_file_confidence(
+                    parsed.path, text_of(parsed.path) or ""
+                )
+                confidence = min(1.0, score + 0.3)
+            consumer = bridge_extractors.operation_consumer(
+                package,
+                f"{receiver}.{method}",
+                method,
+                parsed.path,
+                line=line,
+                language=parsed.language,
+                confidence=confidence,
+            )
+            consumer.symbol_id = _symbol_at_line(parsed, line)
+            out.append(consumer)
+    return out
+
+
 def _cross_file_records(
     client: OmnigraphClient,
     parsed_files: list[ParsedFile],
@@ -1605,10 +1714,7 @@ def _cross_file_records(
             ):
                 linking.append(result[0])
 
-    modules = xref.ModuleIndex(
-        {fid.removeprefix(prefix) for fid in existing if fid not in dropped}
-        | batch.keys()
-    )
+    modules = _module_index(slug, existing, dropped, batch.keys())
     batch_ids = {s.id for p in parsed_files for s in p.symbols}
     stored_ids: dict[str, set[str]] = {}
 
@@ -2030,6 +2136,10 @@ def _walk_defs(
             chain = xref.callee_chain(node, raw)
             if chain is not None:
                 parsed.call_chains.append((origin_qn, chain))
+                if len(chain) == 2 and spec.name in ("typescript", "javascript"):
+                    parsed.member_calls.append(
+                        (_start_line(node), (chain[0], chain[1]))
+                    )
 
 
 def _class_bases(def_node, raw: bytes, captures) -> list[str]:

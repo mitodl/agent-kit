@@ -181,6 +181,19 @@ query bindings_by_key_role_repo($kind: String, $key_norm: String, $role: String,
     limit 500
 }
 
+// The generated-client operation rows a spec provides for one path: their
+// `key` is the operation's normalized path and their `key_norm` the `op:` key
+// a client call joins (docs/SYMBOL_FORMAT.md § Generated client operations).
+// Backs `server._expand_endpoint_keys`, so a path query also finds the calls.
+
+query operation_bindings_for_path($kind: String, $sub_kind: String, $role: String, $key: String) {
+    match {
+        $b: InterfaceBinding { kind: $kind, sub_kind: $sub_kind, role: $role, key: $key }
+    }
+    return { $b.key_norm, $b.repo }
+    limit 500
+}
+
 // Bindings attributed to a symbol — first half of code_cross_repo_impact.
 
 query bindings_for_symbol($symbol_id: String) {

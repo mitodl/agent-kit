@@ -24,6 +24,7 @@ more likely genuine cross-repo calls; callers can filter on ``min_confidence`` t
 suppress phantom edges without hardcoding library names.
 """
 
+import functools
 import json
 import re
 from dataclasses import dataclass
@@ -41,7 +42,9 @@ class ParsedBinding:
     key_norm: str  # normalized join key
     role: str  # provider | consumer | shared
     file: str  # repo-relative source path
-    sub_kind: str | None = None  # service anchor variant: repo | image | name
+    # service anchor variant (repo | image | name), or "operation" for an
+    # endpoint keyed on a generated client operation (`operation_key`)
+    sub_kind: str | None = None
     symbol_id: str | None = None  # filled by the indexer (Tier A) via line lookup
     line: int | None = None
     language: str | None = None
@@ -101,7 +104,36 @@ def normalize_endpoint(path: str) -> str:
     return path.rstrip("/") or "/"
 
 
+def normalize_operation(operation: str) -> str:
+    """Fold an OpenAPI ``operationId`` and its generated client method together.
+
+    openapi-generator camel-cases the spec's ``operationId`` into the method
+    name, so ``v3_program_enrollments_list`` and ``v3ProgramEnrollmentsList``
+    (and ``user_enrollments_list_v3`` / ``userEnrollmentsListV3``) are one
+    operation. Lowercasing and dropping every non-alphanumeric character gives
+    both ``v3programenrollmentslist``.
+    """
+    return re.sub(r"[^a-z0-9]", "", operation.lower())
+
+
+_OPERATION_PREFIX = "op:"
+
+
+def operation_key(package: str, operation: str) -> str:
+    """The ``key_norm`` of one operation of a generated client package.
+
+    ``op:<client package>:<normalized operation>``. The package is part of the
+    key because operationIds repeat across providers: ``users_me_retrieve`` is
+    in both mit-learn's and mitxonline's specs, and only the client package a
+    call goes through says which one it reaches.
+    """
+    return f"{_OPERATION_PREFIX}{package}:{normalize_operation(operation)}"
+
+
 def normalize_key(kind: str, key: str) -> str:
+    if kind == "endpoint" and key.strip().startswith(_OPERATION_PREFIX):
+        # Already a join key; the `:param` rule below would collapse it.
+        return key.strip()
     if kind == "endpoint":
         # key may be "METHOD /path"; normalize only the path part.
         _method, _, rest = key.partition(" ")
@@ -262,6 +294,16 @@ def consumed_package(dotted: str) -> str | None:
 
 
 _TS_PKG = re.compile(r"(?:from|require\()\s*[\"'](@mitodl/[A-Za-z0-9._-]+)")
+
+# Generated OpenAPI clients: a named value import (not `import type`) of API
+# classes from an `@mitodl/` package, optionally through its `/vN` subpath, and
+# an instance made from one of them with `new`. `client_instances` joins the two.
+_TS_CLIENT_IMPORT = re.compile(
+    r"""\bimport\s+(?!type\b)\{([^}]*)\}\s*from\s*[\"'](@mitodl/[A-Za-z0-9._-]+)(?:/v\d+)?[\"']"""
+)
+_TS_CLIENT_NEW = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*new\s+([A-Za-z_$][\w$]*)\s*\("
+)
 
 # Endpoint consumer path literals (string/template literals that look like API
 # paths). Conservative: the value must start with "/" and contain an "api/"
@@ -480,6 +522,63 @@ def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+def client_instances(text: str) -> dict[str, str]:
+    """Instance name -> client package for the generated clients a file makes.
+
+    ``const programEnrollmentsApi = new ProgramEnrollmentsApi(...)`` after
+    ``import { ProgramEnrollmentsApi } from "@mitodl/mitxonline-api-axios/v3"``
+    gives ``{"programEnrollmentsApi": "@mitodl/mitxonline-api-axios"}``. An
+    ``as`` alias is the class's local name. A type-only import, whole or per
+    name, gives nothing an instance can be built from.
+    """
+    classes: dict[str, str] = {}
+    for m in _TS_CLIENT_IMPORT.finditer(text):
+        for spec in m.group(1).split(","):
+            parts = spec.split()
+            if not parts or parts[0] == "type":
+                continue
+            local = parts[2] if len(parts) == 3 and parts[1] == "as" else parts[0]
+            classes[local] = m.group(2)
+    if not classes:
+        return {}
+    return {
+        m.group(1): classes[m.group(2)]
+        for m in _TS_CLIENT_NEW.finditer(text)
+        if m.group(2) in classes
+    }
+
+
+def operation_consumer(
+    package: str,
+    call: str,
+    operation: str,
+    file: str,
+    *,
+    line: int,
+    language: str,
+    confidence: float,
+) -> ParsedBinding:
+    """A call of a generated client method, as an endpoint consumer.
+
+    ``call`` is the call as written
+    (``programEnrollmentsApi.v3ProgramEnrollmentsList``) and ``operation`` the
+    method name, which joins the provider's ``operationId`` through
+    :func:`operation_key`.
+    """
+    return ParsedBinding(
+        kind="endpoint",
+        key=call,
+        key_norm=operation_key(package, operation),
+        role="consumer",
+        file=file,
+        sub_kind="operation",
+        line=line,
+        language=language,
+        framework="openapi-client",
+        confidence=confidence,
+    )
+
+
 # ── Tier B: repo-level providers (well-known files) ───────────────
 
 _SKIP_DIRS = {
@@ -499,7 +598,7 @@ _SKIP_DIRS = {
 
 
 def extract_repo_bindings(
-    base: Path, repo: str
+    base: Path, repo: str, client_packages: tuple[str, ...] = ()
 ) -> tuple[list[ParsedBinding], set[str]]:
     """Tier B — provider bindings from a repo's well-known files.
 
@@ -514,6 +613,10 @@ def extract_repo_bindings(
     spec with its paths removed) would otherwise keep its old rows forever.
     ``__main__.py`` is left out: Tier A parses it too, so purging it on a run
     that skipped it as unchanged would drop its consumer bindings.
+
+    ``client_packages`` are the generated client packages built from this
+    repo's OpenAPI specs (``package_map.client_packages``). Each spec
+    operation is also provided once per package, keyed on its ``operationId``.
     """
     out: list[ParsedBinding] = []
     sources: set[str] = set()
@@ -531,7 +634,9 @@ def extract_repo_bindings(
             elif name == "pyproject.toml":
                 extract = _python_package_providers
             elif _looks_like_openapi(path):
-                extract = _openapi_endpoints
+                extract = functools.partial(
+                    _openapi_endpoints, client_packages=client_packages
+                )
             else:
                 continue
             sources.add(rel)
@@ -687,8 +792,16 @@ def _python_package_providers(path: Path, rel: str) -> list[ParsedBinding]:
 _HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
 
-def _openapi_endpoints(path: Path, rel: str) -> list[ParsedBinding]:
-    """Endpoint providers: every path+method in a drf-spectacular OpenAPI spec."""
+def _openapi_endpoints(
+    path: Path, rel: str, client_packages: tuple[str, ...] = ()
+) -> list[ParsedBinding]:
+    """Endpoint providers: every path+method in a drf-spectacular OpenAPI spec.
+
+    An operation with an ``operationId`` is also provided once per package in
+    ``client_packages``, as an ``operation`` row whose ``key`` is the
+    normalized path and whose ``key_norm`` is :func:`operation_key`. A
+    generated client's call joins that row, since the call holds no path.
+    """
     import yaml
 
     raw = path.read_text()
@@ -699,8 +812,26 @@ def _openapi_endpoints(path: Path, rel: str) -> list[ParsedBinding]:
     for url, methods in (data.get("paths") or {}).items():
         if not isinstance(methods, dict):
             continue
-        for method in methods:
-            if method.lower() in _HTTP_METHODS:
-                key = f"{method.upper()} {url}"
-                out.append(_binding("endpoint", key, "provider", rel, framework="drf"))
+        for method, operation in methods.items():
+            if method.lower() not in _HTTP_METHODS:
+                continue
+            key = f"{method.upper()} {url}"
+            out.append(_binding("endpoint", key, "provider", rel, framework="drf"))
+            operation_id = (
+                operation.get("operationId") if isinstance(operation, dict) else None
+            )
+            if not isinstance(operation_id, str) or not operation_id:
+                continue
+            out.extend(
+                ParsedBinding(
+                    kind="endpoint",
+                    key=normalize_endpoint(url),
+                    key_norm=operation_key(package, operation_id),
+                    role="provider",
+                    file=rel,
+                    sub_kind="operation",
+                    framework="drf",
+                )
+                for package in client_packages
+            )
     return out

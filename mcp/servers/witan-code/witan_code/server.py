@@ -1136,19 +1136,59 @@ async def _bindings_by_role(
         if client is None:
             return []
     key_norm = bridge_extractors.normalize_key(kind, key)
-    if in_repo:
-        rows = client.read(
-            "bridge.gq",
-            "bindings_by_key_role_repo",
-            {"kind": kind, "key_norm": key_norm, "role": role, "repo": in_repo},
-        )
-    else:
-        rows = client.read(
-            "bridge.gq",
-            "bindings_by_key_role",
-            {"kind": kind, "key_norm": key_norm, "role": role},
-        )
+    # A path's consumers include the calls through a generated client, which
+    # are keyed on the operation the spec serves at that path. Its providers
+    # are the spec's own path rows already.
+    key_norms = (
+        _expand_endpoint_keys(client, key_norm)
+        if kind == "endpoint" and role == "consumer"
+        else [key_norm]
+    )
+    rows: list[dict] = []
+    for norm in key_norms:
+        if in_repo:
+            rows += client.read(
+                "bridge.gq",
+                "bindings_by_key_role_repo",
+                {"kind": kind, "key_norm": norm, "role": role, "repo": in_repo},
+            )
+        else:
+            rows += client.read(
+                "bridge.gq",
+                "bindings_by_key_role",
+                {"kind": kind, "key_norm": norm, "role": role},
+            )
     return _filter_by_precision(rows, min_precision)
+
+
+def _expand_endpoint_keys(client: OmnigraphClient, key_norm: str) -> list[str]:
+    """``key_norm``, then the ``op:`` keys of the operations a spec serves at
+    that path (docs/SYMBOL_FORMAT.md § Generated client operations).
+
+    A generated client's call holds no path, so it is stored under the
+    operation's key; this is what lets a path query reach it. An ``op:`` key
+    is returned as it is. Through a deployed witan whose ``bridge.gq`` predates
+    ``operation_bindings_for_path`` the read fails, and the query answers for
+    the path alone.
+    """
+    if key_norm.startswith("op:"):
+        return [key_norm]
+    try:
+        rows = client.read(
+            "bridge.gq",
+            "operation_bindings_for_path",
+            {
+                "kind": "endpoint",
+                "sub_kind": "operation",
+                "role": "provider",
+                "key": key_norm,
+            },
+        )
+    except Exception:  # a deployment older than the query
+        # Warning: the answer goes on without the client calls at this path.
+        logger.warning("witan.code.bridge.operation_keys_failed", exc_info=True)
+        return [key_norm]
+    return [key_norm, *dict.fromkeys(r["key_norm"] for r in rows if r.get("key_norm"))]
 
 
 @mcp.tool(annotations=READ)
@@ -1244,20 +1284,28 @@ async def code_cross_repo_impact(
     for b in own:
         if b.get("generic"):
             continue
-        for other in client.read(
-            "bridge.gq",
-            "bindings_by_key",
-            {"kind": b["kind"], "key_norm": b["key_norm"]},
-        ):
-            if other["repo"] == own_repo or other["slug"] in seen:
-                continue
-            if pairs is not None and not (
-                (own_repo, other["repo"], b["kind"], b["key_norm"]) in pairs
-                or (other["repo"], own_repo, b["kind"], b["key_norm"]) in pairs
+        # An endpoint path also reaches the generated-client calls of the
+        # operation a spec serves there.
+        key_norms = (
+            _expand_endpoint_keys(client, b["key_norm"])
+            if b["kind"] == "endpoint"
+            else [b["key_norm"]]
+        )
+        for key_norm in key_norms:
+            for other in client.read(
+                "bridge.gq",
+                "bindings_by_key",
+                {"kind": b["kind"], "key_norm": key_norm},
             ):
-                continue
-            seen.add(other["slug"])
-            cross.append(other)
+                if other["repo"] == own_repo or other["slug"] in seen:
+                    continue
+                if pairs is not None and not (
+                    (own_repo, other["repo"], b["kind"], key_norm) in pairs
+                    or (other["repo"], own_repo, b["kind"], key_norm) in pairs
+                ):
+                    continue
+                seen.add(other["slug"])
+                cross.append(other)
     return {"symbol_id": symbol_id, "bindings": own, "cross_repo": cross}
 
 

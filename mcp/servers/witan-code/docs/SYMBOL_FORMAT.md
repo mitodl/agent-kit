@@ -54,6 +54,36 @@ provider:  http:pypi:mit-learn:main:GET /api/v0/users/me
 consumer:  http:.:.:.:* /api/v0/users/me
 ```
 
+#### Generated client operations: `op:` descriptors
+
+A call through a generated OpenAPI client
+(`programEnrollmentsApi.v3ProgramEnrollmentsList(opts)`) holds no path, so it
+joins the provider on the operation instead. Both sides are `endpoint`
+bindings with `sub_kind = "operation"` and a `key_norm` of
+
+```text
+op:{client package}:{normalized operation}
+```
+
+* The client package is the npm package the call's instance was built from
+  (`@mitodl/mitxonline-api-axios`, any `/vN` subpath dropped). On the provider
+  side it comes from the repo's package map (see
+  [PACKAGE_MAP.md](PACKAGE_MAP.md) § Generated client packages). It is part of
+  the key because operationIds repeat across providers (`users_me_retrieve`
+  is in both mit-learn's and mitxonline's specs).
+* The operation is lowercased with every non-alphanumeric character dropped
+  (`bridge_extractors.normalize_operation`), so the spec's
+  `v3_program_enrollments_list` and the client's `v3ProgramEnrollmentsList`
+  are both `v3programenrollmentslist`.
+* The method is `*` on both sides. The provider row's `key` is the
+  operation's normalized path, which is how a path query finds the operation
+  rows for it.
+
+```text
+provider:  http:.:mitxonline:main:* op:@mitodl/mitxonline-api-axios:v3programenrollmentslist
+consumer:  http:.:.:.:* op:@mitodl/mitxonline-api-axios:v3programenrollmentslist
+```
+
 ### `env_var` → scheme `env`
 
 Descriptor is the variable name, verbatim.
