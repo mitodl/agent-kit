@@ -335,10 +335,10 @@ answered."""
 def _drop_answered_cancels(record: logging.LogRecord) -> bool:
     """Keep pygls's answered-cancel warning only when debugging.
 
-    The LSP spec has a client cancel requests whose answer it no longer needs,
-    and VS Code cancels a hover or CodeLens request as soon as the cursor
-    moves, often after the answer went out. Nothing was lost, but pygls warns,
-    and in VS Code every stderr line reads as ``[error]``.
+    A client cancels a request whose answer it no longer needs, and the cancel
+    can arrive after the answer went out (VS Code did so in the extension's
+    smoke test). Nothing was lost, but pygls warns, and in VS Code every
+    stderr line reads as ``[error]``.
     """
     return record.msg != _ANSWERED_CANCEL or logging.getLogger(
         record.name

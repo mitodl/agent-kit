@@ -39,7 +39,8 @@ a `window/logMessage` instead. To debug the server, start it with
 `WITAN_LOG_LEVEL=info` (or `debug`) in its environment, e.g. a VS Code
 `witan.server.command` of `["env", "WITAN_LOG_LEVEL=info", "witan", "lsp"]`.
 That log includes message bodies (hover text, task titles), so turn it back
-off afterwards.
+off afterwards. pygls's warning for a cancel that arrives after the request
+was answered, which editors send in normal use, appears only at `debug`.
 
 ## Commands the server answers
 

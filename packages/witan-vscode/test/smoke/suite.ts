@@ -339,15 +339,16 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 				);
 				// Server stderr reaches the log on its own pipe, after the responses
 				// the checks above waited for: read once it has stopped growing.
-				let log = witanLog(smoke);
-				for (;;) {
-					await sleep(1000);
+				let previous: string | undefined;
+				const log = await until("the witan log to stop growing", async () => {
 					const now = witanLog(smoke);
-					if (now === log) {
-						break;
+					if (now === previous) {
+						return now;
 					}
-					log = now;
-				}
+					previous = now;
+					await sleep(1000);
+					return undefined;
+				});
 				// The one error the suite causes on purpose: the failed launch above.
 				const errors = log
 					.split("\n")
