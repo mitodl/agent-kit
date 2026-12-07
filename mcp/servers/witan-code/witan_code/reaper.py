@@ -27,6 +27,17 @@ size — so age comes from the commit log
   nothing, and there is no timestamp to distinguish one created ten seconds ago
   from one created a year ago. Deleting it would race the indexer that just
   created it and is about to write it.
+- **A view left half made is reaped on sight**, whatever its age. A create or
+  delete cut off between its steps (a crash, a killed pod) leaves a branch
+  that is listed but refuses every read and write with ``branch_not_ready``
+  or ``branch_deleted``, and only a ``branch delete`` ends it
+  (:func:`witan_code.graph.is_torn_branch`). Its owner cannot delete it on a
+  shared graph (see Authority below), so without this nothing would, and its
+  refused ``commit list`` would abort every survey of the graph it is on.
+  It has no idle clock to wait on either: that refusal is where the clock
+  would come from. If a create still in flight can read as half made (not
+  established either way), deleting it fails the index run that created it,
+  and the next run creates the view again; the window is a single create's.
 - **Idleness is not abandonment.** A branch parked for a month and then picked
   back up loses its view, not its work; the next index rebuilds it from the
   checkout. Views are re-derivable caches — that is what makes deletion, rather
@@ -48,8 +59,11 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from witan_core.omnigraph import OmnigraphError
+
 from . import config as cfg_module
 from . import views
+from .graph import is_torn_branch
 
 __all__ = [
     "DEFAULT_MAX_IDLE_DAYS",
@@ -124,6 +138,9 @@ class ViewAge:
     view: str
     last_write: float | None
     """Epoch seconds, or ``None`` for a view with no writes of its own."""
+    torn: str | None = None
+    """omnigraph's code for a view an interrupted create or delete left half
+    made, which has no ``last_write`` to read; ``None`` for every other view."""
 
     @property
     def owner(self) -> str | None:
@@ -142,11 +159,12 @@ def select_stale(
     max_idle: float,
     protected: frozenset[str] = PROTECTED_VIEWS,
 ) -> list[ViewAge]:
-    """The views in ``ages`` that should be reaped, oldest first.
+    """The views in ``ages`` that should be reaped, half-made ones first, then
+    oldest first.
 
     ``max_idle`` is in days; ``0`` or less selects nothing, so the env var can
     turn reaping off without the caller special-casing it. See the module
-    docstring for why never-written views survive.
+    docstring for why never-written views survive and half-made ones do not.
     """
     if max_idle <= 0:
         return []
@@ -154,8 +172,13 @@ def select_stale(
         age
         for age in ages
         if age.view not in protected
-        and age.last_write is not None
-        and (now - age.last_write) / 86400.0 >= max_idle
+        and (
+            age.torn is not None
+            or (
+                age.last_write is not None
+                and (now - age.last_write) / 86400.0 >= max_idle
+            )
+        )
     ]
     return sorted(stale, key=lambda age: age.last_write or 0.0)
 
@@ -173,6 +196,9 @@ class ReapReport:
     deleted: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     """``(view, error)`` for views that were stale but could not be deleted."""
+    spared: list[str] = field(default_factory=list)
+    """Views left half made at the survey that a local indexer had created
+    again by the time the sweep reached them."""
 
     @property
     def kept(self) -> int:
@@ -189,16 +215,22 @@ def survey(
     """
     names = [name for name in client.list_branches() if name not in PROTECTED_VIEWS]
     workers = survey_workers() if workers is None else workers
-    last_writes = _last_writes(client, names, workers=workers)
-    ages = [
-        ViewAge(view=name, last_write=last_write)
-        for name, last_write in zip(names, last_writes, strict=True)
-    ]
+    ages = _ages(client, names, workers=workers)
     return ages, select_stale(ages, now=now, max_idle=max_idle)
 
 
-def _last_writes(client, names: list[str], *, workers: int) -> list[float | None]:
-    """``client.branch_last_write`` for each of ``names``, in order.
+def _age(client, name: str) -> ViewAge:
+    """``name``'s :class:`ViewAge`, from ``client.branch_last_write``."""
+    try:
+        return ViewAge(view=name, last_write=client.branch_last_write(name))
+    except OmnigraphError as exc:
+        if not is_torn_branch(exc):
+            raise
+        return ViewAge(view=name, last_write=None, torn=exc.code)
+
+
+def _ages(client, names: list[str], *, workers: int) -> list[ViewAge]:
+    """:func:`_age` for each of ``names``, in order.
 
     Concurrent because the survey is one ``commit list --branch`` per view and
     each returns the view's whole reachable history, ``main``'s included — so
@@ -212,10 +244,10 @@ def _last_writes(client, names: list[str], *, workers: int) -> list[float | None
     started are cancelled rather than aged for a survey that is already lost.
     """
     if workers <= 1 or len(names) <= 1:
-        return [client.branch_last_write(name) for name in names]
+        return [_age(client, name) for name in names]
     pool = ThreadPoolExecutor(max_workers=min(workers, len(names)))
     try:
-        return list(pool.map(client.branch_last_write, names))
+        return list(pool.map(lambda name: _age(client, name), names))
     finally:
         pool.shutdown(cancel_futures=True)
 
@@ -268,11 +300,34 @@ def reap(
         return report
     for age in stale:
         try:
-            client.delete_branch(age.view)
+            deleted = _delete(client, age)
         except RuntimeError as exc:
             # One unreapable view must not strand the rest of the sweep: a
             # scheduled job that aborts on the first failure never gets past it.
             report.failed.append((age.view, str(exc)))
         else:
-            report.deleted.append(age.view)
+            (report.deleted if deleted else report.spared).append(age.view)
     return report
+
+
+def _delete(client, age: ViewAge) -> bool:
+    """Delete ``age.view``, unless it was half made at the survey and has been
+    created again since.
+
+    On a local store an indexer heals a half-made view itself
+    (:meth:`~witan_code.graph.OmnigraphClient.read_view`) and then indexes
+    onto it, and the survey may have run before that. So the view is aged
+    again under the store's write lock, which that heal also holds, and the
+    lock is kept through the delete. A served graph's views are healed only
+    here, so there is nothing to re-check.
+
+    :returns: whether the view was deleted.
+    """
+    if age.torn is None or client.is_remote:
+        client.delete_branch(age.view)
+        return True
+    with client.hold_write_lock():
+        if _age(client, age.view).torn is None:
+            return False
+        client.delete_branch(age.view)
+    return True

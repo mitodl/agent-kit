@@ -58,6 +58,22 @@ def _server_id(server_bin: str | None) -> str:
     return "-".join(version[:2]) or server_bin
 
 
+def writes_format(server_bin: str | None) -> int:
+    """The storage format :func:`serve` creates its graph at for ``server_bin``.
+
+    Its sibling ``omnigraph`` applies the cluster, so this is that CLI's
+    ``internal-schema`` (``internal-schema 18 (serves v14 to v18)`` on 0.17.1).
+    """
+    out = subprocess.run(
+        [_cli(server_bin or SERVER_BIN), "version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    line = next(ln for ln in out.splitlines() if ln.startswith("internal-schema"))
+    return int(line.split()[1])
+
+
 @pytest.fixture(params=SERVER_BINS or [None], ids=_server_id)
 def omnigraph_server_bin(request) -> str | None:
     """Each configured ``omnigraph-server``, for :func:`serve`'s ``server_bin``."""

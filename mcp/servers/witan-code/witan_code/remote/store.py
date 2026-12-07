@@ -389,6 +389,12 @@ class RemoteStoreClient:
             view=self.branch,
         )
 
+    def read_view(self, query_file: str, query_name: str, params: dict) -> list[dict]:
+        # No healing from here: a half-made view needs a `branch delete`,
+        # which on a shared graph is the reaper's alone (see
+        # `OmnigraphClient.read_view`).
+        return self.read(query_file, query_name, params)
+
     def change(
         self,
         query_file: str,
@@ -529,10 +535,14 @@ class RemoteStoreClient:
                     _load_refusal(exc, batch=index, mode=mode, max_bytes=max_bytes)
                 ) from exc
 
-    def ensure_branch(self) -> None:
+    def ensure_branch(self) -> bool:
         if self.branch is None:
-            return
+            return True
+        existed = self.branch in self.list_branches()
+        # Opened even when listed: the server refuses a view this identity
+        # does not own, and that refusal belongs here, not at the first write.
         self._session.call("code_store_open", graph=self.graph, view=self.branch)
+        return existed
 
     def list_branches(self) -> list[str]:
         return self._session.call("code_store_views", graph=self.graph)

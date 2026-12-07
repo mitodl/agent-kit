@@ -251,7 +251,10 @@ dependencies = [
     # punctuation character from 0.60.1. 0.60.0 imports fine but leaves `&`,
     # `@` and `/` unescaped, so a teammate-written key in a hover can form an
     # entity.
-    "witan-core[cli,remote,observability,sentry]>=0.60.1,<1",
+    #
+    # ★ >=0.63: graph.py and reaper.py import `witan_core.omnigraph.OmnigraphError`
+    # (added in 0.63.0) at module scope.
+    "witan-core[cli,remote,observability,sentry]>=0.63,<1",
     "fastmcp>=4,<5",
     "cyclopts>=4,<6",
     # [targets.<name>] override models (config.py) — also transitively pulled
@@ -292,7 +295,7 @@ dependencies = [
 tasks = ["fastmcp-tasks>=4,<5"]
 # The editor language server, `witan-code lsp` (ADR 0012). The host and pygls
 # live in witan-core's `lsp` extra; this package only registers its plugin.
-lsp = ["witan-core[lsp]>=0.60.1,<1"]
+lsp = ["witan-core[lsp]>=0.63,<1"]
 
 [project.entry-points."witan.lsp.plugins"]
 code = "witan_code.lsp_plugin:CodePlugin"

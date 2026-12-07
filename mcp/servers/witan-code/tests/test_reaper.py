@@ -10,6 +10,7 @@ branch's own last write is recoverable from `commit list --branch` via
 identically, so it is asserted rather than mocked.
 """
 
+import contextlib
 import threading
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ from witan_code.graph import (
     _gq_branch_name,
 )
 from witan_code.reaper import ViewAge, reap, select_stale
-from witan_core.omnigraph import store_cli_args
+from witan_core.omnigraph import OmnigraphError, store_cli_args
 
 from .conftest import requires_omnigraph
 
@@ -536,3 +537,141 @@ def test_a_concurrent_survey_still_raises_on_a_failed_read():
     )
     with pytest.raises(RuntimeError, match="commit list failed"):
         reaper_module.survey(client, now=NOW, max_idle=14, workers=3)
+
+
+# ── Views left half made (omnigraph 0.17, format 18) ────────────────────────
+
+# What omnigraph-server 0.17.1 answers for GET /commits on a view whose create
+# was cut off between its row and its tree, as witan-core raises it.
+# Reproduced by killing the server mid `branch create`; a cut-off `branch
+# delete` answers `branch_deleted` the same way.
+_NOT_READY = OmnigraphError(
+    "omnigraph commit list failed:\nbranch 'act-alice/torn' is not ready: its "
+    "create left no tree; delete it and create it again (HTTP 409, "
+    "branch_not_ready)",
+    code="branch_not_ready",
+)
+
+
+def test_a_half_made_view_is_selected_whatever_its_age():
+    ages = [
+        ViewAge(view="act-alice/torn", last_write=None, torn="branch_not_ready"),
+        ViewAge(view="act-bob/gone", last_write=None, torn="branch_deleted"),
+        _age("act-carol/fresh", 1),
+        _age("act-dave/never", None),
+        ViewAge(view="main", last_write=None, torn="branch_deleted"),
+    ]
+    stale = select_stale(ages, now=NOW, max_idle=14)
+    assert _names(stale) == ["act-alice/torn", "act-bob/gone"]
+    assert select_stale(ages, now=NOW, max_idle=0) == []
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_half_made_view_is_reaped_instead_of_aborting_the_survey(workers):
+    """Its `commit list` refuses, and the survey raised the first failure:
+    one half-made view stopped every sweep of its graph, and on a shared
+    graph nothing else may delete it."""
+
+    class _Torn(_FakeClient):
+        def list_branches(self):
+            return ["main", "act-alice/torn", "act-alice/ancient", "act-bob/fresh"]
+
+        def branch_last_write(self, name):
+            if name == "act-alice/torn":
+                raise _NOT_READY
+            return super().branch_last_write(name)
+
+    client = _Torn(is_remote=True)
+    report = reap(
+        client,
+        graph="code-x",
+        now=NOW,
+        max_idle=14,
+        apply=True,
+        cfg=_cfg(cfg_module.INDEX_ROLE_CI),
+        workers=workers,
+    )
+    assert client.deleted == ["act-alice/torn", "act-alice/ancient"]
+    assert report.stale[0].torn == "branch_not_ready"
+
+
+def test_any_other_refusal_still_fails_the_survey():
+    def last_write(name):
+        raise OmnigraphError("omnigraph commit list failed", code="not_found")
+
+    client = SimpleNamespace(
+        list_branches=lambda: ["act-alice/x"], branch_last_write=last_write
+    )
+    with pytest.raises(OmnigraphError):
+        reaper_module.survey(client, now=NOW, max_idle=14, workers=1)
+
+
+def test_the_report_says_why_a_half_made_view_was_reaped(capsys):
+    from witan_code.cli import _print_reap_report
+
+    report = reaper_module.ReapReport(
+        graph="code-x",
+        now=NOW,
+        scanned=2,
+        stale=[
+            ViewAge(view="act-alice/torn", last_write=None, torn="branch_not_ready"),
+            _age("act-bob/old", 20),
+        ],
+        deleted=["act-alice/torn"],
+    )
+    _print_reap_report(report, idle=14)
+    out = capsys.readouterr().out
+    assert "code-x: 2 view(s), 1 idle ≥14d, 1 left half made" in out
+    assert (
+        "reaped act-alice/torn (owner act-alice, left half made, branch_not_ready)"
+        in out
+    )
+    assert "stale  act-bob/old (owner act-bob, idle 20.0d)" in out
+
+
+@pytest.mark.parametrize("healed", [True, False])
+def test_a_local_half_made_view_is_aged_again_under_the_lock(healed):
+    """An indexer on the same store heals a half-made view under the write
+    lock and indexes onto it. One that did so after the survey has a healthy
+    view the sweep must leave; one still half made is deleted, inside the
+    lock its re-check ran under."""
+
+    class _Local(_FakeClient):
+        def __init__(self):
+            super().__init__(is_remote=False)
+            self.surveyed = False
+            self.locked = 0
+            self.events: list[tuple[str, int]] = []
+
+        def list_branches(self):
+            return ["main", "act-alice/torn"]
+
+        @contextlib.contextmanager
+        def hold_write_lock(self):
+            self.locked += 1
+            try:
+                yield
+            finally:
+                self.locked -= 1
+
+        def branch_last_write(self, name):
+            self.events.append(("age", self.locked))
+            if not self.surveyed or not healed:
+                self.surveyed = True
+                raise _NOT_READY
+            return NOW - DAY
+
+        def delete_branch(self, name):
+            self.events.append(("delete", self.locked))
+            super().delete_branch(name)
+
+    client = _Local()
+    report = reap(client, graph="code-x", now=NOW, max_idle=14, apply=True, cfg=_cfg())
+
+    if healed:
+        assert client.deleted == []
+        assert report.spared == ["act-alice/torn"]
+        assert client.events == [("age", 0), ("age", 1)]
+    else:
+        assert client.deleted == report.deleted == ["act-alice/torn"]
+        assert client.events == [("age", 0), ("age", 1), ("delete", 1)]

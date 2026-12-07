@@ -9,13 +9,18 @@ bulk ``load`` used to write thousands of symbol/edge records in one call.
 from __future__ import annotations
 
 import json
+import logging
 import time
 import unicodedata
 from pathlib import Path
 
 from witan_core import chunking
 from witan_core.omnigraph import OmnigraphClient as _BaseOmnigraphClient
-from witan_core.omnigraph import OmnigraphConflict, _is_storage_version_mismatch
+from witan_core.omnigraph import (
+    OmnigraphConflict,
+    OmnigraphError,
+    _is_storage_version_mismatch,
+)
 
 from . import config as cfg_module
 from . import identity as identity_module
@@ -27,6 +32,7 @@ __all__ = [
     "UnquotableBranchName",
     "check_writable",
     "is_stale_schema",
+    "is_torn_branch",
     "owns_view",
 ]
 
@@ -35,6 +41,34 @@ __all__ = [
 # not an exception that escaped. Same detector either way — a second copy of
 # the marker pair would drift.
 is_stale_schema = _is_storage_version_mismatch
+
+_log = logging.getLogger(__name__)
+
+#: omnigraph's code for a ``branch create`` refused because the name is taken:
+#: a live branch holds it, or one above or below it in the ``/`` hierarchy
+#: (``cannot create branch 'a/b/c' while live branch 'a/b' shares its physical
+#: Lance path``). Only a format-18 graph sends it; a format-17 one answers both
+#: with ``conflict``. Measured on omnigraph-server 0.17.1.
+_BRANCH_EXISTS = "branch_exists"
+
+#: The codes of a branch an interrupted operation left half made, which only a
+#: format-18 graph can hold (upstream's branch rows start at that format).
+#: ``branch_not_ready`` is a create cut off between the branch's row and its
+#: tree; ``branch_deleted`` is a delete cut off between its tombstone and the
+#: retired row. Both reproduced on 0.17.1 by killing the server mid-operation.
+#: Either way the branch is still LISTED, every read, write, ``commit list``
+#: and ``load --from main`` on it refuses with the code, creating it again
+#: answers ``branch_exists``, and nothing but a ``branch delete`` ends it.
+_TORN_BRANCH_CODES = frozenset({"branch_not_ready", "branch_deleted"})
+
+
+def is_torn_branch(exc: BaseException) -> bool:
+    """Whether ``exc`` is omnigraph refusing a branch left half made.
+
+    By code alone: a read reports it on both transports, and the read is what
+    every caller of this meets first. See :data:`_TORN_BRANCH_CODES`.
+    """
+    return isinstance(exc, OmnigraphError) and exc.code in _TORN_BRANCH_CODES
 
 
 class SharedGraphWriteRefused(RuntimeError):
@@ -348,27 +382,32 @@ class OmnigraphClient(_BaseOmnigraphClient):
             if isinstance(row, dict) and isinstance(row.get("name"), str)
         ]
 
-    def ensure_branch(self) -> None:
-        """Create ``self.branch`` from main if it doesn't exist yet.
+    def ensure_branch(self) -> bool:
+        """Create ``self.branch`` from main if it doesn't exist yet, and say
+        whether it already did (``True`` for main).
 
         Needed before the first *read* on a new branch — reads never fork
         (only ``load --from`` does), so a read against a missing branch errors.
 
         ★ TWO DIFFERENT 409s ARRIVE HERE AND ONLY ONE IS THIS METHOD'S RACE.
-        0.11 answers a duplicate create with ``branch 'x' already exists``, and
-        it answers a lost write-authority precondition (``write authority
-        'graph_head:main' changed during preparation``) with a 409 too.
-        ``classify_status`` keys on the status, so it cannot tell them apart,
-        and reads both as RETRYABLE.
+        A duplicate create (two concurrent ``code_store_open`` calls for one
+        view both saw it missing) and a lost write-authority precondition
+        (``write authority 'graph_head:main' changed during preparation``)
+        both answer 409. A format-18 graph names the first ``branch_exists``,
+        which ends the loop: nothing waiting could change it, since the branch
+        is either there now or its name overlaps a live one in the ``/``
+        hierarchy, and the final listing tells which. A format-17 graph
+        answers both with code ``conflict`` (measured on omnigraph-server
+        0.17.1), which ``classify_disposition`` reads as RETRYABLE.
 
-        Neither default is right on its own. Retrying silently would spend the
-        whole budget, backoff sleeps included, re-racing a branch that is
-        already there; ``surface_conflict=True`` alone would turn the genuinely
-        transient precondition into a hard failure of ``code_store_open``,
-        where the old CLI path rode it out. So conflicts are surfaced AND the
-        retry is put back here, around a fresh listing, which is what makes the
-        duplicate case resolve as "it exists, we are done" instead of as
-        another doomed attempt.
+        For ``conflict`` neither default is right on its own. Retrying silently
+        would spend the whole budget, backoff sleeps included, re-racing a
+        branch that is already there; ``surface_conflict=True`` alone would
+        turn the genuinely transient precondition into a hard failure of
+        ``code_store_open``, where the old CLI path rode it out. So conflicts
+        are surfaced AND the retry is put back here, around a fresh listing,
+        which is what makes the duplicate case resolve as "it exists, we are
+        done" instead of as another doomed attempt.
 
         ★ INCLUDING THE BACKOFF, which does not survive ``surface_conflict``.
         ``_retry_loop`` raises on the FIRST retryable classification when it is
@@ -380,30 +419,44 @@ class OmnigraphClient(_BaseOmnigraphClient):
         was restored. The sleep below is what makes these attempts SPACED
         rather than merely counted.
 
-        The CLI path produces neither 409: its already-exists is prose matching
-        no marker, classifies FATAL, and lands in the ``RuntimeError`` clause.
+        The CLI path (a local store) produces neither 409 and no code: a CLI
+        write prints the message and its disposition only (0.17.1), so its
+        already-exists stays a message match.
+
+        Both fallbacks are temporary. The format-17 ``conflict`` goes once the
+        0.18 cluster cutover re-creates every served graph
+        (``docs/internals/design/omnigraph-0-18-upgrade-spec.md``, "Every
+        graph, council and code graphs alike, is exported from `main` and
+        loaded through a 0.18 server"); the message match goes once a CLI
+        write reports its code.
+
+        A branch an interrupted create or delete left half made is listed, so
+        this returns for it; see :meth:`read_view` for what happens next.
         """
         if self.branch is None:
-            return
+            return True
         create = f"branch create {_gq_branch_name(self.branch)} from main"
         conflict: RuntimeError | None = None
         for attempt in range(_ENSURE_BRANCH_ATTEMPTS):
             if attempt:
                 time.sleep(_ENSURE_BRANCH_BACKOFF_SECONDS * attempt)
             if self.branch in self.list_branches():
-                return
+                # Listed on a retry means a racer created it meanwhile.
+                return attempt == 0
             try:
                 self.statement(
                     "mutate", create, label="branch create", surface_conflict=True
                 )
-                return
+                return False
             except OmnigraphConflict as exc:
                 conflict = exc
-            except RuntimeError as exc:
-                # The CLI's own already-exists. Two concurrent
-                # `code_store_open` calls for one view both saw it missing and
-                # both tried to create it. Anything else is a real failure.
-                if "already exists" not in str(exc):
+            except OmnigraphError as exc:
+                if exc.code == _BRANCH_EXISTS:
+                    conflict = exc
+                    break
+                # The CLI's own already-exists, which carries no code.
+                # Anything else is a real failure.
+                if exc.code is not None or "already exists" not in str(exc):
                     raise
                 conflict = exc
         # The message alone is never trusted: the branch has to actually be
@@ -411,6 +464,7 @@ class OmnigraphClient(_BaseOmnigraphClient):
         # every iteration either returns, re-raises, or assigns it.
         if self.branch not in self.list_branches():
             raise conflict
+        return False
 
     def delete_branch(self, name: str) -> None:
         # `--yes` is for the CLI path only, where a destructive write against a
@@ -422,6 +476,50 @@ class OmnigraphClient(_BaseOmnigraphClient):
             "--yes",
             label="branch delete",
         )
+
+    def read_view(self, query_file: str, query_name: str, params: dict) -> list[dict]:
+        """:meth:`read`, as the first read of ``self.branch`` after
+        :meth:`ensure_branch`.
+
+        A view an interrupted create or delete left half made (see
+        :data:`_TORN_BRANCH_CODES`) is listed, so it passes ``ensure_branch``
+        and then refuses this read. Without a server in front of the store
+        (one user, who owns every view, and no policy engine) this deletes the
+        view, creates it again from main and reads once more. Losing it costs
+        nothing: a view is a re-derivable cache that the index under way is
+        about to rebuild.
+
+        The delete runs under the store's write lock, after a second read
+        still finds the view half made. Another process's ``branch create``
+        holds that lock until its tree is written, so a create that was only
+        in flight when the first read ran is never mistaken for a torn one.
+
+        Against a server it re-raises. Cedar gives a user no ``branch_delete``
+        (policy/code-graph.policy.yaml), so the reaper retires the view on its
+        next sweep (:mod:`witan_code.reaper`).
+        """
+        try:
+            return self.read(query_file, query_name, params)
+        except OmnigraphError as exc:
+            if self.branch is None or self.is_remote or not is_torn_branch(exc):
+                raise
+        with self.hold_write_lock():
+            try:
+                return self.read(query_file, query_name, params)
+            except OmnigraphError as exc:
+                if not is_torn_branch(exc):
+                    raise
+                _log.warning(
+                    "view %s of %s was left half made (%s); creating it again",
+                    self.branch,
+                    self,
+                    exc.code,
+                )
+                # Inside the handler, so a failed delete or create carries the
+                # refusal that started it.
+                self.delete_branch(self.branch)
+                self.ensure_branch()
+        return self.read(query_file, query_name, params)
 
     def branch_last_write(self, name: str) -> float | None:
         """When ``name`` was last written, as epoch seconds, or ``None``.

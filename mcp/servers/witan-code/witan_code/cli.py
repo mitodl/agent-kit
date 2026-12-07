@@ -1316,14 +1316,27 @@ def reap_views(
 
 
 def _print_reap_report(report, *, idle: float) -> None:
+    torn = sum(age.torn is not None for age in report.stale)
     print(
-        f"{report.graph}: {report.scanned} view(s), {len(report.stale)} idle ≥{idle:g}d"
+        f"{report.graph}: {report.scanned} view(s), "
+        f"{len(report.stale) - torn} idle ≥{idle:g}d"
+        + (f", {torn} left half made" if torn else "")
     )
-    deleted = set(report.deleted)
+    deleted, spared = set(report.deleted), set(report.spared)
     for age in report.stale:
-        verb = "reaped" if age.view in deleted else "stale "
-        days = age.idle_days(report.now)
-        print(f"  {verb} {age.view} (owner {age.owner or 'nobody'}, idle {days:.1f}d)")
+        verb = (
+            "reaped"
+            if age.view in deleted
+            else "spared"
+            if age.view in spared
+            else "stale "
+        )
+        why = (
+            f"left half made, {age.torn}"
+            if age.torn is not None
+            else f"idle {age.idle_days(report.now):.1f}d"
+        )
+        print(f"  {verb} {age.view} (owner {age.owner or 'nobody'}, {why})")
     for view, err in report.failed:
         print(f"  FAILED {view}: {err}")
 

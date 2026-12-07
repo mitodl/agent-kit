@@ -814,6 +814,9 @@ class _AttemptResult(NamedTuple):
     status: int | None = None
     #: The error body's 0.14 code and disposition. HTTP transport only.
     disposition: _http.Disposition | None = None
+    #: The error's omnigraph ``code``, on either transport, when the failure
+    #: reported one. Carried to :class:`OmnigraphError`.
+    code: str | None = None
 
 
 def _settled_rejection(disposition: _http.Disposition) -> bool:
@@ -833,6 +836,7 @@ def _attempt_result(outcome: _http.Outcome) -> _AttemptResult:
         retry_after=outcome.retry_after,
         status=outcome.status,
         disposition=outcome.disposition,
+        code=None if outcome.disposition is None else outcome.disposition.code,
     )
 
 
@@ -883,6 +887,10 @@ class _CliFailure(NamedTuple):
     #: verbatim, so its structured keys (``precondition_failure``,
     #: ``recovery_required``, ``code``) are matched as well as its prose.
     classify: str
+    #: The error object's ``code``. ``None`` for prose on stderr, which is
+    #: what every CLI write prints (measured on 0.17.1: message and
+    #: disposition, no code).
+    code: str | None = None
 
 
 #: The lines 0.14 prints on stderr before every command (upstream
@@ -925,12 +933,13 @@ def _cli_failure(stdout: str, stderr: str) -> _CliFailure:
         return _CliFailure(stderr, _TARGET_REPORT_LINE.sub("", stderr))
     if not isinstance(parsed, dict) or not isinstance(parsed.get("error"), str):
         return _CliFailure(stderr, _TARGET_REPORT_LINE.sub("", stderr))
+    code = parsed.get("code")
+    code = code if isinstance(code, str) else None
     status = parsed.get("http_status")
     if isinstance(status, int):
-        return _CliFailure(_http.error_message(status, stdout), stdout)
-    code = parsed.get("code")
+        return _CliFailure(_http.error_message(status, stdout), stdout, code)
     message = f"{parsed['error']} ({code})" if code else parsed["error"]
-    return _CliFailure(message, stdout)
+    return _CliFailure(message, stdout, code)
 
 
 def _served_disposition(text: str) -> _http.Disposition | None:
@@ -1981,6 +1990,26 @@ class StoreUnavailable(RuntimeError):
     Raised only after the budget is exhausted. A connect failure that recovers
     within it never surfaces at all, which is the point of the budget.
     """
+
+
+class OmnigraphError(RuntimeError):
+    """An omnigraph call that failed for good, with the error's ``code``.
+
+    ``code`` is omnigraph's own name for the failure (``branch_exists``,
+    ``branch_not_ready``, ``not_found``...) when the server or the CLI
+    reported one, and ``None`` otherwise: a CLI write prints prose with no
+    code, and a pre-0.14 server sends none. A caller that has to tell two
+    failures apart reads it here instead of matching the message, and keeps
+    a message match only for the ``None`` case.
+
+    Raised where the retry loop gives up on a failure it has no more specific
+    type for; the types for conflicts, contention and indeterminate writes
+    are siblings, not subclasses.
+    """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class OmnigraphConflict(RuntimeError):
@@ -3203,11 +3232,12 @@ class OmnigraphClient:
         except OmnigraphConflict as exc:
             raise ConditionFailed(exc) from exc
         except RuntimeError as exc:
-            # Exactly RuntimeError: every subclass (unavailable, contention,
-            # indeterminate, queue full) is a condition of the
+            # Exactly the retry loop's generic failure (OmnigraphError, or a
+            # bare RuntimeError): every other subclass (unavailable,
+            # contention, indeterminate, queue full) is a condition of the
             # graph, not of one caller's statements, and replaying cannot help.
             last = attempts[-1] if attempts else None
-            if type(exc) is not RuntimeError or last is None:
+            if type(exc) not in (RuntimeError, OmnigraphError) or last is None:
                 raise
             if last.kind == _http.ACTOR_MISMATCH:
                 # Also a 412, and every member's: they share the token that
@@ -3505,6 +3535,7 @@ class OmnigraphClient:
                 _classify_cli_error(failure.classify, result.returncode),
                 error=failure.message,
                 returncode=result.returncode,
+                code=failure.code,
             )
 
         return self._with_retry_policy(
@@ -3882,7 +3913,9 @@ class OmnigraphClient:
                     f"committing to the same tables. Nothing was written; "
                     f"retry once the other writer is done:\n{err.strip()}"
                 ) from None
-            raise RuntimeError(f"omnigraph {label} failed{exited}:\n{err.strip()}")
+            raise OmnigraphError(
+                f"omnigraph {label} failed{exited}:\n{err.strip()}", code=result.code
+            )
 
     @contextmanager
     def hold_write_lock(self) -> Iterator[None]:

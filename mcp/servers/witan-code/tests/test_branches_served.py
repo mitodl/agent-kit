@@ -19,6 +19,7 @@ from testsupport.omnigraph_server import (
     omnigraph_server_bin,  # noqa: F401 (a fixture)
     requires_omnigraph_server,
     serve,
+    writes_format,
 )
 
 from witan_code import config as cfg_module
@@ -112,3 +113,50 @@ def test_a_missing_view_is_refused_at_once_not_read_from_main(served, monkeypatc
         with pytest.raises(RuntimeError, match="not found"):
             main.commit_list("act-alice/never_created")
     assert _slugs(main) == {"on-main"}
+
+
+@pytest.fixture
+def graph_format(omnigraph_server_bin):  # noqa: F811
+    """The served graph's storage format. Read before ``served`` forbids
+    subprocesses, so a test must list it ahead of ``served``."""
+    return writes_format(omnigraph_server_bin)
+
+
+def test_a_duplicate_create_is_refused_by_its_code_and_ensure_branch_rides_it(
+    graph_format, served, monkeypatch
+):
+    """omnigraph-server 0.17.1 answers a duplicate `branch create` on a graph
+    it created (format 18) with 409 `branch_exists`, action `refresh`, which
+    is not retried. A graph below format 18 answers 409 `conflict`, which
+    `surface_conflict` turns into `OmnigraphConflict`. `ensure_branch` rides
+    either: it re-lists and is done."""
+    winner, loser = served(VIEW), served(VIEW)
+    stale = loser.list_branches()
+    winner.ensure_branch()
+
+    def duplicate_create():
+        loser.statement(
+            "mutate",
+            f'branch create "{VIEW}" from main',
+            label="branch create",
+            surface_conflict=True,
+        )
+
+    if graph_format >= 18:
+        with pytest.raises(og.OmnigraphError) as excinfo:
+            duplicate_create()
+        assert excinfo.value.code == "branch_exists"
+    else:
+        with pytest.raises(og.OmnigraphConflict, match="already exists"):
+            duplicate_create()
+
+    listings = []
+    real_list = loser.list_branches
+
+    def list_branches():
+        listings.append(None)
+        return stale if len(listings) == 1 else real_list()
+
+    monkeypatch.setattr(loser, "list_branches", list_branches)
+    loser.ensure_branch()
+    assert len(listings) == 2
