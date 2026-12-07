@@ -90,7 +90,7 @@ jobs:
       - name: Install omnigraph binary
         if: steps.cache-omnigraph.outputs.cache-hit != 'true'
         working-directory: .
-        run: uv run --package witan-core python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
+        run: uv run --package witan-core --extra cli python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 
       - name: Cache the VS Code download
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

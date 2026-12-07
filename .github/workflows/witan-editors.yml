@@ -69,7 +69,7 @@ jobs:
 
       - name: Install omnigraph binary
         if: steps.cache-omnigraph.outputs.cache-hit != 'true'
-        run: uv run --frozen --package witan-core python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
+        run: uv run --frozen --package witan-core --extra cli python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 
       - name: Install Neovim
         run: |
