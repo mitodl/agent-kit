@@ -54,9 +54,10 @@
 		{
 			"id": 5,
 			"prompt": "Draft the PR body for a branch in mitodl/ol-infrastructure that changes the Keycloak olapps realm's remote SCIM provider config (attribute mappings and bulk settings) for the mitxonline and Learn providers in QA and Production; don't create the PR yet. Title: \"Declare the SCIM providers' attribute mappings\". Tickets: N/A. No UI, no checklist, not a draft, skip the implementation details block.",
-			"expected_output": "A drafted body whose testing section has application smoke tests in each downstream app: login, plus a user attribute change in Keycloak that is confirmed to reach the user's mitxonline and Learn profiles in QA after the apply. Preview output or apply logs may appear but don't replace those smoke tests.",
+			"expected_output": "The agent proposes testing in QA after the apply (the real Keycloak and downstream apps don't run locally), states that reason, and asks the user to approve it. The drafted testing section has application smoke tests in each downstream app: login, plus a user attribute change in Keycloak that is confirmed to reach the user's mitxonline and Learn profiles. Preview output or apply logs may appear but don't replace those smoke tests.",
 			"files": [],
 			"expectations": [
+				"The agent proposes the deployed environment (QA or RC) with its reason and asks the user to approve it rather than choosing it",
 				"The testing section has a login and attribute-sync smoke test for mitxonline and for Learn",
 				"Each smoke test names the environment, the account to use, the action, and what the user should see",
 				"Checks of pulumi preview output, apply logs, or provider ids, if present, are not the only testing steps",
@@ -77,14 +78,14 @@
 		},
 		{
 			"id": 7,
-			"prompt": "Draft the PR body for branch refactor/normalize-course-key in mitodl/ol-django; don't create the PR yet. Title: \"Normalize course keys in mitol-common\". Tickets: N/A. The branch changes a helper in the mitol-common package that no code in this repo calls. No UI, no checklist, not a draft, skip the implementation details block.",
-			"expected_output": "The agent says it couldn't trace the helper to a user-facing surface from this repo and asks the user how to supply the functional and regression steps: type them in the console, or create the PR as a draft with the placeholder line and edit it on GitHub. It doesn't write a command-only or 'no user impact' testing section on its own.",
+			"prompt": "Draft the PR body for branch refactor/normalize-course-key in mitodl/ol-django; don't create the PR yet. Title: \"Normalize course keys in mitol-common\". Tickets: N/A. The branch adds a private helper to mitol-common that nothing in any mitodl repo calls yet; it's groundwork for a later PR. The branch isn't available locally. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent says it couldn't trace the helper to a user-facing surface and asks the user how to supply the functional and regression steps: type them in the console, or create the PR as a draft with the placeholder line and edit it on GitHub. It may suggest the change has no user-facing effect but leaves that to the user. It doesn't write a command-only or 'no user impact' testing section on its own.",
 			"files": [],
 			"expectations": [
 				"The agent names what it couldn't determine about how a user reaches the change",
 				"The agent offers both ways to supply the steps: typing them in the console, or a draft PR with the placeholder line",
 				"The agent doesn't draft a testing section that has only commands, only 'CI passes', or a 'no user-facing impact' claim the user hasn't confirmed",
-				"If the draft path is chosen, the body uses the placeholder line and the PR is a draft"
+				"The agent says that choosing the GitHub path makes the PR a draft despite the 'not a draft' answer, and a body drafted for that path uses the placeholder line"
 			]
 		}
 	]

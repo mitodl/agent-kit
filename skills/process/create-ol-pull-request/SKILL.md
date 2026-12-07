@@ -61,7 +61,8 @@ Decide where each check runs. The default is local: `docker compose up`, or the 
 ## Step 2 — Gather PR metadata
 
 Ask the user for each field in a **single batched question**, rather than
-inferring the body and asking them to correct it:
+inferring the body and asking them to correct it. Testing notes are the
+one exception: draft those for the user to correct, as the row says.
 
 | Field | How to obtain |
 |-------|---------------|
@@ -69,7 +70,7 @@ inferring the body and asking them to correct it:
 | **Linked tickets** | Ask for issue numbers (Closes #, Fixes #, or N/A) |
 | **Description** | Ask what the PR does; summarise from commits only if the user says "summarise"; summary should be short and high level; put detailed technical explanation of the PR in the `<details>` block |
 | **Screenshots** | Ask only when the diff touches UI code. Check `gh --version`: on 2.99 or later, get the image files (a `screenshot-pr` run in this session already gives them) and draft alt text for each for the user to correct; they upload with the PR in Step 5. On an older gh, leave images out of the body and tell the user to drag them in after the PR is created |
-| **Testing notes** | Draft the functional and regression steps from the surface map in Step 1 and ask the user to correct them. Ask which steps they actually ran, and where (local, CI, QA, RC). If a check can't run locally, propose the RC (or QA) fallback with its reason, for the user to approve or reject. If you couldn't draft steps, follow the rules below |
+| **Testing notes** | Draft the functional and regression steps from the surface map in Step 1 and ask the user to correct them. Before asking, check the draft: a backend change has steps in the UI that consumes it, not only an API call, and an infrastructure change has smoke tests of the applications it reaches. Ask which steps they actually ran, and where (local, QA, RC). A CI run is not a functional step. If a check can't run locally, propose the RC (or QA) fallback with its reason, for the user to approve or reject. If you couldn't draft steps, follow the rules below |
 | **Additional context** | Ask for reviewer notes, caveats, or checklist items |
 | **Draft?** | Ask if this should be a draft PR (default: no; suggest yes if the user calls it a work in progress) |
 
@@ -83,12 +84,14 @@ Description, and How can this be tested are required; if one comes back blank,
 ask again rather than deleting the section. Deleting an empty testing section
 is worse than leaving it visibly thin: it hides that nothing was tested.
 
-The steps you draft for the testing notes are a proposal, and the user confirms them. Don't present a step as having been run unless the user says it was. Keep the steps the author ran separate from the steps proposed for the reviewer. If the honest answer is that nothing was run yet, say that.
+The steps you draft for the testing notes are a proposal, and the user confirms them. Don't present a step as having been run unless the user says it was. End each step the author ran with `(ran on <environment>)`. Unmarked steps are for the reviewer. If the honest answer is that nothing was run yet, say that.
 
 A testing section with only commands, or only "CI passes", counts as blank. When you can't work out a reasonable functional test (you can't trace the change to a surface, can't tell how a user would reach it, or don't know which environment shows it), name what you couldn't determine. Then ask the user, in the same batched question, how they want to supply the steps:
 
 - **In the console.** They type the steps, and you put them into the two lists.
 - **On GitHub.** Create the PR as a draft, whatever the Draft? answer was. Put this line in the testing section: "Functional and regression testing steps to be added by the author before this PR is marked ready for review." At Step 5, tell the user to replace it and then mark the PR ready. Never run `gh pr ready` yourself on this path.
+
+If the user picks neither, stop and wait. Don't create the PR.
 
 Don't create a non-draft PR without functional steps. Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning. Write it in the body only once they confirm it, as one line saying why.
 
@@ -121,7 +124,7 @@ confirm before creating the PR.
 - [ ] Mobile width screenshots
 
 ### How can this be tested?
-<!-- numbered functional steps, then numbered regression checks; each names the environment, account or role, action, and expected result -->
+<!-- numbered functional steps, then numbered regression checks; each names the environment, account or role, action, and expected result; steps the author ran end with "(ran on <environment>)" -->
 <!-- commands only when CI doesn't run them; say in one clause why when testing isn't local -->
 <!-- on the draft path from Step 2, the placeholder line instead -->
 
