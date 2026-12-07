@@ -3,7 +3,9 @@ name: omnigraph CLI S3 root
 # The omnigraph-server image's entrypoint, maintenance window and force-unlock
 # address the S3 cluster root inline with the server stopped (upstream #1189,
 # in the stock CLI since 0.15). This builds the image and qualifies its CLI
-# against a copy of a cluster root on S3.
+# against a copy of a cluster root on S3. Before that, it checks the built
+# image's omnigraph-server and omnigraph report the same build, and that the
+# schema and contract labels ol-infrastructure reads match what they report.
 #
 # The S3 here is RustFS in a container, not AWS: CI holds no AWS credentials,
 # so qualification against a copy of a real deployed root is left to QA.
@@ -14,6 +16,8 @@ on:
       - "docker/omnigraph-server.Dockerfile"
       - ".dockerignore"
       - "bin/qualify_omnigraph_cli_s3.py"
+      - "bin/check_omnigraph_image.py"
+      - "tests/bin/test_check_omnigraph_image.py"
       - ".github/workflows/omnigraph-cli-s3.yml"
   pull_request:
     paths: *cli_s3_paths
@@ -39,6 +43,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Test the image check
+        # Before the build, so a parser change fails without waiting on it and
+        # can't pass on this one image alone.
+        run: uv run --no-project --with cyclopts==5.0.0 python -m unittest discover -s tests/bin -p test_check_omnigraph_image.py
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build the image
@@ -48,6 +62,12 @@ jobs:
           file: docker/omnigraph-server.Dockerfile
           load: true
           tags: omnigraph-server:qualify
+
+      - name: Check the image against its own binaries
+        # The labels are checked against witan-core and the runner's CLI
+        # elsewhere; this is the one place the server binary the pod runs is
+        # read.
+        run: bin/check_omnigraph_image.py omnigraph-server:qualify
 
       - name: Run the CLI from the image
         # The qualification drives the image's own /usr/local/bin/omnigraph,
@@ -84,11 +104,6 @@ jobs:
             sleep 2
           done
           aws s3api create-bucket --bucket "$BUCKET"
-
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
 
       - name: Qualify the CLI against a copy of a cluster root on S3
         env:
