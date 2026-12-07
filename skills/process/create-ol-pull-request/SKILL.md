@@ -118,7 +118,7 @@ one exception: draft those for the user to correct, as the row says.
 | **Linked tickets** | Ask for issue numbers (Closes #, Fixes #, or N/A) |
 | **Description** | Ask what the PR does; summarise from commits only if the user says "summarise"; summary should be short and high level; put detailed technical explanation of the PR in the `<details>` block |
 | **Screenshots** | Ask only when the diff touches UI code. Check `gh --version`: on 2.99 or later, get the image files (a `screenshot-pr` run in this session already gives them) and draft alt text for each for the user to correct; they upload with the PR in Step 5. On an older gh, leave images out of the body and tell the user to drag them in after the PR is created |
-| **Testing notes** | Draft the functional and regression steps from the surface map in Step 1 and ask the user to correct them. Before asking, check the draft: a backend change has steps in the UI that consumes it, not only an API call, and an infrastructure change has smoke tests of the applications it reaches. Ask which steps they actually ran, and where (local, QA, RC). A CI run is not a functional step. If a check can't run locally, propose the RC (or QA) fallback with its reason, for the user to approve or reject. If you couldn't draft steps, follow the rules below |
+| **Testing notes** | Draft the functional and regression steps from the surface map in Step 1 and ask the user to correct them. Before asking, check the draft: a backend change that a UI consumes, in this repo or another, has steps in that UI, not only an API call; a change no UI consumes (a public API, a management command) has steps through its real entry point, each with the expected result; and an infrastructure change has smoke tests of the applications it reaches. Ask which steps they actually ran, and where (local, QA, RC). A CI run is not a functional step. If a check can't run locally, propose the RC (or QA) fallback with its reason, for the user to approve or reject. If you couldn't draft steps, follow the rules below |
 | **Additional context** | Ask for reviewer notes, caveats, or checklist items |
 | **Draft?** | Ask if this should be a draft PR (default: no; suggest yes if the user calls it a work in progress) |
 
@@ -139,9 +139,9 @@ A testing section with only commands, or only "CI passes", counts as blank. When
 - **In the console.** They type the steps, and you put them into the two lists.
 - **On GitHub.** Create the PR as a draft, whatever the Draft? answer was, and say so when you offer this path. Put this line in the testing section: "Functional and regression testing steps to be added by the author before this PR is marked ready for review." At Step 5, tell the user to replace it and then mark the PR ready. Never run `gh pr ready` yourself on this path.
 
-If the user picks neither, stop and wait. Don't create the PR.
+If the user picks neither and hasn't confirmed that the change has no user-facing effect, stop and wait. Don't create the PR.
 
-Don't create a non-draft PR without functional steps. Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning, alongside the two ways to supply steps, never instead of them. Write it in the body only once they confirm it, as one line saying why.
+Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning, alongside the two ways to supply steps, never instead of them. Once they confirm it, write one line saying why in place of the two lists, and continue with their Draft? answer. Otherwise, don't create a non-draft PR without functional steps.
 
 ## Step 3 — Populate the template
 
@@ -499,7 +499,7 @@ The PR body exists to get a reviewer oriented in under a minute:
   row-count guard"), not the number. The title follows the same rule: no
   spec-local prefixes like `A3:` or `Phase 1:`.
 - Drop an optional section rather than filling it with "N/A"-grade prose.
-- Testing notes say how a user would see the change working. They are two numbered lists: the functional steps for what changed, then the regression checks for what sits next to it. Each step names the environment (a local URL, or QA/RC), the account or role to use, the action to take, and what should happen. A backend change gets steps in the UI that consumes it, not just an API call. An infrastructure change gets smoke tests of the applications that depend on it, not just its own state. Include a command only when CI doesn't run it (`pulumi preview`, a migration, a management command, `docker compose up`), never the test suite CI already runs. When the testing happens on RC or after merge, say so and why in one clause.
+- Testing notes say how a user would see the change working. They are two numbered lists: the functional steps for what changed, then the regression checks for what sits next to it. Each step names the environment (a local URL, or QA/RC), the account or role to use, the action to take, and what should happen. A backend change that a UI consumes, in this repo or another, gets steps in that UI, not just an API call. One that no UI consumes (a public API, a management command) gets steps through its real entry point, each with the expected result. An infrastructure change gets smoke tests of the applications that depend on it, not just its own state. Include a command only when CI doesn't run it (`pulumi preview`, a migration, a management command, `docker compose up`), never the test suite CI already runs. When the testing happens on RC or after merge, say so and why in one clause.
 
 A five-bullet description that a reviewer can act on beats a wall of narrative.
 If the diff is self-explanatory, a two-line description is the correct length.
