@@ -14,6 +14,14 @@ uv tool install ol-agent-kit
 
 Run `witan login` first if your work routes to a deployment; the server never prompts.
 
+## Install
+
+Until `mitol.witan` is published to the VS Code Marketplace and Open VSX, install a build of `main`: open the latest successful [witan-vscode run on main](https://github.com/mitodl/agent-kit/actions/workflows/witan-vscode.yml?query=branch%3Amain+is%3Asuccess), download its `witan.vsix` artifact, and run
+
+```bash
+code --install-extension witan.vsix
+```
+
 ## What it does
 
 - Hover, diagnostics, CodeLens, definition and references from the language server: callers and cross-repo impact of a definition, the providers and consumers of an env var or endpoint, tasks and memories that name a symbol, memories whose symbol refs went stale, and a note when the open branch has no code index.

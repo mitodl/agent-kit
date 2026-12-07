@@ -58,6 +58,16 @@ jobs:
       - name: Package
         run: npm run package
 
+      # Until the extension is on the Marketplace and Open VSX, this is how
+      # someone without a Node toolchain installs a build of main or a PR.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Uploaded as-is, so the artifact is witan.vsix itself (a .vsix is
+          # already a zip) and installs without unzipping.
+          path: packages/witan-vscode/witan.vsix
+          archive: false
+          if-no-files-found: error
+
   smoke:
     name: witan-vscode (the .vsix in VS Code against witan lsp)
     runs-on: ubuntu-latest
