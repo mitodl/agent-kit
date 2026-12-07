@@ -614,7 +614,7 @@ def index_paths(
     )
     # The hash read below never forks; create the branch before reading.
     with _write_phase("branch setup", stats, branch=branch or ""):
-        client.ensure_branch()
+        view_existed = client.ensure_branch()
 
     # One query for all existing file hashes → the incremental skip check is
     # in-memory, not a query per file. Read even under `force` (where the
@@ -626,6 +626,21 @@ def index_paths(
             existing[row["slug"]] = _StoredFile(
                 row.get("content_hash"), row.get("index_version")
             )
+
+    # A bridge view forked from bridge main again, under a repo view that
+    # already held this branch's hashes, would get main's bindings and uses
+    # for every file the content-hash skip below passes over, and every later
+    # run would pass over them too. So this run indexes the whole checkout and
+    # re-parses every file, whatever it was asked to index. A repo view this
+    # run created is forked from main too, so the two agree without it.
+    bridge_lost = view_existed and bridge_module.view_lost(
+        cfg, slug, branch=git_branch, actor=actor
+    )
+    if bridge_lost:
+        logger.info("witan.code.index.full_for_lost_bridge_view", repo=slug)
+        force = True
+        if base.resolve() not in resolved:
+            resolved = [base.resolve(), *resolved]
 
     records: list[dict] = []
     parsed_files: list[ParsedFile] = []
@@ -899,6 +914,10 @@ def index_paths(
         stats.errors += 1
         stats.bridge_failed = True
         logger.exception("witan.code.index.bridge_failed", repo=slug, error=str(exc))
+        if bridge_lost:
+            # The view `write_bindings` forked from main may hold only part of
+            # this run's bindings. Gone, it makes the next run full again.
+            bridge_module.drop_view(cfg, slug, branch=git_branch, actor=actor)
 
     return stats
 

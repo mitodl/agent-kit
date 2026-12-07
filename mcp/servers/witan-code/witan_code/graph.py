@@ -382,8 +382,9 @@ class OmnigraphClient(_BaseOmnigraphClient):
             if isinstance(row, dict) and isinstance(row.get("name"), str)
         ]
 
-    def ensure_branch(self) -> None:
-        """Create ``self.branch`` from main if it doesn't exist yet.
+    def ensure_branch(self) -> bool:
+        """Create ``self.branch`` from main if it doesn't exist yet, and say
+        whether it already did (``True`` for main).
 
         Needed before the first *read* on a new branch — reads never fork
         (only ``load --from`` does), so a read against a missing branch errors.
@@ -433,19 +434,20 @@ class OmnigraphClient(_BaseOmnigraphClient):
         this returns for it; see :meth:`read_view` for what happens next.
         """
         if self.branch is None:
-            return
+            return True
         create = f"branch create {_gq_branch_name(self.branch)} from main"
         conflict: RuntimeError | None = None
         for attempt in range(_ENSURE_BRANCH_ATTEMPTS):
             if attempt:
                 time.sleep(_ENSURE_BRANCH_BACKOFF_SECONDS * attempt)
             if self.branch in self.list_branches():
-                return
+                # Listed on a retry means a racer created it meanwhile.
+                return attempt == 0
             try:
                 self.statement(
                     "mutate", create, label="branch create", surface_conflict=True
                 )
-                return
+                return False
             except OmnigraphConflict as exc:
                 conflict = exc
             except OmnigraphError as exc:
@@ -462,6 +464,7 @@ class OmnigraphClient(_BaseOmnigraphClient):
         # every iteration either returns, re-raises, or assigns it.
         if self.branch not in self.list_branches():
             raise conflict
+        return False
 
     def delete_branch(self, name: str) -> None:
         # `--yes` is for the CLI path only, where a destructive write against a

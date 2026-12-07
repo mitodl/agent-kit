@@ -594,6 +594,86 @@ def test_bridge_overlay_includes_other_repos_main_bindings(tmp_path, monkeypatch
     )
 
 
+@requires_stack
+@pytest.mark.parametrize(
+    "lost", ["half made", "half made, then bridge write fails", "reaped"]
+)
+def test_a_lost_bridge_view_gets_every_files_bindings_again(
+    lost, tmp_path, monkeypatch
+):
+    """A bridge view that is gone is forked from bridge main again, which holds
+    main's bindings for this repo. The repo's own view is healthy, so its
+    hashes skip `client.ts` as unchanged; the run must re-parse it anyway, or
+    the view keeps main's endpoint for it on every later run too. A run that
+    deletes a half-made view and then fails to write leaves the next run the
+    same answer."""
+    from witan_code import config as cfg_module
+    from witan_code import indexer
+    from witan_code.graph import OmnigraphClient
+
+    monkeypatch.setenv("WITAN_REPO", REPO)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_module.load()
+    bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
+
+    base = _git_repo(tmp_path / "r")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+    indexer.index_path(base, config=cfg)
+    _git(base, "checkout", "-q", "-b", "feature/torn")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+    indexer.index_path(base, config=cfg)
+
+    (view,) = [
+        b
+        for b in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
+        if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_torn")
+    ]
+
+    def endpoints():
+        rows = OmnigraphClient(bridge_store, cfg.queries_dir, branch=view).read(
+            "bridge.gq", "all_bindings", {}
+        )
+        return {r["key_norm"] for r in rows if r["file"] == "client.ts"}
+
+    assert any("on-branch" in k for k in endpoints())
+
+    if lost == "reaped":
+        OmnigraphClient(bridge_store, cfg.queries_dir).delete_branch(view)
+    else:
+        real_read = OmnigraphClient.read
+        # Twice: the view is read again under the write lock before deleting.
+        torn = [OmnigraphError("branch not ready", code="branch_not_ready")] * 2
+
+        def read(self, query_file, query_name, params):
+            if self.branch == view and query_file == "bridge.gq" and torn:
+                raise torn.pop()
+            return real_read(self, query_file, query_name, params)
+
+        monkeypatch.setattr(OmnigraphClient, "read", read)
+    if lost == "half made, then bridge write fails":
+        real_load = OmnigraphClient.load
+
+        def load(self, *args, **kwargs):
+            # The bridge view's load, after `write_bindings` forked it.
+            if self.branch == view:
+                raise RuntimeError("bridge load failed")
+            return real_load(self, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(OmnigraphClient, "load", load)
+            stats = indexer.index_path(base, config=cfg)
+        assert stats.bridge_failed
+        assert (
+            view not in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
+        )
+
+    indexer.index_path(base, config=cfg)
+
+    assert lost == "reaped" or not torn, "the bridge view was never read"
+    assert any("on-branch" in k for k in endpoints())
+    assert not any("on-main" in k for k in endpoints())
+
+
 def _fn(tool):
     """Unwrap + run a (possibly async) FastMCP tool directly, as the CLI does."""
     fn = getattr(tool, "fn", tool)

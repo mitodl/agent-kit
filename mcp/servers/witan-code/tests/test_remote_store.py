@@ -526,12 +526,13 @@ def test_the_view_travels_with_every_operation():
     assert [entry[0] for entry in log if entry[1] is not None] == [
         "code_store_read",
         "code_store_mutate",
+        "code_store_views",
         "code_store_open",
     ]
     assert all(
         args.get("view") == "act-alice/feature_x"
-        for _name, args in log
-        if isinstance(args, dict)
+        for name, args in log
+        if isinstance(args, dict) and name != "code_store_views"
     )
 
 

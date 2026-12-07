@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from witan_core import now_iso
 from witan_core.observability import get_logger
+from witan_core.omnigraph import OmnigraphError
 
 from . import config as cfg_module
 from . import package_map, views
@@ -23,7 +24,7 @@ from .bridge_extractors import (
     consumed_package,
     parse_symbol,
 )
-from .graph import OmnigraphClient, check_writable
+from .graph import OmnigraphClient, check_writable, is_torn_branch
 from .store import bridge_store, ensure_bridge_store
 
 # Delete statements per commit when purging a repo's bindings. A full-repo purge
@@ -295,6 +296,84 @@ def write_bindings(
     records.extend(_dedupe([_external_use_record(u, repo) for u in external_uses]))
     client.load(records, mode="merge")
     return n_bindings
+
+
+def view_lost(
+    cfg: cfg_module.Config, repo: str, *, branch: str | None, actor: str | None
+) -> bool:
+    """Whether ``repo``'s bridge view for ``branch`` is missing, or was left
+    half made and has just been deleted.
+
+    For :func:`witan_code.indexer.index_paths`, BEFORE its content-hash skip
+    and only when the repo's own view already existed. That skip trusts the
+    bridge view to hold what each unchanged file wrote. A view that is gone
+    (the reaper deleted it, or this deleted it) is forked from bridge main by
+    :func:`write_bindings`, so it would hold main's bindings and uses for
+    those files instead, and every later run would skip them again. ``True``
+    means the run has to re-parse the whole checkout.
+
+    The answer comes from the view's state, not from this run, so a run that
+    dies before :func:`write_bindings` leaves the next one the same answer.
+    That is why a half-made view is only deleted here, under the store's
+    write lock after a second read still finds it so, and not created again.
+    Only a store with no server in front of it can delete; on a served graph
+    the index fails in :func:`write_bindings` until the reaper deletes the
+    view, and the next run finds it missing. Best effort like the rest of the
+    bridge: a failure here is logged and reads as ``False``.
+    """
+    store = bridge_store(cfg)
+    # A served store's `exists` is a listing too, and one that fails is caught.
+    if branch is None or (not store.is_remote and not store.exists(cfg)):
+        return False
+    client = store.client(cfg, branch=views.bridge_view(branch, repo, actor=actor))
+    try:
+        if client.branch not in client.list_branches():
+            return True
+        if client.is_remote:
+            return False
+        try:
+            client.read("bridge.gq", "all_package_maps", {})
+            return False
+        except OmnigraphError as exc:
+            if not is_torn_branch(exc):
+                raise
+        with client.hold_write_lock():
+            try:
+                client.read("bridge.gq", "all_package_maps", {})
+                return False
+            except OmnigraphError as exc:
+                if not is_torn_branch(exc):
+                    raise
+                logger.warning(
+                    "witan.code.bridge.view_left_half_made",
+                    view=client.branch,
+                    code=exc.code,
+                )
+                client.delete_branch(client.branch)
+    except Exception:  # bridge is best-effort, never fatal
+        logger.warning("witan.code.bridge.view_check_failed", exc_info=True)
+        return False
+    return True
+
+
+def drop_view(
+    cfg: cfg_module.Config, repo: str, *, branch: str | None, actor: str | None
+) -> None:
+    """Delete ``repo``'s bridge view for ``branch`` after a run that
+    :func:`view_lost` forced failed to write it, so the next run is forced
+    too. Only a store with no server in front of it; on a served graph the
+    view stays until the reaper retires it. Best effort, logged on failure.
+    """
+    store = bridge_store(cfg)
+    if branch is None or store.is_remote:
+        return
+    client = store.client(cfg, branch=views.bridge_view(branch, repo, actor=actor))
+    try:
+        with client.hold_write_lock():
+            if client.branch in client.list_branches():
+                client.delete_branch(client.branch)
+    except Exception:  # bridge is best-effort, never fatal
+        logger.warning("witan.code.bridge.view_drop_failed", exc_info=True)
 
 
 def _stored_use_files(client: OmnigraphClient, repo: str) -> set[str] | None:

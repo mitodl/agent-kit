@@ -535,10 +535,14 @@ class RemoteStoreClient:
                     _load_refusal(exc, batch=index, mode=mode, max_bytes=max_bytes)
                 ) from exc
 
-    def ensure_branch(self) -> None:
+    def ensure_branch(self) -> bool:
         if self.branch is None:
-            return
+            return True
+        existed = self.branch in self.list_branches()
+        # Opened even when listed: the server refuses a view this identity
+        # does not own, and that refusal belongs here, not at the first write.
         self._session.call("code_store_open", graph=self.graph, view=self.branch)
+        return existed
 
     def list_branches(self) -> list[str]:
         return self._session.call("code_store_views", graph=self.graph)
