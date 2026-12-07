@@ -325,9 +325,12 @@ _VERSION_0_14_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.14.0
 #: which adds a `studio` protocol and moves neither the format nor the HTTP
 #: contract.
 _VERSION_0_15_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.15.0.json"
-#: The same from the real v0.16.0 linux-x86_64 release (the pinned digest),
+#: The same from the real v0.16.0 linux-x86_64 release (digest in the history),
 #: which writes format 17, still serves from 14, and keeps HTTP contract 0.14.
 _VERSION_0_16_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.16.0.json"
+#: The same from the real v0.17.1 linux-x86_64 release (the pinned digest),
+#: which writes format 18, still serves from 14, and keeps HTTP contract 0.14.
+_VERSION_0_17_1 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.17.1.json"
 
 
 def _json_version_binary(path: Path, document: str) -> Path:
@@ -378,6 +381,18 @@ def test_reported_build_reads_the_0_16_document(tmp_path):
         http_contract="0.14",
         writes=17,
         serves=(14, 17),
+    )
+
+
+def test_reported_build_reads_the_0_17_document(tmp_path):
+    binary = _json_version_binary(tmp_path / "og", _VERSION_0_17_1.read_text())
+
+    assert oi.reported_build(binary) == oi.OmnigraphBuild(
+        version="0.17.1",
+        commit="5b40a68fc0b29c664b8bc63eae31b2757b0f0f23",
+        http_contract="0.14",
+        writes=18,
+        serves=(14, 18),
     )
 
 

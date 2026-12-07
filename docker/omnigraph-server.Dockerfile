@@ -41,9 +41,9 @@ ARG OMNIGRAPH_VERSION=0.17.1
 # Kept separate because on a moving tag the two differ — see
 # witan_core/omnigraph_install.py :: _OMNIGRAPH_RELEASE_TAG, which also records
 # why this is a release tag again and what Lance 11 asks of an existing graph.
-ARG OMNIGRAPH_RELEASE_TAG=v0.16.0
-ARG OMNIGRAPH_SHA256_X86_64=9b080f761e3d0ec7679a5cb60d479ba2e8982bf9797420a2b75ce99c2b029779
-ARG OMNIGRAPH_SHA256_ARM64=98030e3bdb8843765a556fddcf926904bade4cfaa3e3affd324fcd9e99990651
+ARG OMNIGRAPH_RELEASE_TAG=v0.17.1
+ARG OMNIGRAPH_SHA256_X86_64=758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807
+ARG OMNIGRAPH_SHA256_ARM64=428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335
 # The on-disk storage format the pinned binary reads, mirrored from witan_core's
 # declaration (packages/witan-core/witan_core/omnigraph_install.py ::
 # _OMNIGRAPH_INTERNAL_SCHEMA) and stamped onto the image below as
@@ -64,9 +64,10 @@ ARG OMNIGRAPH_SHA256_ARM64=98030e3bdb8843765a556fddcf926904bade4cfaa3e3affd324fc
 # runtime stage's re-declaration of it, and the LABEL line that emits it — an
 # ARG not re-declared in the stage expands to empty, which builds a clean image
 # advertising no format at all.
-ARG OMNIGRAPH_INTERNAL_SCHEMA=17
-# The oldest format the binary opens in place (0.16 serves 14 to 17; 0.14 and
-# 0.15 served 14 to 16), mirrored from _OMNIGRAPH_MIN_INTERNAL_SCHEMA and stamped as
+ARG OMNIGRAPH_INTERNAL_SCHEMA=18
+# The oldest format the binary opens in place (0.17 serves 14 to 18, 0.16
+# served 14 to 17, 0.14 and 0.15 14 to 16), mirrored from
+# _OMNIGRAPH_MIN_INTERNAL_SCHEMA and stamped as
 # `edu.mit.ol.omnigraph.min-internal-schema`. ol-infrastructure's preview
 # accepts this image against any served root from this number up to the one
 # above, so an in-place upgrade isn't refused as if it needed a rebuild.

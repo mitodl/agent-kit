@@ -96,6 +96,9 @@ _CONTRACTS: dict[int, dict] = {
         # `@key(@src, @dst)` on an edge type does not parse.
         "keyed_edges": False,
         "upgrade_check": None,
+        # No branch statements before 0.11 (format 9); see
+        # test_a_quote_inside_a_branch_name_parses_and_is_refused_a_layer_down.
+        "branch_name_refusal": None,
     },
     # omnigraph 0.9.x and 0.10.x
     6: {
@@ -113,6 +116,7 @@ _CONTRACTS: dict[int, dict] = {
         "export_id": "data",
         "keyed_edges": False,
         "upgrade_check": None,
+        "branch_name_refusal": None,
     },
     # omnigraph 0.11.x. Measured on 0.11.0.
     9: {
@@ -137,6 +141,11 @@ _CONTRACTS: dict[int, dict] = {
         # `observed_format >= 9`: an in-place conversion keeps unkeyed edges.
         # None on formats 4 and 6: 0.8.1, 0.9.0 and 0.10.0 have no `upgrade`.
         "upgrade_check": {6: "check_passed", 9: "already_current"},
+        # The words that refuse a parsed `"` in a branch name. Through
+        # format 17 the storage layer refuses it while validating the ref:
+        # `Ref is invalid: Branch segment 'we"ird.<ulid>' contains invalid
+        # characters`.
+        "branch_name_refusal": "Branch segment",
     },
     # Format 14. Measured on omnigraph 0.13.0 by running this suite
     # against it; every surface below came out as format 9's.
@@ -149,6 +158,7 @@ _CONTRACTS: dict[int, dict] = {
         # Converts format 9 in place; refuses format 6 with exit 1, which is
         # what sends `witan migrate storage` to the rebuild.
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
+        "branch_name_refusal": "Branch segment",
     },
     # Format 16. Measured on omnigraph 0.14.0 by running this suite
     # against it; every surface below came out as format 14's. 0.14 takes
@@ -160,6 +170,7 @@ _CONTRACTS: dict[int, dict] = {
         "export_id": "top-level",
         "keyed_edges": True,
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
+        "branch_name_refusal": "Branch segment",
     },
     # Format 17. Measured on omnigraph 0.16.0 by running this suite
     # against it; every surface below came out as format 16's.
@@ -170,6 +181,22 @@ _CONTRACTS: dict[int, dict] = {
         "export_id": "top-level",
         "keyed_edges": True,
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
+        "branch_name_refusal": "Branch segment",
+    },
+    # Format 18. Measured on omnigraph 0.17.1 by running this suite
+    # against it; every surface below but `branch_name_refusal` came out as
+    # format 17's.
+    18: {
+        "export_datetime": "iso-string",
+        "keyed_row_cap": 8192,
+        "export_null_optional": "omitted",
+        "export_id": "top-level",
+        "keyed_edges": True,
+        "upgrade_check": {6: "check_failed", 9: "check_passed"},
+        # 0.17 checks the name as written before any ref exists (upstream
+        # #1532): `branch name 'we"ird' contains '"'; only letters, digits,
+        # '.', '-', '_' and '/' are allowed`. Still not a parse error.
+        "branch_name_refusal": "only letters, digits",
     },
 }
 
@@ -787,11 +814,14 @@ def test_a_branch_statement_needs_its_name_quoted(store):
     assert "act-x/v" in quoted.stdout
 
 
-def test_a_quote_inside_a_branch_name_parses_and_is_refused_a_layer_down(store):
+def test_a_quote_inside_a_branch_name_parses_and_is_refused_a_layer_down(
+    store, contract
+):
     """★ THE REASON `_gq_branch_name` REFUSES A `"`, WHICH IS NOT THE OBVIOUS
     ONE. GQ honours `\\"` inside a quoted string, so the parser accepts it and
-    builds the name `we"ird`. The refusal comes from the storage layer
-    afterwards, validating the ref.
+    builds the name `we"ird`. The refusal comes afterwards: from the storage
+    layer validating the ref through 0.16, and from the engine's own name
+    check from 0.17 on (see ``branch_name_refusal`` in the contract table).
 
     Pinned because the wrong reading ("a `"` is a parse error, so it can never
     mean anything") is exactly what would justify widening that charset later.
@@ -805,7 +835,7 @@ def test_a_quote_inside_a_branch_name_parses_and_is_refused_a_layer_down(store):
     )
 
     assert "parse error" not in escaped.stderr
-    assert "Branch segment" in escaped.stderr
+    assert contract["branch_name_refusal"] in escaped.stderr
     assert 'we"ird' in escaped.stderr
 
 
