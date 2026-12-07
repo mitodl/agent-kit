@@ -933,6 +933,17 @@ def test_a_typed_declaration_without_a_value_does_not_claim_the_next_client():
     assert client_instances(source) == {"usersApi": MITX_CLIENT}
 
 
+def test_a_type_annotation_wrapped_onto_the_next_line_still_names_the_client():
+    from witan_code.bridge_extractors import client_instances
+
+    source = (
+        'import { UsersApi } from "@mitodl/mitxonline-api-axios/v0"\n'
+        "const usersApi:\n"
+        "  UsersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)\n"
+    )
+    assert client_instances(source) == {"usersApi": MITX_CLIENT}
+
+
 MITX_SPEC = """\
 openapi: 3.0.3
 paths:

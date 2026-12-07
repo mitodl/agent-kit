@@ -176,6 +176,11 @@ Find repos that CONSUME a cross-repo contract ``key`` of ``kind``.
 The mirror of ``code_interface_providers`` — e.g. which repos read an env var
 or call an API endpoint. Spans every indexed repo.
 
+An ``endpoint`` path also returns the calls made through a generated OpenAPI
+client to the operations a spec serves at that path. Each such row carries
+``operation_providers``: the repos whose spec serves its operation, which
+tells apart two repos that serve the same path.
+
 *Read-only.*
 
 | Parameter | Type | Default | Description |

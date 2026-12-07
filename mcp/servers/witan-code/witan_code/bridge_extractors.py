@@ -302,7 +302,13 @@ _TS_CLIENT_IMPORT = re.compile(
     r"""\bimport\s+(?!type\b)\{([^}]*)\}\s*from\s*[\"'](@mitodl/[A-Za-z0-9._-]+)(?:/v\d+)?[\"']"""
 )
 _TS_CLIENT_NEW = re.compile(
-    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*new\s+([A-Za-z_$][\w$]*)\s*\("
+    # A type annotation may wrap onto the next line (`const api:\n  XApi = new
+    # XApi(`), but stops where the next line starts another statement, so an
+    # uninitialized `let x: T` in semicolon-free code can't claim the client
+    # declared after it.
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*"
+    r"(?::(?:[^=;\n]|\n(?!\s*(?:const|let|var|export|import|function|class|type|interface)\b))+)?"
+    r"=\s*new\s+([A-Za-z_$][\w$]*)\s*\("
 )
 
 # Endpoint consumer path literals (string/template literals that look like API
