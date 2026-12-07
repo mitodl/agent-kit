@@ -327,6 +327,24 @@ INFO level and its own stderr handler when it is imported, which the witan
 launcher has already done by the time :func:`serve` runs."""
 
 
+_ANSWERED_CANCEL = 'Cancel notification for unknown message id "%s"'
+"""pygls's message for a ``$/cancelRequest`` naming a request it has already
+answered."""
+
+
+def _drop_answered_cancels(record: logging.LogRecord) -> bool:
+    """Keep pygls's answered-cancel warning only when debugging.
+
+    The LSP spec has a client cancel requests whose answer it no longer needs,
+    and VS Code cancels a hover or CodeLens request as soon as the cursor
+    moves, often after the answer went out. Nothing was lost, but pygls warns,
+    and in VS Code every stderr line reads as ``[error]``.
+    """
+    return record.msg != _ANSWERED_CANCEL or logging.getLogger(
+        record.name
+    ).isEnabledFor(logging.DEBUG)
+
+
 def _set_log_levels() -> None:
     """Log at WARNING unless ``WITAN_LOG_LEVEL`` asks for more.
 
@@ -343,6 +361,8 @@ def _set_log_levels() -> None:
     logging.basicConfig(stream=sys.stderr)
     for name in (None, *_OWN_LEVEL_LOGGERS):
         logging.getLogger(name).setLevel(level)
+    # A function added twice is kept once.
+    logging.getLogger("pygls.protocol.json_rpc").addFilter(_drop_answered_cancels)
 
 
 def serve(target: str | None = None) -> None:
