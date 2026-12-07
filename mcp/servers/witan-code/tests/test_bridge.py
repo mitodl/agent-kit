@@ -920,6 +920,19 @@ def test_client_instances_map_each_instance_to_its_package():
     assert client_instances("const x = new Thing()\n") == {}
 
 
+def test_a_typed_declaration_without_a_value_does_not_claim_the_next_client():
+    # mit-learn omits semicolons, so a type annotation must stop at the line end
+    # rather than run on into the next declaration's `= new XApi(`.
+    from witan_code.bridge_extractors import client_instances
+
+    source = (
+        'import { UsersApi } from "@mitodl/mitxonline-api-axios/v0"\n'
+        "let current: string\n"
+        "const usersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)\n"
+    )
+    assert client_instances(source) == {"usersApi": MITX_CLIENT}
+
+
 MITX_SPEC = """\
 openapi: 3.0.3
 paths:
