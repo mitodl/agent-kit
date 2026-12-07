@@ -98,19 +98,73 @@ function witanLog(smoke: Smoke): string {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Choose the item `steps` below the first in the scope picker, as a person
- * would with the arrow keys and Enter. A choice that opens the project picker
- * takes that picker's first project.
+ * The witan output at the default log level: no `[error]` line but the
+ * failed launch the suite causes on purpose, and no message bodies.
+ *
+ * Server stderr reaches the log on its own pipe, after the responses the
+ * checks waited for, so this reads once the log has stopped growing. A line
+ * later than that is still caught: the verbose check repeats this before it
+ * switches the server, so the whole session up to then is covered.
  */
-async function pickScope(steps: number): Promise<void> {
+async function assertQuietLog(smoke: Smoke): Promise<void> {
+	let previous: string | undefined;
+	const log = await until("the witan log to stop growing", async () => {
+		const now = witanLog(smoke);
+		if (now === previous) {
+			return now;
+		}
+		previous = now;
+		await sleep(1000);
+		return undefined;
+	});
+	const errors = log
+		.split("\n")
+		.filter(
+			(line) =>
+				line.includes("[error]") &&
+				!line.includes(`launch of ${smoke.failTask} failed`),
+		);
+	assert.deepEqual(errors, [], log);
+	assert.ok(!log.includes("Sending data"), log);
+}
+
+/** How long each attempt at a scope pick waits for the picker to be drawn. */
+const PICKER_DRAW_WAITS_MS = [500, 1500, 4000];
+
+/**
+ * Choose the item `steps` below the first in the scope picker, as a person
+ * would with the arrow keys and Enter, until the tree's scope is `picked`
+ * says it should be. A choice that opens the project picker takes that
+ * picker's first project.
+ *
+ * No API says when the picker is drawn, and arrow keys sent before then are
+ * lost, so the accept takes the first item. Each attempt waits longer; a
+ * picker that never switches the scope fails every attempt.
+ */
+async function pickScope(
+	api: WitanApi,
+	steps: number,
+	picked: (scope: WitanApi["tree"]["scope"]) => boolean,
+): Promise<void> {
+	for (const wait of PICKER_DRAW_WAITS_MS) {
+		await pickOnce(steps, wait);
+		if (picked(api.tree.scope)) {
+			return;
+		}
+	}
+	assert.fail(
+		`${steps} down in the scope picker left ${JSON.stringify(api.tree.scope)}`,
+	);
+}
+
+async function pickOnce(steps: number, drawWaitMs: number): Promise<void> {
 	let settled = false;
 	const picked = Promise.resolve(
 		vscode.commands.executeCommand("witanClient.pickScope"),
 	).finally(() => {
 		settled = true;
 	});
-	// The picker's items are fixed, so it is up as soon as the editor draws it.
-	await sleep(500);
+	await sleep(drawWaitMs);
 	for (let i = 0; i < steps; i++) {
 		await vscode.commands.executeCommand(
 			"workbench.action.quickOpenSelectNext",
@@ -337,28 +391,7 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 				await until("the server's startup line", () =>
 					witanLog(smoke).includes("witan: plugins") ? true : undefined,
 				);
-				// Server stderr reaches the log on its own pipe, after the responses
-				// the checks above waited for: read once it has stopped growing.
-				let previous: string | undefined;
-				const log = await until("the witan log to stop growing", async () => {
-					const now = witanLog(smoke);
-					if (now === previous) {
-						return now;
-					}
-					previous = now;
-					await sleep(1000);
-					return undefined;
-				});
-				// The one error the suite causes on purpose: the failed launch above.
-				const errors = log
-					.split("\n")
-					.filter(
-						(line) =>
-							line.includes("[error]") &&
-							!line.includes(`launch of ${smoke.failTask} failed`),
-					);
-				assert.deepEqual(errors, [], log);
-				assert.ok(!log.includes("Sending data"), log);
+				await assertQuietLog(smoke);
 			},
 		],
 		[
@@ -507,29 +540,31 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 				api.tree.refresh();
 				await readyLists([failTask, waveBase], [unfiledTask, otherTask]);
 
-				await pickScope(1);
-				assert.deepEqual(api.tree.scope, { scope: "repo+unfiled" });
+				const repoScope = (name: string) => (scope: object) =>
+					"scope" in scope && scope.scope === name;
+
+				await pickScope(api, 1, repoScope("repo+unfiled"));
 				await readyLists([failTask, unfiledTask], [otherTask]);
 
-				await pickScope(2);
-				assert.deepEqual(api.tree.scope, { scope: "all" });
+				await pickScope(api, 2, repoScope("all"));
 				await readyLists([failTask, unfiledTask, otherTask], []);
 
-				await pickScope(3);
-				assert.equal(
-					"project" in api.tree.scope && api.tree.scope.project,
-					smoke.project,
-					JSON.stringify(api.tree.scope),
+				await pickScope(
+					api,
+					3,
+					(scope) => "project" in scope && scope.project === smoke.project,
 				);
 				await readyLists([waveBase], [failTask, unfiledTask, otherTask]);
 
-				await pickScope(0);
-				assert.deepEqual(api.tree.scope, { scope: "repo" });
+				await pickScope(api, 0, repoScope("repo"));
 			},
 		],
 		[
 			"WITAN_LOG_LEVEL=info in witan.server.command brings the server's logging back",
 			async (api, smoke) => {
+				// Everything the default-level server wrote, from start through the
+				// waves, board and scope checks, before it is replaced.
+				await assertQuietLog(smoke);
 				const settings = vscode.workspace.getConfiguration("witan");
 				const command =
 					settings.inspect<string[]>("server.command")?.globalValue;
