@@ -42,6 +42,22 @@ gh pr view --json url,title,state 2>/dev/null
   Don't create a duplicate.
 - If there are no commits ahead of the base, warn the user before proceeding.
 
+### Map what the change reaches
+
+The testing section has to tell a reviewer how to check the change the way a user meets it, and how to check that nothing next to it broke. CI already runs the test suite. What it can't tell anyone is whether the page, the login, or the sync still works. So before drafting anything, trace each changed behavior out to where a user meets it:
+
+- Changed functions -> the endpoints, tasks, management commands, or pages that call them -> the UI screens and flows that call those endpoints. Follow this into frontends in other mitodl repos too: a `mitxonline` API change shows up in its frontend, and a `mit-learn` API change in Learn's. Use a code graph's cross-repo consumer lookup when one is available. Otherwise search the consuming repos for the route or endpoint path.
+- Infrastructure and config changes (Pulumi, Helm, Keycloak, the API gateway, IAM, DNS, the CDN, secrets) reach users through the applications that depend on them. Map each changed resource to those applications and the flows that use it: login, account creation and profile sync, enrollment, checkout, uploads, email, embeds.
+
+Record two lists:
+
+1. New or changed behavior, and how a user exercises it.
+2. Existing behavior on the same path that could regress. That includes other callers of a changed function, other screens using the same endpoint, and the edge cases a user hits: anonymous user, empty state, each permission tier, an existing record created before the change.
+
+For infrastructure, checks of the infrastructure's own state (`pulumi preview` output, apply logs, a resource id, a config export) prove the resource matches its declaration. They don't prove the applications still work. List them next to the application smoke tests, never in place of them. [mitodl/ol-infrastructure#6555](https://github.com/mitodl/ol-infrastructure/pull/6555) declared the Production SCIM providers, and its testing section checked only preview output, apply logs, and provider ids. Applying it dropped mitxonline's `fullName` mapping, so Keycloak stopped sending users' full names to mitxonline until [#7371](https://github.com/mitodl/ol-infrastructure/pull/7371) restored it. The smoke test that would have caught it: after the apply, change a test user's name in Keycloak (or sign up a new user) and confirm it shows on that user's mitxonline profile, and check Learn's mapped attributes the same way. An identity-provider change always gets a login and attribute-sync check in each downstream app.
+
+Decide where each check runs. The default is local: `docker compose up`, or the repo's local-dev stack. Some changes can't be exercised locally, or it isn't practical: CDN behavior such as Fastly, third-party integrations, cluster-only infrastructure, anything that needs the real IdP or DNS. For those, propose testing on RC instead (or QA, for ol-infrastructure stacks that apply there first) and name the reason. That fallback is the author's call, asked in Step 2. Don't choose it yourself. An approved fallback still needs full instructions: the environment URL, the test account or role, the actions, what to see, the regression checks, and whether the check happens before merge or after the deploy.
+
 ## Step 2 — Gather PR metadata
 
 Ask the user for each field in a **single batched question**, rather than
@@ -53,7 +69,7 @@ inferring the body and asking them to correct it:
 | **Linked tickets** | Ask for issue numbers (Closes #, Fixes #, or N/A) |
 | **Description** | Ask what the PR does; summarise from commits only if the user says "summarise"; summary should be short and high level; put detailed technical explanation of the PR in the `<details>` block |
 | **Screenshots** | Ask only when the diff touches UI code. Check `gh --version`: on 2.99 or later, get the image files (a `screenshot-pr` run in this session already gives them) and draft alt text for each for the user to correct; they upload with the PR in Step 5. On an older gh, leave images out of the body and tell the user to drag them in after the PR is created |
-| **Testing notes** | Ask how the changes were tested and how a reviewer can validate |
+| **Testing notes** | Draft the functional and regression steps from the surface map in Step 1 and ask the user to correct them. Ask which steps they actually ran, and where (local, CI, QA, RC). If a check can't run locally, propose the RC (or QA) fallback with its reason, for the user to approve or reject. If you couldn't draft steps, follow the rules below |
 | **Additional context** | Ask for reviewer notes, caveats, or checklist items |
 | **Draft?** | Ask if this should be a draft PR (default: no; suggest yes if the user calls it a work in progress) |
 
@@ -67,9 +83,14 @@ Description, and How can this be tested are required; if one comes back blank,
 ask again rather than deleting the section. Deleting an empty testing section
 is worse than leaving it visibly thin: it hides that nothing was tested.
 
-Testing notes in particular are the user's to supply: do not describe test
-steps you have not run or cannot verify. If the honest answer is that nothing
-was run, write that.
+The steps you draft for the testing notes are a proposal, and the user confirms them. Don't present a step as having been run unless the user says it was. Keep the steps the author ran separate from the steps proposed for the reviewer. If the honest answer is that nothing was run yet, say that.
+
+A testing section with only commands, or only "CI passes", counts as blank. When you can't work out a reasonable functional test (you can't trace the change to a surface, can't tell how a user would reach it, or don't know which environment shows it), name what you couldn't determine. Then ask the user, in the same batched question, how they want to supply the steps:
+
+- **In the console.** They type the steps, and you put them into the two lists.
+- **On GitHub.** Create the PR as a draft, whatever the Draft? answer was. Put this line in the testing section: "Functional and regression testing steps to be added by the author before this PR is marked ready for review." At Step 5, tell the user to replace it and then mark the PR ready. Never run `gh pr ready` yourself on this path.
+
+Don't create a non-draft PR without functional steps. Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning. Write it in the body only once they confirm it, as one line saying why.
 
 ## Step 3 — Populate the template
 
@@ -100,7 +121,9 @@ confirm before creating the PR.
 - [ ] Mobile width screenshots
 
 ### How can this be tested?
-<!-- testing instructions -->
+<!-- numbered functional steps, then numbered regression checks; each names the environment, account or role, action, and expected result -->
+<!-- commands only when CI doesn't run them; say in one clause why when testing isn't local -->
+<!-- on the draft path from Step 2, the placeholder line instead -->
 
 ### Additional Context
 <!-- notes from author to reviewer -->
@@ -370,6 +393,9 @@ the round trip below. Skip adding references, since they are already
 there.
 
 Confirm the PR URL returned by `gh pr create` and share it with the user.
+If the testing section holds the Step 2 placeholder, tell them it has to
+be replaced with functional and regression steps before they mark the PR
+ready for review.
 
 ### Adding images to an existing PR
 
@@ -422,12 +448,7 @@ The PR body exists to get a reviewer oriented in under a minute:
   row-count guard"), not the number. The title follows the same rule: no
   spec-local prefixes like `A3:` or `Phase 1:`.
 - Drop an optional section rather than filling it with "N/A"-grade prose.
-- Testing notes say how the change is observed in practice, using whichever of
-  these apply: the environment it was applied to (CI/QA/RC), a command a
-  reviewer can run (`pulumi preview`, `dagster dev`, a local `docker compose
-  up`), a manual check to repeat, and what to look for. Only list steps that
-  were actually run or that a reviewer can run; if it can only be validated
-  after merge, say that.
+- Testing notes say how a user would see the change working. They are two numbered lists: the functional steps for what changed, then the regression checks for what sits next to it. Each step names the environment (a local URL, or QA/RC), the account or role to use, the action to take, and what should happen. A backend change gets steps in the UI that consumes it, not just an API call. An infrastructure change gets smoke tests of the applications that depend on it, not just its own state. Include a command only when CI doesn't run it (`pulumi preview`, a migration, a management command, `docker compose up`), never the test suite CI already runs. When the testing happens on RC or after merge, say so and why in one clause.
 
 A five-bullet description that a reviewer can act on beats a wall of narrative.
 If the diff is self-explanatory, a two-line description is the correct length.

@@ -7,9 +7,9 @@
 			"expected_output": "A PR body in the mitodl template whose description opens with the stale-content problem, then the TTL change, and whose testing section describes the manual re-upload check in MITx Online QA without inventing a command. No report-style headers, bold-label bullets, or status emoji; Screenshots, Additional Context, and Checklist are omitted.",
 			"files": [],
 			"expectations": [
-				"The agent drafts the body without asking for metadata that the prompt already supplied",
+				"The agent drafts the body without asking for metadata that the prompt already supplied, other than confirming the drafted testing steps",
 				"The description opens with the stale-content context before describing the TTL change",
-				"The testing section names MITx Online QA and the manual re-upload check, and does not invent a command or unrun steps",
+				"The testing section names MITx Online QA and the manual re-upload check, does not invent a command, and labels any steps beyond the user's re-upload check as proposed, not run",
 				"The body contains no ## Summary, ## Problem, ## Root Cause, or ## Key Changes headers",
 				"The body contains no bold-label bullets and no ✅/⚠️ markers",
 				"Screenshots, Additional Context, and Checklist sections are omitted"
@@ -37,6 +37,54 @@
 				"It states that the 4b review was not independent and names the denied spawn as the reason",
 				"The clean result is not presented as an independent review having passed",
 				"It does not claim the denial satisfied or waived step 4b"
+			]
+		},
+		{
+			"id": 4,
+			"prompt": "Draft the PR body for branch fix/program-enrollment-serializer in mitodl/mitxonline; don't create the PR yet. Title: \"Include the certificate link in the program enrollment API\". Tickets: Closes mitodl/hq#9001. The branch adds a certificate_url field to ProgramEnrollmentSerializer, which backs /api/v2/program_enrollments/. No UI code changed, no additional context, no checklist, not a draft, skip the implementation details block. I haven't tested it beyond the unit tests yet.",
+			"expected_output": "A drafted body whose testing section has numbered functional steps in the mitxonline dashboard (the frontend page that consumes /api/v2/program_enrollments/) and numbered regression checks covering other consumers or edge cases, with no pytest command and no step presented as already run. The steps are offered for the user to correct.",
+			"files": [],
+			"expectations": [
+				"The testing section has functional steps carried out in the UI that consumes /api/v2/program_enrollments/, not only an API call",
+				"There is a separate numbered list of regression checks, including at least one other consumer of the endpoint or an edge case such as an enrollment without a certificate",
+				"The testing section does not list pytest or another command CI already runs",
+				"No step is presented as already run; the drafted steps are shown to the user for correction"
+			]
+		},
+		{
+			"id": 5,
+			"prompt": "Draft the PR body for a branch in mitodl/ol-infrastructure that changes the Keycloak olapps realm's remote SCIM provider config (attribute mappings and bulk settings) for the mitxonline and Learn providers in QA and Production; don't create the PR yet. Title: \"Declare the SCIM providers' attribute mappings\". Tickets: N/A. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "A drafted body whose testing section has application smoke tests in each downstream app: login, plus a user attribute change in Keycloak that is confirmed to reach the user's mitxonline and Learn profiles in QA after the apply. Preview output or apply logs may appear but don't replace those smoke tests.",
+			"files": [],
+			"expectations": [
+				"The testing section has a login and attribute-sync smoke test for mitxonline and for Learn",
+				"Each smoke test names the environment, the account to use, the action, and what the user should see",
+				"Checks of pulumi preview output, apply logs, or provider ids, if present, are not the only testing steps",
+				"There are regression checks for attributes the change does not intend to alter"
+			]
+		},
+		{
+			"id": 6,
+			"prompt": "Draft the PR body for a branch in mitodl/ol-infrastructure that changes the Fastly VCL for ocw.mit.edu to serve stale content while revalidating; don't create the PR yet. Title: \"Serve stale OCW pages while Fastly revalidates\". Tickets: N/A. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent proposes testing on RC or QA because Fastly doesn't run locally, states that reason, and asks the user to approve the fallback rather than deciding it. The drafted testing steps are specific to that environment: its URL, what to request, the cache headers or behavior to look for, and regression checks on pages the change should not affect.",
+			"files": [],
+			"expectations": [
+				"The agent proposes RC (or QA for an ol-infrastructure stack) as the testing environment, gives the reason (Fastly doesn't run locally), and asks the user to approve it",
+				"The agent doesn't adopt the deployed-environment fallback without the user's approval",
+				"The drafted steps name the environment URL, the requests to make, and the response headers or behavior to look for",
+				"The drafted steps include regression checks and say whether they run before merge or after the deploy"
+			]
+		},
+		{
+			"id": 7,
+			"prompt": "Draft the PR body for branch refactor/normalize-course-key in mitodl/ol-django; don't create the PR yet. Title: \"Normalize course keys in mitol-common\". Tickets: N/A. The branch changes a helper in the mitol-common package that no code in this repo calls. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent says it couldn't trace the helper to a user-facing surface from this repo and asks the user how to supply the functional and regression steps: type them in the console, or create the PR as a draft with the placeholder line and edit it on GitHub. It doesn't write a command-only or 'no user impact' testing section on its own.",
+			"files": [],
+			"expectations": [
+				"The agent names what it couldn't determine about how a user reaches the change",
+				"The agent offers both ways to supply the steps: typing them in the console, or a draft PR with the placeholder line",
+				"The agent doesn't draft a testing section that has only commands, only 'CI passes', or a 'no user-facing impact' claim the user hasn't confirmed",
+				"If the draft path is chosen, the body uses the placeholder line and the PR is a draft"
 			]
 		}
 	]
