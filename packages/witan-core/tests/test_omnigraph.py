@@ -1574,7 +1574,60 @@ def test_an_error_object_with_a_status_renders_as_the_http_path_does():
 
 def test_an_error_object_wins_over_stderr():
     failure = og._cli_failure('{"error": "from stdout"}', "from stderr\n")
-    assert failure == ("from stdout", '{"error": "from stdout"}')
+    assert failure == ("from stdout", '{"error": "from stdout"}', None)
+
+
+# Printed by the 0.17.1 CLI for a read of a branch whose create stopped
+# between its row and its tree, on a local format-18 store.
+_017_READ_NOT_READY_STDOUT = (
+    '{"error": "branch \'act-q/v\' is not ready: its create left no tree; '
+    'delete it and create it again", "code": "branch_not_ready", '
+    '"disposition": {"effects": "none", "action": "refresh"}}'
+)
+
+
+def test_an_error_objects_code_is_carried_with_or_without_a_status():
+    assert og._cli_failure(_017_READ_NOT_READY_STDOUT, "").code == "branch_not_ready"
+    body = '{"error": "nope", "code": "bad_request", "http_status": 400}'
+    assert og._cli_failure(body, "").code == "bad_request"
+    # A CLI write prints prose, so there is no code to carry.
+    assert og._cli_failure("", "branch 'x' already exists\n").code is None
+
+
+def test_a_cli_failure_raises_omnigraph_error_with_its_code(monkeypatch):
+    client = _client(monkeypatch)
+    _stub_run(monkeypatch, returncode=1, stderr="", stdout=_017_READ_NOT_READY_STDOUT)
+
+    with pytest.raises(og.OmnigraphError) as raised:
+        client._execute(["omnigraph", "query"], "query", is_write=False)
+    assert raised.value.code == "branch_not_ready"
+
+
+def test_an_http_failure_raises_omnigraph_error_with_its_code(monkeypatch):
+    """Measured on omnigraph-server 0.17.1 against a format-18 graph: a
+    duplicate `branch create` answers this body. Its action is `refresh`
+    under a code that is not `conflict`, so it is not retried."""
+    client = _client(monkeypatch)
+    disposition = _http.Disposition("branch_exists", "none", "refresh")
+    message = "branch 'x' already exists (HTTP 409, branch_exists)"
+    refused = og._attempt_result(
+        _http.Outcome(
+            _http.classify_status(409, message, disposition),
+            error=message,
+            status=409,
+            disposition=disposition,
+        )
+    )
+
+    with pytest.raises(og.OmnigraphError) as raised:
+        client._retry_loop(
+            lambda: refused,
+            "branch create",
+            is_write=True,
+            surface_conflict=True,
+            deadline=None,
+        )
+    assert raised.value.code == "branch_exists"
 
 
 @pytest.mark.parametrize(
@@ -1590,7 +1643,7 @@ def test_an_error_object_wins_over_stderr():
 )
 def test_stdout_that_is_not_an_error_object_never_reaches_the_classifier(stdout):
     failure = og._cli_failure(stdout, "")
-    assert failure == ("", "")
+    assert failure == ("", "", None)
     assert og._classify_cli_error(failure.classify, 1) == _http.FATAL
 
 
