@@ -144,7 +144,7 @@ def write_bindings(
     client.ensure_branch()
 
     try:
-        all_rows = client.read("bridge.gq", "all_bindings", {})
+        all_rows = client.read_view("bridge.gq", "all_bindings", {})
     except Exception:  # store may be empty or query unavailable
         # Info: an empty bridge on a fresh store is normal, but this read also
         # silently disables dedup against existing bindings, so it is worth a

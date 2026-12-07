@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from witan_code import repo as repo_module
-from witan_core.omnigraph import OmnigraphConflict
+from witan_core.omnigraph import OmnigraphConflict, OmnigraphError
 
 from .conftest import SAMPLE, requires_stack
 
@@ -198,26 +198,43 @@ def test_a_view_opened_by_two_callers_at_once_is_not_an_error(tmp_path, monkeypa
     ("exc", "listed"),
     [
         (
-            RuntimeError("omnigraph mutate failed (exit 1):\npermission denied"),
+            OmnigraphError("omnigraph mutate failed (exit 1):\npermission denied"),
             ["main"],
         ),
         # The message alone is not trusted: the branch has to actually be there.
+        # This is the CLI's shape, which carries no code.
         (
-            RuntimeError(
+            OmnigraphError(
                 "omnigraph mutate failed (exit 1):\n"
                 "branch 'feature_race' already exists"
             ),
             ["main"],
         ),
-        # What the cluster raises for the same race. 0.11 answers a duplicate
-        # create with HTTP 409, `classify_status` reads a 409 as retryable, and
-        # `ensure_branch`'s `surface_conflict=True` is what turns that into this
-        # rather than a retry budget spent re-racing. `OmnigraphConflict` is a
-        # `RuntimeError`, so the recovery clause sees both shapes the same way —
-        # and still re-lists before deciding.
+        # What a format-17 graph raises for the same race: omnigraph-server
+        # 0.17.1 answers a duplicate create with HTTP 409 code `conflict`,
+        # `classify_disposition` reads it as retryable, and `ensure_branch`'s
+        # `surface_conflict=True` is what turns that into this rather than a
+        # retry budget spent re-racing. It still re-lists before deciding.
         (
             OmnigraphConflict(
                 "branch 'feature_race' already exists (HTTP 409, conflict)"
+            ),
+            ["main"],
+        ),
+        # A format-18 graph names it, and the code is not trusted alone either.
+        (
+            OmnigraphError(
+                "omnigraph branch create failed:\n"
+                "branch 'feature_race' already exists (HTTP 409, branch_exists)",
+                code="branch_exists",
+            ),
+            ["main"],
+        ),
+        # A coded refusal is decided by its code, whatever its message says.
+        (
+            OmnigraphError(
+                "omnigraph branch create failed:\nalready exists (HTTP 403, forbidden)",
+                code="forbidden",
             ),
             ["main"],
         ),
@@ -292,6 +309,120 @@ def test_a_conflicting_create_is_retried_a_bounded_number_of_spaced_times(
         graph_module._ENSURE_BRANCH_BACKOFF_SECONDS * n
         for n in range(1, graph_module._ENSURE_BRANCH_ATTEMPTS)
     ], "retries must be spaced, not merely counted"
+
+
+def _branched_client(tmp_path, monkeypatch, *, branch="feature_race"):
+    from witan_code import config as cfg_module
+    from witan_code.graph import OmnigraphClient
+
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    return OmnigraphClient(
+        str(tmp_path / "store"), cfg_module.load().queries_dir, branch=branch
+    )
+
+
+@requires_stack
+@pytest.mark.parametrize(
+    ("listings", "raises"),
+    [
+        # The racer's create landed between this one's listing and its create.
+        ([["main"], ["main", "feature_race"]], False),
+        # A live branch above or below the name holds its Lance path. Retrying
+        # cannot change that, so it fails after ONE create, unslept.
+        ([["main", "feature_race/sub"], ["main", "feature_race/sub"]], True),
+    ],
+)
+def test_branch_exists_ends_the_loop_and_the_listing_decides(
+    tmp_path, monkeypatch, listings, raises
+):
+    """Measured on omnigraph-server 0.17.1 against a format-18 graph: a
+    duplicate create and a hierarchy overlap both answer 409 `branch_exists`."""
+    from witan_code import graph as graph_module
+
+    client = _branched_client(tmp_path, monkeypatch)
+    remaining = list(listings)
+    monkeypatch.setattr(client, "list_branches", lambda: remaining.pop(0))
+    monkeypatch.setattr(graph_module.time, "sleep", pytest.fail)
+    exists = OmnigraphError(
+        "omnigraph branch create failed:\nbranch 'feature_race' already exists "
+        "(HTTP 409, branch_exists)",
+        code="branch_exists",
+    )
+    attempts = []
+
+    def refuse(*_args, **_kwargs):
+        attempts.append(None)
+        raise exists
+
+    monkeypatch.setattr(client, "statement", refuse)
+    if raises:
+        with pytest.raises(OmnigraphError) as excinfo:
+            client.ensure_branch()
+        assert excinfo.value is exists
+    else:
+        client.ensure_branch()
+    assert len(attempts) == 1
+    assert remaining == []
+
+
+_NOT_READY = OmnigraphError(
+    "omnigraph query failed:\nbranch 'feature_race' is not ready: its create "
+    "left no tree; delete it and create it again (branch_not_ready)",
+    code="branch_not_ready",
+)
+
+
+@requires_stack
+def test_a_half_made_local_view_is_created_again_and_read(tmp_path, monkeypatch):
+    """A crash between a create's row and its tree leaves the view listed, so
+    `ensure_branch` keeps it, and refusing every read until a delete ends it.
+    On a local store this process owns the view and may delete it."""
+    client = _branched_client(tmp_path, monkeypatch)
+    calls: list[tuple] = []
+    reads = iter([_NOT_READY, [{"slug": "a"}]])
+
+    def read(*args):
+        calls.append(("read", *args))
+        result = next(reads)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(client, "read", read)
+    monkeypatch.setattr(client, "delete_branch", lambda n: calls.append(("delete", n)))
+    monkeypatch.setattr(client, "ensure_branch", lambda: calls.append(("ensure",)))
+
+    assert client.read_view("code_read.gq", "all_file_hashes", {}) == [{"slug": "a"}]
+    assert calls == [
+        ("read", "code_read.gq", "all_file_hashes", {}),
+        ("delete", "feature_race"),
+        ("ensure",),
+        ("read", "code_read.gq", "all_file_hashes", {}),
+    ]
+
+
+@requires_stack
+@pytest.mark.parametrize(
+    ("is_remote", "exc"),
+    [
+        # Cedar gives a user no `branch_delete` on a served graph; the reaper
+        # retires it there.
+        (True, _NOT_READY),
+        (False, OmnigraphError("omnigraph query failed", code="not_found")),
+    ],
+)
+def test_read_view_heals_nothing_else(tmp_path, monkeypatch, is_remote, exc):
+    client = _branched_client(tmp_path, monkeypatch)
+    client.is_remote = is_remote
+
+    def read(*_args):
+        raise exc
+
+    monkeypatch.setattr(client, "read", read)
+    monkeypatch.setattr(client, "delete_branch", pytest.fail)
+    with pytest.raises(OmnigraphError) as excinfo:
+        client.read_view("code_read.gq", "all_file_hashes", {})
+    assert excinfo.value is exc
 
 
 @requires_stack

@@ -389,6 +389,12 @@ class RemoteStoreClient:
             view=self.branch,
         )
 
+    def read_view(self, query_file: str, query_name: str, params: dict) -> list[dict]:
+        # No healing from here: a half-made view needs a `branch delete`,
+        # which on a shared graph is the reaper's alone (see
+        # `OmnigraphClient.read_view`).
+        return self.read(query_file, query_name, params)
+
     def change(
         self,
         query_file: str,

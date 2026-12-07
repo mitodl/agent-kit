@@ -1322,8 +1322,12 @@ def _print_reap_report(report, *, idle: float) -> None:
     deleted = set(report.deleted)
     for age in report.stale:
         verb = "reaped" if age.view in deleted else "stale "
-        days = age.idle_days(report.now)
-        print(f"  {verb} {age.view} (owner {age.owner or 'nobody'}, idle {days:.1f}d)")
+        why = (
+            f"left half made, {age.torn}"
+            if age.torn is not None
+            else f"idle {age.idle_days(report.now):.1f}d"
+        )
+        print(f"  {verb} {age.view} (owner {age.owner or 'nobody'}, {why})")
     for view, err in report.failed:
         print(f"  FAILED {view}: {err}")
 

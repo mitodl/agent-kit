@@ -622,7 +622,7 @@ def index_paths(
     # find rows for files that are no longer part of the repo.
     existing: dict[str, _StoredFile] = {}
     with _write_phase("existing-hash read", stats):
-        for row in client.read("code_read.gq", "all_file_hashes", {}):
+        for row in client.read_view("code_read.gq", "all_file_hashes", {}):
             existing[row["slug"]] = _StoredFile(
                 row.get("content_hash"), row.get("index_version")
             )
