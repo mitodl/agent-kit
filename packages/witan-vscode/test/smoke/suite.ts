@@ -66,8 +66,16 @@ function agentRuns(smoke: Smoke): Array<{
 		);
 }
 
-async function sectionSlugs(api: WitanApi, label: string): Promise<string[]> {
-	api.tree.refresh();
+/** A section's task slugs, refreshed first unless `cached`: the tree as the
+ * view would draw it now, without forcing a reload. */
+async function sectionSlugs(
+	api: WitanApi,
+	label: string,
+	cached = false,
+): Promise<string[]> {
+	if (!cached) {
+		api.tree.refresh();
+	}
 	const sections = await api.tree.getChildren();
 	const section = sections.find(
 		(s: WorkNode): s is SectionNode => "rows" in s && s.label === label,
@@ -326,10 +334,20 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 		[
 			"the witan output has no errors and no message bodies after start, hover and CodeLens",
 			async (_api, smoke) => {
-				const log = await until("the server's startup line", () => {
-					const text = witanLog(smoke);
-					return text.includes("witan: plugins") ? text : undefined;
-				});
+				await until("the server's startup line", () =>
+					witanLog(smoke).includes("witan: plugins") ? true : undefined,
+				);
+				// Server stderr reaches the log on its own pipe, after the responses
+				// the checks above waited for: read once it has stopped growing.
+				let log = witanLog(smoke);
+				for (;;) {
+					await sleep(1000);
+					const now = witanLog(smoke);
+					if (now === log) {
+						break;
+					}
+					log = now;
+				}
 				// The one error the suite causes on purpose: the failed launch above.
 				const errors = log
 					.split("\n")
@@ -468,8 +486,10 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 		[
 			"the scope picker switches the tree",
 			async (api, smoke) => {
+				// After a pick the tree is read as cached: the pick itself has to
+				// have reloaded it, or the previous scope's rows are still there.
 				const readyLists = async (listed: string[], absent: string[]) => {
-					const slugs = await sectionSlugs(api, "Ready");
+					const slugs = await sectionSlugs(api, "Ready", true);
 					const scope = JSON.stringify(api.tree.scope);
 					for (const slug of listed) {
 						assert.ok(
@@ -483,6 +503,7 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 				};
 				const { failTask, waveBase, unfiledTask, otherTask } = smoke;
 				// The default: this repo only.
+				api.tree.refresh();
 				await readyLists([failTask, waveBase], [unfiledTask, otherTask]);
 
 				await pickScope(1);
@@ -528,6 +549,14 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 						"server.command",
 						command,
 						vscode.ConfigurationTarget.Global,
+					);
+					// That restarts the server again; let it come up before VS Code
+					// shuts down, so no restart is left half done.
+					await until("the restored server", () =>
+						api.request("witan.status", {}).then(
+							() => true,
+							() => undefined,
+						),
 					);
 				}
 			},

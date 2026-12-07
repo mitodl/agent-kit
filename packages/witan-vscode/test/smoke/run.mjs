@@ -179,11 +179,15 @@ const symbolTask = create("Smoke symbol", [
 // another repo. The unfiled one is created outside every checkout, so no repo
 // is detected: `work` is inside this one.
 const outside = fs.mkdtempSync(path.join(os.tmpdir(), "witan-smoke-"));
-const unfiledTask = created(
-	["task", "create", "--title", "Smoke unfiled"],
-	outside,
-);
-fs.rmSync(outside, { recursive: true });
+let unfiledTask;
+try {
+	unfiledTask = created(
+		["task", "create", "--title", "Smoke unfiled"],
+		outside,
+	);
+} finally {
+	fs.rmSync(outside, { recursive: true });
+}
 const otherTask = created([
 	"task",
 	"create",
