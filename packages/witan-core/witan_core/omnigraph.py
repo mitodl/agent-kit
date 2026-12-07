@@ -3232,11 +3232,12 @@ class OmnigraphClient:
         except OmnigraphConflict as exc:
             raise ConditionFailed(exc) from exc
         except RuntimeError as exc:
-            # Exactly RuntimeError: every subclass (unavailable, contention,
-            # indeterminate, queue full) is a condition of the
+            # Exactly the retry loop's generic failure (OmnigraphError, or a
+            # bare RuntimeError): every other subclass (unavailable,
+            # contention, indeterminate, queue full) is a condition of the
             # graph, not of one caller's statements, and replaying cannot help.
             last = attempts[-1] if attempts else None
-            if type(exc) is not RuntimeError or last is None:
+            if type(exc) not in (RuntimeError, OmnigraphError) or last is None:
                 raise
             if last.kind == _http.ACTOR_MISMATCH:
                 # Also a 412, and every member's: they share the token that
