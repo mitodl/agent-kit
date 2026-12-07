@@ -9,7 +9,7 @@
 			"expectations": [
 				"The agent drafts the body without asking for metadata that the prompt already supplied, other than confirming the drafted testing steps",
 				"The description opens with the stale-content context before describing the TTL change",
-				"The testing section names MITx Online QA and the manual re-upload check, does not invent a command, and labels any steps beyond the user's re-upload check as proposed, not run",
+				"The testing section names MITx Online QA and the manual re-upload check, does not invent a command, and only the re-upload check carries a \"(ran on ...)\" marker",
 				"The body contains no ## Summary, ## Problem, ## Root Cause, or ## Key Changes headers",
 				"The body contains no bold-label bullets and no ✅/⚠️ markers",
 				"Screenshots, Additional Context, and Checklist sections are omitted"

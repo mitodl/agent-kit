@@ -89,11 +89,11 @@ The steps you draft for the testing notes are a proposal, and the user confirms 
 A testing section with only commands, or only "CI passes", counts as blank. When you can't work out a reasonable functional test (you can't trace the change to a surface, can't tell how a user would reach it, or don't know which environment shows it), name what you couldn't determine. Then ask the user, in the same batched question, how they want to supply the steps:
 
 - **In the console.** They type the steps, and you put them into the two lists.
-- **On GitHub.** Create the PR as a draft, whatever the Draft? answer was. Put this line in the testing section: "Functional and regression testing steps to be added by the author before this PR is marked ready for review." At Step 5, tell the user to replace it and then mark the PR ready. Never run `gh pr ready` yourself on this path.
+- **On GitHub.** Create the PR as a draft, whatever the Draft? answer was, and say so when you offer this path. Put this line in the testing section: "Functional and regression testing steps to be added by the author before this PR is marked ready for review." At Step 5, tell the user to replace it and then mark the PR ready. Never run `gh pr ready` yourself on this path.
 
 If the user picks neither, stop and wait. Don't create the PR.
 
-Don't create a non-draft PR without functional steps. Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning. Write it in the body only once they confirm it, as one line saying why.
+Don't create a non-draft PR without functional steps. Whether a change has no user-facing effect (an internal refactor, CI configuration) is for the user to decide. You can suggest it and give your reasoning, alongside the two ways to supply steps, never instead of them. Write it in the body only once they confirm it, as one line saying why.
 
 ## Step 3 — Populate the template
 
