@@ -605,8 +605,8 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
     main's bindings for this repo. The repo's own view is healthy, so its
     hashes skip `client.ts` as unchanged; the run must re-parse it anyway, or
     the view keeps main's endpoint for it on every later run too. A run that
-    deletes a half-made view and then fails to write leaves the next run the
-    same answer."""
+    deletes a half-made view and then fails to write leaves a view without its
+    `ViewComplete` row, which gives the next run the same answer."""
     from witan_code import config as cfg_module
     from witan_code import indexer
     from witan_code.graph import OmnigraphClient
@@ -663,9 +663,8 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
             m.setattr(OmnigraphClient, "load", load)
             stats = indexer.index_path(base, config=cfg)
         assert stats.bridge_failed
-        assert (
-            view not in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
-        )
+        # Forked again but never finished: present, without its ViewComplete.
+        assert view in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
 
     indexer.index_path(base, config=cfg)
 

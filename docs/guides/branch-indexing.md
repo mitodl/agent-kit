@@ -297,6 +297,16 @@ branches for exactly this write path (witan `docs/adr/0006` D4). The CLI
 (`witan code deps`/`stitch`/`symbols`) does not yet follow this — it always
 reads bridge `main`.
 
+A branch's runs skip files whose content hash the repo view already holds, so
+they trust the bridge view to still hold what those files wrote. A bridge view
+that was reaped, or that a run forked from `main` again and then failed to
+load, breaks that trust: it holds `main`'s rows for the skipped files. Every
+branch write therefore ends its load with a `ViewComplete` row keyed by the
+view's name, which bridge `main` never holds. Under a repo view that already
+existed, a bridge view that is missing or lacks its row makes the run re-parse
+the whole checkout (`bridge.view_lost`). The row is the only signal on a
+served graph, where a user cannot delete the unfinished view.
+
 ## Linking code branches to projects and tasks (witan graph)
 
 Branch-aware stores answer "what does branch B look like"; the

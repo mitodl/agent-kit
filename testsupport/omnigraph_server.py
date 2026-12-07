@@ -9,6 +9,7 @@ set, as it is in CI.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -82,15 +83,22 @@ def omnigraph_server_bin(request) -> str | None:
 
 @contextmanager
 def serve(
-    workdir: Path, schema: Path, graph_id: str, server_bin: str | None = None
+    workdir: Path,
+    schema: Path,
+    graph_id: str,
+    server_bin: str | None = None,
+    *,
+    more_graphs: dict[str, Path] | None = None,
 ) -> Iterator[str]:
-    """Apply a one-graph cluster under ``workdir`` and serve it unauthenticated.
+    """Apply a cluster under ``workdir`` and serve it unauthenticated.
 
     :param workdir: an empty directory for the cluster and the server log.
     :param schema: the ``.pg`` schema the graph is applied with.
     :param graph_id: the id the graph is served under.
     :param server_bin: the ``omnigraph-server`` to run, :data:`SERVER_BIN`
         when not given. Its sibling ``omnigraph`` applies the cluster.
+    :param more_graphs: further graphs to serve beside it, by id, each with
+        its schema (e.g. a repo's code graph and the bridge graph together).
     :returns: the server's base URL, once ``/readyz`` answers 200. ``/healthz``
         answers while the graph is still loading, and a graph-scoped request in
         that window gets 503 ``graph_unavailable``, which a test's own raw
@@ -99,10 +107,12 @@ def serve(
     """
     cluster = workdir / "cluster"
     cluster.mkdir()
-    shutil.copy(schema, cluster / "schema.pg")
-    (cluster / "cluster.yaml").write_text(
-        f"version: 1\ngraphs:\n  {graph_id}:\n    schema: schema.pg\n"
-    )
+    graphs = {}
+    for gid, pg in {graph_id: schema, **(more_graphs or {})}.items():
+        shutil.copy(pg, cluster / f"{gid}.pg")
+        graphs[gid] = {"schema": f"{gid}.pg"}
+    # JSON is YAML.
+    (cluster / "cluster.yaml").write_text(json.dumps({"version": 1, "graphs": graphs}))
     # 0.14 takes the root as `--target` (`--config` is the source only), and
     # its force-unlock takes no `--config`. Before 0.14 the root is the config
     # directory itself.

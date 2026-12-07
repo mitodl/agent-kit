@@ -914,10 +914,6 @@ def index_paths(
         stats.errors += 1
         stats.bridge_failed = True
         logger.exception("witan.code.index.bridge_failed", repo=slug, error=str(exc))
-        if bridge_lost:
-            # The view `write_bindings` forked from main may hold only part of
-            # this run's bindings. Gone, it makes the next run full again.
-            bridge_module.drop_view(cfg, slug, branch=git_branch, actor=actor)
 
     return stats
 
