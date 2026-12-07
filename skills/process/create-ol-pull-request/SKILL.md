@@ -46,7 +46,7 @@ gh pr view --json url,title,state 2>/dev/null
 
 The testing section has to tell a reviewer how to check the change the way a user meets it, and how to check that nothing next to it broke. CI already runs the test suite. What it can't tell anyone is whether the page, the login, or the sync still works. So before drafting anything, trace each changed behavior out to where a user meets it:
 
-- Changed functions -> the endpoints, tasks, management commands, or pages that call them -> the UI screens and flows that call those endpoints. Follow this into frontends in other mitodl repos too: a `mitxonline` API change shows up in its frontend, and a `mit-learn` API change in Learn's. Use a code graph's cross-repo consumer lookup when one is available. Otherwise search the consuming repos for the route or endpoint path.
+- Changed functions -> the endpoints, tasks, management commands, or pages that call them -> the UI screens and flows that call those endpoints. Follow this into other mitodl repos too, using "Find consumers in other repos" below: a `mitxonline` API change can break the mit-learn frontend without anything in mitxonline saying so.
 - Infrastructure and config changes (Pulumi, Helm, Keycloak, the API gateway, IAM, DNS, the CDN, secrets) reach users through the applications that depend on them. Map each changed resource to those applications and the flows that use it: login, account creation and profile sync, enrollment, checkout, uploads, email, embeds.
 
 Record two lists:
@@ -57,6 +57,42 @@ Record two lists:
 For infrastructure, checks of the infrastructure's own state (`pulumi preview` output, apply logs, a resource id, a config export) prove the resource matches its declaration. They don't prove the applications still work. List them next to the application smoke tests, never in place of them. [mitodl/ol-infrastructure#6555](https://github.com/mitodl/ol-infrastructure/pull/6555) declared the Production SCIM providers, and its testing section checked only preview output, apply logs, and provider ids. Applying it dropped mitxonline's `fullName` mapping, so Keycloak stopped sending users' full names to mitxonline until [#7371](https://github.com/mitodl/ol-infrastructure/pull/7371) restored it. The smoke test that would have caught it: after the apply, change a test user's name in Keycloak (or sign up a new user) and confirm it shows on that user's mitxonline profile, and check Learn's mapped attributes the same way. An identity-provider change always gets a login and attribute-sync check in each downstream app.
 
 Decide where each check runs. The default is local: `docker compose up`, or the repo's local-dev stack. Some changes can't be exercised locally, or it isn't practical: CDN behavior such as Fastly, third-party integrations, cluster-only infrastructure, anything that needs the real IdP or DNS. For those, propose testing on RC instead (or QA, for ol-infrastructure stacks that apply there first) and name the reason. That fallback is the author's call, asked in Step 2. Don't choose it yourself. An approved fallback still needs full instructions: the environment URL, the test account or role, the actions, what to see, the regression checks, and whether the check happens before merge or after the deploy.
+
+#### Find consumers in other repos
+
+The repo being changed rarely records who calls it, so look it up. Use these sources in order, and check each one against the others:
+
+1. **The witan code graph, when it's available.** It's the preferred source:
+   - `code_repo_dependencies(repo=<this repo>)` lists the repos that consume this one or that it consumes.
+   - `code_interface_consumers` finds who uses each changed endpoint, env var, or package.
+   - `code_cross_repo_impact` finds who is coupled to each changed symbol.
+
+   The graph only matches literal paths. A call made through a generated API client doesn't show up yet, so step 3 still applies.
+
+2. **The architecture map.** `mitodl/platform-engineering-site` keeps a curated C4 model per system (published under System Architecture at <https://engineering.ol.mit.edu>). Read the changed system's model with:
+
+   ```bash
+   gh api repos/mitodl/platform-engineering-site/contents/architecture_maps/models/<system>.yaml \
+     -H 'Accept: application/vnd.github.raw'
+   ```
+
+   Its `flows` list each peer system, sync or async, along with the data or endpoint each flow carries. That includes what the graph can't see: ETL pulls, Celery tasks, SCIM, and webhooks. If there's no model for the system, say so and go on.
+
+3. **Fill what both miss**, or do all of the tracing this way when there's no graph:
+   - **Generated OpenAPI clients** (`@mitodl/<app>-api-axios`). Find the changed path's `operationId` in the provider's `openapi/specs/v*.yaml`. Its camelCase form is the client method. Search the consumer for that method and follow it through hooks to the screens. For example, mitxonline's `/api/v3/program_enrollments/` has `operationId: v3_program_enrollments_list`. mit-learn calls it as `v3ProgramEnrollmentsList` in `frontends/api/src/mitxonline/hooks/enrollment/queries.ts`, and that feeds the Learn dashboard. A search for the path finds only a test file.
+   - **Server-to-server** (ETL, sync tasks, SCIM, webhooks). Search the consumer repos, and ol-infrastructure's `src/ol_infrastructure/applications/*/Pulumi.*.yaml`, for env vars that hold the app's base URL (e.g. `MITX_ONLINE_COURSES_API_URL`, `MITXONLINE_URL`). Follow where each one is read.
+   - **Literal paths with no graph.** Search the consumer repos for the route.
+
+   Trace data the app pushes out (SCIM, webhooks, events) the same way, toward its receivers.
+
+When the sources disagree, settle it from the code, and tell the user about each flow that only one source has:
+
+- a call in code that the map lacks is a map gap
+- a flow in the map that the graph lacks is a graph gap
+
+Give the evidence for each: the `file:line` of the call, or the model's flow `id`. Every confirmed flow goes on the surface map. Don't edit platform-engineering-site or witan-code from here; fixing those is separate work.
+
+A consumer repo you can't read (not checked out, not indexed) still goes on the map, marked unexamined. Ask the author about its screens in Step 2. Don't drop it.
 
 ## Step 2 — Gather PR metadata
 
