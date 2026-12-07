@@ -48,6 +48,11 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
+      - name: Test the image check
+        # Before the build, so a parser change fails without waiting on it and
+        # can't pass on this one image alone.
+        run: uv run --no-project --with cyclopts==5.0.0 python -m unittest discover -s tests/bin -p test_check_omnigraph_image.py
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build the image
@@ -61,11 +66,8 @@ jobs:
       - name: Check the image against its own binaries
         # The labels are checked against witan-core and the runner's CLI
         # elsewhere; this is the one place the server binary the pod runs is
-        # read. Unit tests first, so a parser change can't pass on this image
-        # alone.
-        run: |
-          uv run --no-project --with cyclopts==5.0.0 python -m unittest discover -s tests/bin -p test_check_omnigraph_image.py
-          bin/check_omnigraph_image.py omnigraph-server:qualify
+        # read.
+        run: bin/check_omnigraph_image.py omnigraph-server:qualify
 
       - name: Run the CLI from the image
         # The qualification drives the image's own /usr/local/bin/omnigraph,

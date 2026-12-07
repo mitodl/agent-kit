@@ -102,6 +102,10 @@ class Problems(unittest.TestCase):
         [found] = coi.problems(labels, SERVER_0171, CLI_0171)
         self.assertIn(f"no {coi.HTTP_API_CONTRACT} label", found)
 
+    def test_an_unreadable_report_names_its_command(self):
+        with self.assertRaisesRegex(ValueError, "`omnigraph version`"):
+            coi.problems(LABELS_0171, SERVER_0171, "omnigraph 0.17.1\n")
+
     def test_the_version_label_is_not_held_to_the_binary(self):
         labels = {**LABELS_0171, "org.opencontainers.image.version": "0.17.0"}
         self.assertEqual(coi.problems(labels, SERVER_0171, CLI_0171), [])

@@ -60,7 +60,8 @@ def parse_report(text: str) -> dict[str, str]:
     :returns: ``version`` plus one entry per field line.
     :rtype: dict[str, str]
     :raises ValueError: when ``internal-schema`` or ``http-contract`` is
-        missing or unreadable, which is what a pre-0.17 server prints.
+        missing or unreadable. A pre-0.17 ``omnigraph-server --version`` and
+        the CLI's ``--version`` print only the first line.
     """
     lines = text.strip().splitlines()
     if not lines or " " not in lines[0]:
@@ -71,15 +72,21 @@ def parse_report(text: str) -> dict[str, str]:
         fields[key] = value
     for key in ("internal-schema", "http-contract"):
         if key not in fields:
-            raise ValueError(
-                f"no {key} line in the report (omnigraph-server added it in 0.17):\n{text}"
-            )
+            raise ValueError(f"no {key} line in the report:\n{text}")
     if _SCHEMA.fullmatch(fields["internal-schema"]) is None:
         raise ValueError(
             f"internal-schema {fields['internal-schema']!r} is not "
             "'<writes> (serves v<lowest> to v<highest>)'"
         )
     return fields
+
+
+def _parse(command: str, text: str) -> dict[str, str]:
+    """:func:`parse_report`, with ``command`` named in its error."""
+    try:
+        return parse_report(text)
+    except ValueError as exc:
+        raise ValueError(f"`{command}`: {exc}") from exc
 
 
 def problems(labels: dict[str, str], server: str, cli: str) -> list[str]:
@@ -90,9 +97,10 @@ def problems(labels: dict[str, str], server: str, cli: str) -> list[str]:
     :param cli: what ``omnigraph version`` printed in the image.
     :returns: one message per problem; empty when everything agrees.
     :rtype: list[str]
-    :raises ValueError: when either report can't be read.
+    :raises ValueError: when either report can't be read, naming which.
     """
-    served, beside = parse_report(server), parse_report(cli)
+    served = _parse("omnigraph-server --version", server)
+    beside = _parse("omnigraph version", cli)
     found = [
         f"omnigraph-server reports {key} {served.get(key)!r}, but the image's "
         f"omnigraph reports {beside.get(key)!r}."
