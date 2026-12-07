@@ -8,6 +8,83 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.56.0] - 2026-12-07
+
+### Added
+
+- `witan lock run <name> -- <cmd>` runs a command under a host-local named
+  lock, so parallel workers on one machine take turns at a shared resource
+  (e.g. a repo's Docker test stack). The lock is an exclusive file lock under
+  `${XDG_STATE_HOME:-~/.local/state}/witan/locks`, released by the kernel when
+  its holders exit however they exit. On POSIX the command inherits the lock,
+  as with `flock(1)`, so killing only witan, or a command exiting while a
+  process it started keeps running, leaves the lock held until that process
+  exits. On Windows the command does not inherit it, so killing only witan
+  frees the lock while the command may still be running. The command's exit
+  code passes through, and SIGINT, SIGTERM and SIGHUP are forwarded to it,
+  except that while witan is in the terminal's foreground process group a
+  SIGINT is taken as a Ctrl-C the command already got and is not forwarded, so
+  a runner should stop it with SIGTERM. `--timeout` gives up after that many
+  seconds with exit code 75 without running the command.
+
+- `$WITAN_SESSION_ID` is read ahead of `$CLAUDE_SESSION_ID`, `$PI_SESSION_ID`
+  and `$CODEX_SESSION_ID` for a task claim's holder and the CLI proxy's
+  `session_id`. A runner sets one per worker slot, so parallel workers under
+  one author get distinct claim holders on any harness, including Copilot and
+  OpenCode, which export no id of their own. The parked workflow-session
+  handle reads it last, after the harness ids, so the Stop hook and the Pi and
+  Codex checkpoints still find a handle keyed by the harness id. The MCP
+  instructions and the `witan-task` skill say to pass it on claims when set. A
+  launch spec's `unset_env` now lists it, and the launcher strips an inherited
+  one before it claims.
+
+- `WorkflowSession` records fan-out sessions: `task_slug`, `runner`, `harness`, `mode` (`oneshot`, `resume`, `live`), `harness_session_ref`, `host` and `cwd` (where the harness keeps that session, which a resume needs), `state` (`starting`, `running`, `exited`, `crashed`, `cancelled`), `event_log` (the path of the host-local JSONL log, not its content, secret-scanned since it may be a presigned URI) and `attach_endpoint` (no setter until live sessions exist), all optional. `workflow_session_start` takes them, the new `workflow_session_update` changes a running session's state, harness session ref and event log, and `workflow_session_end` takes a final `state`. A session ended without one keeps the state its runner recorded, so a Stop hook that closes the session first does not wipe it.
+- `workflow_session_list(task_slug=...)` and `witan session list --task <tk-slug>` list the sessions that worked a task, with their runner, harness and state.
+
+- `task_record_outcome` (and `witan task outcome`) records how a claimed
+  attempt ended: `ready_for_review` with the branch, commits and acceptance
+  check output, `needs_human` with the question, or `cannot_proceed` with the
+  reason. Only the claim's holder may record it (the exact session, since
+  fan-out workers are one person in several sessions), `force` overrides, and
+  it ends the claim. The holder and time are kept as `outcome_set_by` and
+  `outcome_set_at`. `task_get` and `witan task show` return the outcome, and
+  task listings carry `outcome`.
+
+- `witan.harness`: the adapter layer fan-out runners will start workers
+  through. `ClaudeAdapter` (`claude -p --output-format stream-json`) and
+  `PiAdapter` (`pi -p --mode json`) start a session in a worktree, report the
+  harness session id as a `SessionRef`, and resume it on the same host. Each
+  normalizes its harness's output into ACP v1 session updates and appends
+  them to a per-session JSONL event log, with witan's fields under `_meta`.
+
+### Changed
+
+- A task carrying an outcome waits on a person: `task_ready` and the context
+  hook leave it out, and `task_claim` refuses it (`reason: "outcome"`) unless
+  forced. `task_release` requeues it and clears the outcome (`cleared_outcome`
+  names it), except when releasing to `closed`. A claim or a reopen from
+  `closed` clears it too; `task_close` keeps it. A task write queued in the
+  journal before an outcome was recorded replays as a comment instead of
+  clearing it, including an outcome recorded between replay's read and the
+  write: `task_release` and `task_update` take `if_no_outcome_since` and
+  refuse (`reason: "outcome_recorded"`) when an outcome landed at or after it.
+
+- The `witan` and `omnigraph-server` images bake omnigraph 0.17.1 and label
+  storage format 18 (`edu.mit.ol.omnigraph.internal-schema`), still serving
+  from 14. Deployed graphs keep their format: 0.17 never stamps an existing
+  graph 18, and `omnigraph upgrade` converts only standalone graphs. A graph a
+  0.17 `cluster apply` creates is born at 18, which a 0.16 image cannot open,
+  so rolling back to 0.16 after one is created strands it. The HTTP contract
+  stays 0.14, and upstream requires the bundled CLI and the server to move
+  together. Under 0.17.1 a graph the caller holds no permission on answers
+  403, not 0.17.0's 404, so witan-code still reports a policy gap as an
+  unreadable graph rather than a missing one.
+
+### Notes
+
+- The `Task` schema gains seven optional `outcome*` properties. A deployed
+  graph needs the schema applied before the image that writes them.
+
 ## [0.55.0] - 2026-11-25
 
 ### Added
