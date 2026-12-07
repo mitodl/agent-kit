@@ -109,7 +109,13 @@ So the export binary is 0.17.1. Two ways to get there:
   since 0.13, per the 0.14 spec's "witan stops using the CLI against a
   deployed server") before scaling it down. No dependency on 0.17.1, but the
   Job would export while omnigraph-server still serves, and the Job's export
-  step would change from a CLI call to HTTP.
+  step would change from a CLI call to HTTP. omnigraph-server is then the one
+  writer left running, so (b) needs its own quiesce: witan-server at zero, the
+  maintenance window and witan CronJobs suspended, and the migrations Job held
+  back, all before the export, with omnigraph-server scaled to zero after it
+  and before the bootstrap. Arming the migration can't provide that order,
+  because arming is what scales omnigraph-server to zero (see "Writers stop
+  for the window" below), so (b) would add a second arming step.
 
 I recommend (a). The 0.17.1 pin is already in flight, and its export is a CLI
 call in the Job's own pod against a stopped server, so it needs only the
@@ -358,7 +364,9 @@ fails.
   (`journal.py:54-57`), which doesn't change. So the entries land on the new
   root.
 
-Decided: the export runs only after both servers are at zero, and clients
+Decided: the export runs only after both servers are at zero (the HTTP export
+fallback in the first decision is the one exception, and it stops every other
+writer first), and clients
 journal the task writes the journal covers. Memory writes, claims and agents'
 direct MCP writes fail fast and are redone after the window, so the window is
 announced. `writers_frozen` is an omnigraph stack output, so omnigraph-server
