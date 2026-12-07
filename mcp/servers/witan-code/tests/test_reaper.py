@@ -620,6 +620,7 @@ def test_the_report_says_why_a_half_made_view_was_reaped(capsys):
     )
     _print_reap_report(report, idle=14)
     out = capsys.readouterr().out
+    assert "code-x: 2 view(s), 1 idle ≥14d, 1 left half made" in out
     assert (
         "reaped act-alice/torn (owner act-alice, left half made, branch_not_ready)"
         in out

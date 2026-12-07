@@ -378,12 +378,30 @@ def test_a_half_made_local_view_is_created_again_and_read(tmp_path, monkeypatch)
     `ensure_branch` keeps it, and refusing every read until a delete ends it.
     On a local store this process owns the view and may delete it."""
     client = _branched_client(tmp_path, monkeypatch)
+    calls = _script_reads(monkeypatch, client, [_NOT_READY, _NOT_READY, ROWS])
+
+    assert client.read_view(*READ) == ROWS
+    assert calls == [
+        ("read", *READ),
+        ("read", *READ),
+        ("delete", "feature_race"),
+        ("ensure",),
+        ("read", *READ),
+    ]
+
+
+READ = ("code_read.gq", "all_file_hashes", {})
+ROWS = [{"slug": "a"}]
+
+
+def _script_reads(monkeypatch, client, results):
+    """Stub ``read`` to answer ``results`` in turn, and record every call."""
     calls: list[tuple] = []
-    reads = iter([_NOT_READY, [{"slug": "a"}]])
+    answers = iter(results)
 
     def read(*args):
         calls.append(("read", *args))
-        result = next(reads)
+        result = next(answers)
         if isinstance(result, Exception):
             raise result
         return result
@@ -391,14 +409,35 @@ def test_a_half_made_local_view_is_created_again_and_read(tmp_path, monkeypatch)
     monkeypatch.setattr(client, "read", read)
     monkeypatch.setattr(client, "delete_branch", lambda n: calls.append(("delete", n)))
     monkeypatch.setattr(client, "ensure_branch", lambda: calls.append(("ensure",)))
+    return calls
 
-    assert client.read_view("code_read.gq", "all_file_hashes", {}) == [{"slug": "a"}]
-    assert calls == [
-        ("read", "code_read.gq", "all_file_hashes", {}),
-        ("delete", "feature_race"),
-        ("ensure",),
-        ("read", "code_read.gq", "all_file_hashes", {}),
-    ]
+
+@requires_stack
+def test_a_view_whose_create_finished_meanwhile_is_not_deleted(tmp_path, monkeypatch):
+    """The second read runs under the write lock another process's create
+    holds until its tree is written, so a create that was only in flight
+    reads normally there."""
+    client = _branched_client(tmp_path, monkeypatch)
+    calls = _script_reads(monkeypatch, client, [_NOT_READY, ROWS])
+
+    assert client.read_view(*READ) == ROWS
+    assert [c[0] for c in calls] == ["read", "read"]
+
+
+@requires_stack
+def test_a_failed_heal_carries_the_refusal_that_started_it(tmp_path, monkeypatch):
+    client = _branched_client(tmp_path, monkeypatch)
+    _script_reads(monkeypatch, client, [_NOT_READY, _NOT_READY])
+    denied = OmnigraphError("omnigraph branch delete failed", code="forbidden")
+
+    def refuse(_name):
+        raise denied
+
+    monkeypatch.setattr(client, "delete_branch", refuse)
+    with pytest.raises(OmnigraphError) as excinfo:
+        client.read_view(*READ)
+    assert excinfo.value is denied
+    assert excinfo.value.__context__ is _NOT_READY
 
 
 @requires_stack

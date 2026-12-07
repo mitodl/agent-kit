@@ -35,9 +35,9 @@ size — so age comes from the commit log
   shared graph (see Authority below), so without this nothing would, and its
   refused ``commit list`` would abort every survey of the graph it is on.
   It has no idle clock to wait on either: that refusal is where the clock
-  would come from. Deleting one whose create is still in flight costs a view
-  the indexer's next ``load --from main`` forks again, and that window is a
-  single create's.
+  would come from. If a create still in flight can read as half made (not
+  established either way), deleting it fails the index run that created it,
+  and the next run creates the view again; the window is a single create's.
 - **Idleness is not abandonment.** A branch parked for a month and then picked
   back up loses its view, not its work; the next index rebuilds it from the
   checkout. Views are re-derivable caches — that is what makes deletion, rather

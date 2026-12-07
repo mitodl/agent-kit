@@ -1316,8 +1316,11 @@ def reap_views(
 
 
 def _print_reap_report(report, *, idle: float) -> None:
+    torn = sum(age.torn is not None for age in report.stale)
     print(
-        f"{report.graph}: {report.scanned} view(s), {len(report.stale)} idle ≥{idle:g}d"
+        f"{report.graph}: {report.scanned} view(s), "
+        f"{len(report.stale) - torn} idle ≥{idle:g}d"
+        + (f", {torn} left half made" if torn else "")
     )
     deleted = set(report.deleted)
     for age in report.stale:

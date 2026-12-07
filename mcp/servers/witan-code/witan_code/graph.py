@@ -486,6 +486,11 @@ class OmnigraphClient(_BaseOmnigraphClient):
         nothing: a view is a re-derivable cache that the index under way is
         about to rebuild.
 
+        The delete runs under the store's write lock, after a second read
+        still finds the view half made. Another process's ``branch create``
+        holds that lock until its tree is written, so a create that was only
+        in flight when the first read ran is never mistaken for a torn one.
+
         Against a server it re-raises. Cedar gives a user no ``branch_delete``
         (policy/code-graph.policy.yaml), so the reaper retires the view on its
         next sweep (:mod:`witan_code.reaper`).
@@ -495,14 +500,22 @@ class OmnigraphClient(_BaseOmnigraphClient):
         except OmnigraphError as exc:
             if self.branch is None or self.is_remote or not is_torn_branch(exc):
                 raise
-            _log.warning(
-                "view %s of %s was left half made (%s); creating it again",
-                self.branch,
-                self,
-                exc.code,
-            )
-        self.delete_branch(self.branch)
-        self.ensure_branch()
+        with self.hold_write_lock():
+            try:
+                return self.read(query_file, query_name, params)
+            except OmnigraphError as exc:
+                if not is_torn_branch(exc):
+                    raise
+                _log.warning(
+                    "view %s of %s was left half made (%s); creating it again",
+                    self.branch,
+                    self,
+                    exc.code,
+                )
+                # Inside the handler, so a failed delete or create carries the
+                # refusal that started it.
+                self.delete_branch(self.branch)
+                self.ensure_branch()
         return self.read(query_file, query_name, params)
 
     def branch_last_write(self, name: str) -> float | None:
