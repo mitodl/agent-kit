@@ -10,7 +10,13 @@ import type { Relayed } from "../../src/board";
 import type { WitanApi } from "../../src/extension";
 // Types only: the suite is its own bundle, so the extension's node classes
 // are not the ones `instanceof` would see here.
-import type { SectionNode, TaskNode, WorkNode } from "../../src/tree";
+import type {
+	ProjectNode,
+	SectionNode,
+	TaskNode,
+	WaveNode,
+	WorkNode,
+} from "../../src/tree";
 
 interface Smoke {
 	repo: string;
@@ -21,6 +27,12 @@ interface Smoke {
 	symbolTask: string;
 	project: string;
 	symbol: string;
+	unfiledTask: string;
+	otherTask: string;
+	waveBase: string;
+	waveNext: string;
+	/** VS Code's logs directory, which holds the witan output channel's file. */
+	logs: string;
 }
 
 const TIMEOUT_MS = 60_000;
@@ -64,6 +76,51 @@ async function sectionSlugs(api: WitanApi, label: string): Promise<string[]> {
 	return (await api.tree.getChildren(section))
 		.filter((n): n is TaskNode => "task" in n)
 		.map((n) => n.task.slug);
+}
+
+/** The witan output channel as VS Code wrote it to disk, what a person
+ * reads in the Output panel. */
+function witanLog(smoke: Smoke): string {
+	const file = fs
+		.readdirSync(smoke.logs, { recursive: true, encoding: "utf8" })
+		.find((f) => f.endsWith(path.join("mitol.witan", "witan.log")));
+	return file ? fs.readFileSync(path.join(smoke.logs, file), "utf8") : "";
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Choose the item `steps` below the first in the scope picker, as a person
+ * would with the arrow keys and Enter. A choice that opens the project picker
+ * takes that picker's first project.
+ */
+async function pickScope(steps: number): Promise<void> {
+	let settled = false;
+	const picked = Promise.resolve(
+		vscode.commands.executeCommand("witanClient.pickScope"),
+	).finally(() => {
+		settled = true;
+	});
+	// The picker's items are fixed, so it is up as soon as the editor draws it.
+	await sleep(500);
+	for (let i = 0; i < steps; i++) {
+		await vscode.commands.executeCommand(
+			"workbench.action.quickOpenSelectNext",
+		);
+	}
+	// Accept again until the command returns: the project picker opens only
+	// after the server lists the projects. With no picker open, accepting does
+	// nothing.
+	await until("the scope picker to close", async () => {
+		if (!settled) {
+			await vscode.commands.executeCommand(
+				"workbench.action.acceptSelectedQuickOpenItem",
+			);
+			await sleep(250);
+		}
+		return settled ? true : undefined;
+	});
+	await picked;
 }
 
 /** The open board panels' tabs, across every editor group. */
@@ -267,6 +324,73 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 			},
 		],
 		[
+			"the witan output has no errors and no message bodies after start, hover and CodeLens",
+			async (_api, smoke) => {
+				const log = await until("the server's startup line", () => {
+					const text = witanLog(smoke);
+					return text.includes("witan: plugins") ? text : undefined;
+				});
+				// The one error the suite causes on purpose: the failed launch above.
+				const errors = log
+					.split("\n")
+					.filter(
+						(line) =>
+							line.includes("[error]") &&
+							!line.includes(`launch of ${smoke.failTask} failed`),
+					);
+				assert.deepEqual(errors, [], log);
+				assert.ok(!log.includes("Sending data"), log);
+			},
+		],
+		[
+			"a project's tasks show under it by dependency wave",
+			async (api, smoke) => {
+				api.tree.refresh();
+				const sections = await api.tree.getChildren();
+				const projects = sections.find(
+					(s: WorkNode): s is SectionNode =>
+						"rows" in s && s.label === "Projects",
+				);
+				assert.ok(projects, "no Projects section");
+				const project = (await api.tree.getChildren(projects)).find(
+					(n): n is ProjectNode =>
+						"project" in n && n.project.slug === smoke.project,
+				);
+				assert.ok(project, `${smoke.project} is not under Projects`);
+				const waves = (await api.tree.getChildren(project)).filter(
+					(n): n is WaveNode => "tasks" in n,
+				);
+				const slugs = (wave: WaveNode | undefined) =>
+					wave?.tasks.map((t) => t.slug) ?? [];
+				const [first, second] = waves;
+				assert.equal(first?.label, "Wave 0 (ready)");
+				assert.ok(slugs(first).includes(smoke.waveBase), String(slugs(first)));
+				assert.equal(second?.label, "Wave 1");
+				assert.deepEqual(slugs(second), [smoke.waveNext]);
+				const [next] = (await api.tree.getChildren(second)).filter(
+					(n): n is TaskNode => "task" in n,
+				);
+				assert.ok(next);
+				// A waiting task offers no Run in Terminal; it lists its blocker.
+				assert.equal(
+					api.tree.getTreeItem(next).contextValue,
+					"witanWaitingTask",
+				);
+				const blockers = (await api.tree.getChildren(next)).filter(
+					(n): n is TaskNode => "task" in n,
+				);
+				assert.deepEqual(
+					blockers.map((b) => b.task.slug),
+					[smoke.waveBase],
+				);
+				const [base] = (await api.tree.getChildren(first)).filter(
+					(n): n is TaskNode => "task" in n && n.task.slug === smoke.waveBase,
+				);
+				assert.ok(base);
+				assert.equal(api.tree.getTreeItem(base).contextValue, "witanTask");
+			},
+		],
+		[
 			"the board and Bridge tabs read through the language server",
 			async (api) => {
 				// The page posting a request at all means the bundle loaded and its
@@ -338,6 +462,73 @@ const checks: Array<[string, (api: WitanApi, smoke: Smoke) => Promise<void>]> =
 					);
 				} finally {
 					dispose();
+				}
+			},
+		],
+		[
+			"the scope picker switches the tree",
+			async (api, smoke) => {
+				const readyLists = async (listed: string[], absent: string[]) => {
+					const slugs = await sectionSlugs(api, "Ready");
+					const scope = JSON.stringify(api.tree.scope);
+					for (const slug of listed) {
+						assert.ok(
+							slugs.includes(slug),
+							`${scope}: ${slug} not in ${slugs}`,
+						);
+					}
+					for (const slug of absent) {
+						assert.ok(!slugs.includes(slug), `${scope}: ${slug} in ${slugs}`);
+					}
+				};
+				const { failTask, waveBase, unfiledTask, otherTask } = smoke;
+				// The default: this repo only.
+				await readyLists([failTask, waveBase], [unfiledTask, otherTask]);
+
+				await pickScope(1);
+				assert.deepEqual(api.tree.scope, { scope: "repo+unfiled" });
+				await readyLists([failTask, unfiledTask], [otherTask]);
+
+				await pickScope(2);
+				assert.deepEqual(api.tree.scope, { scope: "all" });
+				await readyLists([failTask, unfiledTask, otherTask], []);
+
+				await pickScope(3);
+				assert.equal(
+					"project" in api.tree.scope && api.tree.scope.project,
+					smoke.project,
+					JSON.stringify(api.tree.scope),
+				);
+				await readyLists([waveBase], [failTask, unfiledTask, otherTask]);
+
+				await pickScope(0);
+				assert.deepEqual(api.tree.scope, { scope: "repo" });
+			},
+		],
+		[
+			"WITAN_LOG_LEVEL=info in witan.server.command brings the server's logging back",
+			async (api, smoke) => {
+				const settings = vscode.workspace.getConfiguration("witan");
+				const command =
+					settings.inspect<string[]>("server.command")?.globalValue;
+				assert.ok(command);
+				// Changing the setting restarts the server.
+				await settings.update(
+					"server.command",
+					["env", "WITAN_LOG_LEVEL=info", ...command],
+					vscode.ConfigurationTarget.Global,
+				);
+				try {
+					await until("the server's message log", async () => {
+						await api.request("witan.status", {}).catch(() => undefined);
+						return witanLog(smoke).includes("Sending data") ? true : undefined;
+					});
+				} finally {
+					await settings.update(
+						"server.command",
+						command,
+						vscode.ConfigurationTarget.Global,
+					);
 				}
 			},
 		],
