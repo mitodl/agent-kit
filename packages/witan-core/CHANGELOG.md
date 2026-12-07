@@ -8,6 +8,32 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.63.0] - 2026-12-07
+
+### Added
+
+- `OmnigraphError`, a `RuntimeError` carrying omnigraph's error `code` (e.g. `branch_exists`, `branch_not_ready`), raised where the retry loop gives up on a failure it has no more specific type for. The code comes from the HTTP error body's disposition, or from the JSON error object a CLI read prints. A CLI write prints prose with no code (0.17.1), so `code` is `None` there. Callers that caught `RuntimeError` are unaffected.
+
+### Changed
+
+- The `sentry` extra now requires sentry-sdk 3. `configure_sentry` replaces the removed `send_default_pii=False` with a `data_collection` setting that keeps MCP tool inputs and outputs, user identity, HTTP bodies and sensitive stack-frame locals out of Sentry events, and leaves Sentry Logs off, since witan's logs already reach Loki through stderr.
+
+- `witan setup` installs omnigraph 0.17.1 (tag `v0.17.1`). Its
+  `omnigraph version --json` reports storage format 18, serving 14 to 18, and
+  HTTP contract 0.14, so `_OMNIGRAPH_INTERNAL_SCHEMA` moves to 18 and the
+  contract negotiation is unchanged. An existing format-16 or format-17 store
+  opens and is written in place and keeps its format, so nothing is rebuilt. A
+  store 0.17 creates is born at 18, which 0.16 refuses, so going back to 0.16
+  after `witan setup` creates a store means rebuilding that store.
+
+### Fixed
+
+- `witan lsp` no longer logs a warning when the editor cancels a request the
+  server has already answered. A client cancels requests whose answer it no
+  longer needs, and VS Code's cancel can arrive after the answer went out, so
+  pygls's "Cancel notification for unknown message id" showed as an `[error]`
+  line in a healthy session's witan output. `WITAN_LOG_LEVEL=debug` keeps it.
+
 ## [0.62.0] - 2026-11-24
 
 ### Added
