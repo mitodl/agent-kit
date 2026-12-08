@@ -552,6 +552,53 @@ with a Wave column and what each waits on, and `M-x witan-run-task` and `witan-r
 open the agent in a terminal buffer. With a prefix argument (`C-u M-x
 witan-ready`), the first three ask for a scope or a project's slug.
 
+## Agent panels: `witan acp`
+
+`witan acp` is an ACP agent for an editor's agent panel, the way to launch
+witan work from Zed, which cannot run a launch spec in a terminal, and an
+alternative to the terminal elsewhere. Install it with the `acp` extra:
+
+```bash
+uv tool install 'witan-council[acp]'
+```
+
+In a new thread, `/task tk-…` claims the task and starts the agent on it,
+`/project wp-…` starts it on the project's ready tasks (it claims each one
+itself), and `/ready` lists the folder's ready tasks and active projects.
+Anything typed after the slug is added to the prompt. From then on the thread
+is the agent's: every permission request it makes comes to the panel, and
+nothing is allowed without you. The session is recorded in the project
+(`witan session list`) and ended when the agent exits or the thread closes.
+
+The agent is the harness's own ACP server, chosen with `--agent` (or the
+folder's `agent` config): `opencode acp`, `kilo acp`, `copilot --acp`, or
+`claude-agent-acp` for Claude Code (`npm install -g
+@agentclientprotocol/claude-agent-acp`). Pi has no ACP mode. For any other
+ACP agent, give its command with `--agent-command`. Once the harness starts,
+its config options (the model among them, for `opencode acp`) appear in the
+panel, where you can change them. `--model` selects one up front, if the
+harness offers it.
+
+Zed, in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "witan": {
+      "type": "custom",
+      "command": "witan",
+      "args": ["acp", "--agent", "opencode"],
+      "env": {}
+    }
+  }
+}
+```
+
+JetBrains AI Assistant reads the same `command`, `args` and `env` from
+`agent_servers` in `~/.jetbrains/acp.json`; it does not support ACP under
+WSL. Neovim's CodeCompanion and Emacs's agent-shell take a custom ACP agent
+as a command and arguments in the same way.
+
 ## What each editor shows
 
 Checked with Neovim 0.12.6, Emacs 31.1's eglot, and lsp-mode 20261109.751,

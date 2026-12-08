@@ -33,6 +33,19 @@ dev = [{ name = "prek", specifier = "==0.5.12" }]
 prek = [{ name = "prek", specifier = "==0.5.12" }]
 
 [[package]]
+name = "agent-client-protocol"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1b/36/d3b373c96fbfe5dd76ad70b25826b2017cf5ffe61df2a19d85e5947c0d0c/agent_client_protocol-1.1.0.tar.gz", hash = "sha256:1ef6932a0d95aed6bed4fc9680ce78f3d552780b7fe4704722a177a1ea445040", size = 204148, upload-time = "2026-11-26T00:49:55.969Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/d1/2566083a7bd351a19a68c767974167271c4cdb754443c3137fe14653deb2/agent_client_protocol-1.1.0-py3-none-any.whl", hash = "sha256:41c0860f28eee5dcc32c1e22d451008eb8280872dad5f938360a252021e52fd1", size = 134977, upload-time = "2026-11-26T00:49:54.504Z" },
+]
+
+[[package]]
 name = "agent-config-kit"
 version = "0.15.0"
 source = { editable = "packages/agent-config-kit" }
@@ -2511,12 +2524,16 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+acp = [
+    { name = "agent-client-protocol" },
+]
 lsp = [
     { name = "witan-core", extra = ["lsp"] },
 ]
 
 [package.dev-dependencies]
 test = [
+    { name = "agent-client-protocol" },
     { name = "lsprotocol" },
     { name = "pygls" },
     { name = "pytest" },
@@ -2525,6 +2542,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-client-protocol", marker = "extra == 'acp'", specifier = ">=1.1,<2" },
     { name = "agent-config-kit", editable = "packages/agent-config-kit" },
     { name = "cyclopts", specifier = ">=4,<6" },
     { name = "fastmcp", specifier = ">=4,<5" },
@@ -2536,10 +2554,11 @@ requires-dist = [
     { name = "witan-core", extras = ["cli", "remote", "observability", "sentry"], editable = "packages/witan-core" },
     { name = "witan-core", extras = ["lsp"], marker = "extra == 'lsp'", editable = "packages/witan-core" },
 ]
-provides-extras = ["lsp"]
+provides-extras = ["lsp", "acp"]
 
 [package.metadata.requires-dev]
 test = [
+    { name = "agent-client-protocol", specifier = ">=1.1,<2" },
     { name = "lsprotocol", specifier = ">=2025.0.0" },
     { name = "pygls", specifier = ">=2,<3" },
     { name = "pytest", specifier = ">=8" },

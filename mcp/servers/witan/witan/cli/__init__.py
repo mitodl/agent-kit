@@ -297,6 +297,61 @@ def lsp() -> None:
 
 
 @app.command
+def acp(
+    *,
+    agent: str | None = None,
+    model: str | None = None,
+    agent_command: str | None = None,
+) -> None:
+    """Run witan's ACP agent on stdio, for an editor's agent panel to start.
+
+    In a session, ``/task tk-…`` claims a task and starts the agent on it,
+    ``/project wp-…`` starts it on a project's ready tasks, and ``/ready``
+    lists what is ready in the session's folder. The agent is the harness's own
+    ACP server (``opencode acp``, ``kilo acp``, ``copilot --acp``,
+    ``claude-agent-acp``), and every permission request it makes goes to the
+    editor. ``--target`` and ``WITAN_TARGET`` route every session; otherwise
+    each session's folder is matched as the CLI matches a checkout. Needs the
+    ``acp`` extra: ``uv tool install 'witan-council[acp]'``.
+
+    Parameters
+    ----------
+    agent:
+        Harness to start (opencode, kilo, copilot, claude). Overrides
+        WITAN_AGENT and the target/config-file default.
+    model:
+        Model to select in the harness's model option once it starts, if it
+        offers one by that id; the panel can change it after that.
+    agent_command:
+        The harness's ACP server command, for one witan does not know, e.g.
+        ``"gemini --experimental-acp"``.
+    """
+    import shlex
+
+    from witan_core.lsp.folders import explicit_target
+
+    try:
+        from ..acp_agent import run as run_acp_agent
+    except ImportError as exc:
+        print_error(
+            f"witan acp needs the acp extra ({exc.name} is missing): "
+            "uv tool install 'witan-council[acp]'"
+        )
+        raise SystemExit(1) from None
+    try:
+        target = explicit_target(selected_target())
+    except ValueError as exc:
+        print_error(exc)
+        raise SystemExit(1) from None
+    run_acp_agent(
+        explicit_target=target,
+        agent=agent,
+        model=model,
+        command=shlex.split(agent_command) if agent_command else None,
+    )
+
+
+@app.command
 def run(
     slug: str,
     *,

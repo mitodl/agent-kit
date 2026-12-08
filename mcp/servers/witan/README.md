@@ -15,7 +15,8 @@ See the [User Guide](https://github.com/mitodl/agent-kit/blob/main/mcp/servers/w
 for a task-oriented walkthrough (install, setup, day-to-day loop, operating
 modes, troubleshooting) and the [CLI Reference](https://github.com/mitodl/agent-kit/blob/main/mcp/servers/witan/docs/CLI_REFERENCE.md)
 for the full `witan` command surface. [Editor setup](https://github.com/mitodl/agent-kit/blob/main/mcp/servers/witan/docs/editors.md)
-covers `witan lsp`, the language server, in Neovim and Emacs.
+covers `witan lsp`, the language server, in Neovim and Emacs, and `witan acp`,
+the agent an editor's agent panel (Zed, JetBrains) starts to launch witan work.
 
 ## Quick Start
 

@@ -328,6 +328,9 @@ dependencies = [
 # The editor language server, `witan lsp` (ADR 0012). The host and pygls live
 # in witan-core's `lsp` extra; this package only registers its plugin.
 lsp = ["witan-core[lsp]>=0.62,<1"]
+# `witan acp`, the ACP agent editors start to launch witan work (ADR 0012,
+# launch mode 2). The official Python SDK, protocol version 1.
+acp = ["agent-client-protocol>=1.1,<2"]
 
 [project.entry-points."witan.lsp.plugins"]
 council = "witan.lsp_plugin:CouncilPlugin"
@@ -414,7 +417,14 @@ entry_title_template = "[{{ version }}] - {{ date.strftime('%Y-%m-%d') }}"
 
 [dependency-groups]
 # pygls + lsprotocol: the `lsp` extra, for the language-server tests.
-test = ["pytest>=8", "pytest-xdist>=3.6", "pygls>=2,<3", "lsprotocol>=2025.0.0"]
+# agent-client-protocol: the `acp` extra, for `witan acp`'s tests.
+test = [
+  "pytest>=8",
+  "pytest-xdist>=3.6",
+  "pygls>=2,<3",
+  "lsprotocol>=2025.0.0",
+  "agent-client-protocol>=1.1,<2",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
