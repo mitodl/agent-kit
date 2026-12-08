@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 from acp.connection import Connection
+from acp.exceptions import RequestError
 
 from witan.acp_agent import COMMANDS, USAGE, WitanAcpAgent, Workspace
 from witan.harness.acp_client import for_log
@@ -558,6 +559,42 @@ def test_a_refused_task_prompt_gives_the_work_back(folder, tmp_path):
     )
     assert texts[-1] == USAGE
     assert harness["prompts"] == []
+
+
+def test_an_error_after_the_harness_started_working_keeps_the_claim(folder, tmp_path):
+    """A first turn that fails partway (a rate limit, a full context) may
+    have done part of the task, so the claim and the harness stay and the
+    person's next message goes to the harness."""
+    tools = _Tools()
+
+    async def script(conn, sid, editor):
+        first = await _prompt(conn, sid, "/task tk-a")
+        # The harness refuses this turn too; a later turn's error reaches
+        # the editor as an error, as any relayed request's does.
+        with pytest.raises(RequestError, match="no provider configured"):
+            await _prompt(conn, sid, "carry on")
+        return sid, first
+
+    (sid, first), editor, harness = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_REFUSE_PROMPT": "after_work"},
+        script=script,
+    )
+
+    assert first == {"stopReason": "end_turn"}
+    assert tools.named("task_release") == []
+    texts = editor.texts(sid)
+    assert "working on it" in texts
+    assert any("ended the turn with an error" in t for t in texts)
+    assert any("`tk-a` is still claimed" in t for t in texts)
+    # The second message was a turn on the same harness, not a command.
+    assert harness["prompts"][1] == "carry on"
+    assert USAGE not in texts
+    # Ended only when the editor went away, as closed from the editor.
+    (end,) = tools.named("workflow_session_end")
+    assert end["state"] == "cancelled"
 
 
 def test_a_harness_with_no_session_id_does_not_start(folder, tmp_path):

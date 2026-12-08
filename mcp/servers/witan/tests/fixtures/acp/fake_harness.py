@@ -10,7 +10,9 @@ config option, as ``opencode acp`` does, which ``session/set_config_option``
 sets. ``FAKE_ACP_EXIT_ON_PROMPT`` (an exit status) makes the harness exit
 when a prompt arrives, before answering it. ``FAKE_ACP_REFUSE_PROMPT``
 answers every prompt with a JSON-RPC error, as a harness with no provider
-does. ``FAKE_ACP_NO_SESSION_ID`` answers ``session/new`` without one.
+does; set to ``after_work``, it first says something, as a harness that hits
+a rate limit partway through does. ``FAKE_ACP_NO_SESSION_ID`` answers
+``session/new`` without one.
 """
 
 import json
@@ -97,7 +99,11 @@ for line in sys.stdin:
     elif method == "session/prompt":
         if EXIT_ON_PROMPT is not None:
             sys.exit(int(EXIT_ON_PROMPT))
-        if os.environ.get("FAKE_ACP_REFUSE_PROMPT"):
+        if refuse := os.environ.get("FAKE_ACP_REFUSE_PROMPT"):
+            if refuse == "after_work":
+                record["prompts"].append(message["params"]["prompt"][0]["text"])
+                save()
+                update(message["params"]["sessionId"], "working on it")
             send(
                 {
                     "jsonrpc": "2.0",

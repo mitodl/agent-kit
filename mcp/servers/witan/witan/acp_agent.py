@@ -97,6 +97,18 @@ _SESSION_METHODS = frozenset(
 )
 """Session requests passed to the harness once there is one."""
 
+_WORK = frozenset(
+    {
+        "agent_message_chunk",
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "plan",
+    }
+)
+"""Session updates that show a harness acting on a prompt, as opposed to
+reporting its state (usage, commands, config, mode)."""
+
 
 @dataclass(frozen=True)
 class Workspace:
@@ -172,6 +184,9 @@ class _Session:
     prompted: bool = False
     """Whether the harness has been sent a prompt: until then a cancel stops
     the launch rather than going to the harness."""
+    worked: bool = False
+    """Whether the harness has acted on a prompt (said something, called a
+    tool, asked the person): after that its work is not given back."""
     cancelled: bool = False
     closed: bool = False
 
@@ -552,9 +567,20 @@ class WitanAcpAgent:
                 session, [{"type": "text", "text": prompt}, *attachments]
             )
         except Exception as exc:  # noqa: BLE001 -- reported, the work given back
-            # The harness refused the task prompt (no provider or login, say),
-            # so it never got the task; the person's next message must not
-            # reach it without one.
+            if session.worked:
+                # Part of the task may be done (a rate limit or a full
+                # context ended the turn), so the work stays with this
+                # session for the person to carry on or close.
+                await self._say(
+                    session.id,
+                    f"\n\n{agent} ended the turn with an error: {exc}. "
+                    + (f"`{slug}` is still claimed: " if spec["claim"] else "")
+                    + "send a message to carry on, or close the thread.",
+                )
+                return {"stopReason": "end_turn"}
+            # The harness refused the task prompt before doing anything (no
+            # provider or login, say), so it never took the task on; the
+            # person's next message must not reach it without one.
             await self._give_back(session, spec)
             await self._say(
                 session.id, f"Not started: {agent} refused the task prompt: {exc}"
@@ -568,7 +594,7 @@ class WitanAcpAgent:
         await self._release(session, spec)
         if not session.closed:
             session.harness = session.spec = session.watcher = None
-            session.prompted = False
+            session.prompted = session.worked = False
 
     async def _release(self, session: _Session, spec: Mapping[str, Any]) -> None:
         """Release a launch's claim when nothing was started for it, fenced on
@@ -741,6 +767,11 @@ class WitanAcpAgent:
         """Pass a harness's request or notification to the editor, under the
         editor's session id."""
         assert self._client is not None
+        if session.prompted and (
+            not is_notification
+            or ((params or {}).get("update") or {}).get("sessionUpdate") in _WORK
+        ):
+            session.worked = True
         if isinstance(params, dict) and "sessionId" in params:
             params = {**params, "sessionId": session.id}
         if is_notification:
