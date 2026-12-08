@@ -1182,7 +1182,10 @@ def test_operation_keys_fall_back_to_the_path_without_the_query():
     class OldServer:
         def read(self, file, name, params):
             if name == "operation_bindings_for_path":
-                raise RuntimeError("unknown query operation_bindings_for_path")
+                # What RemoteToolFailed carries from an older tier's extract_query.
+                raise RuntimeError(
+                    "query 'operation_bindings_for_path' not found in source"
+                )
             raise AssertionError(name)
 
     class NewServer:
@@ -1195,6 +1198,21 @@ def test_operation_keys_fall_back_to_the_path_without_the_query():
     assert srv._expand_endpoint_keys(NewServer(), path) == [path, "op:a:x"]
     # An operation key is already the join key.
     assert srv._expand_endpoint_keys(OldServer(), "op:a:x") == ["op:a:x"]
+
+
+def test_a_bridge_failure_other_than_a_missing_query_is_not_swallowed():
+    """Only an older tier's refusal of the unknown query degrades to the path
+    alone; an outage or an auth failure reaches the caller."""
+    import pytest
+
+    from witan_code import server as srv
+
+    class Down:
+        def read(self, file, name, params):
+            raise RuntimeError("401 Unauthorized")
+
+    with pytest.raises(RuntimeError, match="401"):
+        srv._expand_endpoint_keys(Down(), "/api/v3/program_enrollments")
 
 
 def test_a_shared_path_labels_each_client_call_with_its_provider(monkeypatch):

@@ -1207,9 +1207,19 @@ def _operation_providers(
                 "key": key_norm,
             },
         )
-    except Exception:  # a deployment older than the query
+    except (RuntimeError, KeyError) as exc:
+        # A deployed witan-code tier older than the query looks the name up in
+        # its own bundled bridge.gq and refuses it (RemoteToolFailed, a
+        # RuntimeError carrying extract_query's message). Anything else, an
+        # outage or an auth failure, is not this and propagates.
+        if "'operation_bindings_for_path' not found in source" not in str(exc):
+            raise
         # Warning: the answer goes on without the client calls at this path.
-        logger.warning("witan.code.bridge.operation_keys_failed", exc_info=True)
+        logger.warning(
+            "witan.code.bridge.operation_keys_unavailable",
+            error=str(exc),
+            recovery="roll out the witan-code tier",
+        )
         return {}
     providers: dict[str, list[str]] = {}
     for row in rows:
