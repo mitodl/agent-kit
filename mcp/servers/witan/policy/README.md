@@ -163,7 +163,7 @@ Four distinct non-human identities, deliberately kept separate:
 uv run python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 export PATH="$HOME/.local/bin:$PATH"
 
-./policy/check.sh          # lint all 4 bundles, validate 3, run 80 test cases
+./policy/check.sh          # lint all 4 bundles, validate 3, run 101 test cases
 ```
 
 `check.sh` does three things: (1) `lint_bundles.py` — a structural lint of
