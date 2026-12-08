@@ -27,7 +27,6 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -501,8 +500,6 @@ def _apply_schema_over_views(
     schema_file: Path,
     store: Path,
     queries_dir: Path,
-    *,
-    on_views_dropped: Callable[[], None] | None = None,
 ) -> bool:
     """Apply ``schema_file`` to ``store``, deleting its branch views if they block it.
 
@@ -529,8 +526,6 @@ def _apply_schema_over_views(
     Otherwise every index would re-fork its view and the next would delete it,
     leaving the view at main plus the last edited file.
 
-    :param on_views_dropped: called after the views are deleted, for a store
-        whose views other stores' views depend on.
     :returns: whether the store now has the schema.
     :rtype: bool
     """
@@ -572,8 +567,6 @@ def _apply_schema_over_views(
                 "`witan-code index` in the checkout) rebuilds its view from main"
             ),
         )
-        if on_views_dropped is not None:
-            on_views_dropped()
         if schema_apply(binary, schema_file, store):
             return True
         with contextlib.suppress(OSError):
@@ -605,39 +598,6 @@ def _delete_views(client: OmnigraphClient) -> int:
     for view in views:
         client.delete_branch(view)
     return len(views)
-
-
-def _drop_code_views(cfg: cfg_module.Config) -> None:
-    """Delete every local code store's branch views, after the bridge's went.
-
-    The indexer writes a branch's bindings only for the files it parses. A
-    code view still current after its bridge view was re-forked from bridge
-    main would skip the files the branch changed, so the bridge view would
-    keep main's bindings for them. Re-forked too, the code view parses those
-    files again and writes their bindings.
-
-    One store failing (e.g. one the installed binary cannot open) is logged
-    and skipped, so it does not keep the others on stale views.
-    """
-    for ref in per_repo_stores(cfg):
-        try:
-            views = _delete_views(OmnigraphClient(ref.uri, cfg.queries_dir))
-        except Exception:
-            logger.warning(
-                "witan.code.store.views_kept_for_bridge_schema",
-                store=ref.uri,
-                exc_info=True,
-                recovery="run `witan-code reindex` in each branch checkout of "
-                "this repo to rewrite its bindings",
-            )
-            continue
-        logger.warning(
-            "witan.code.store.views_dropped_for_bridge_schema",
-            store=ref.uri,
-            views=views,
-            reason="the bridge's views were dropped, and the bindings they held "
-            "are written again only for files a branch view parses",
-        )
 
 
 def _schema_cli(
@@ -723,12 +683,12 @@ def ensure_bridge_store(config: cfg_module.Config | None = None) -> StoreRef:
     # the work while this one waited.
     with store_write_lock(str(store)):
         if store.exists():
+            # Only the bridge's views go. A branch whose code view survives
+            # finds its bridge view missing on its next run, and that run
+            # re-parses the whole checkout (bridge.view_lost), whatever batch
+            # it was asked to index.
             if _apply_schema_over_views(
-                binary,
-                cfg.bridge_schema_file,
-                store,
-                cfg.queries_dir,
-                on_views_dropped=lambda: _drop_code_views(cfg),
+                binary, cfg.bridge_schema_file, store, cfg.queries_dir
             ):
                 return StoreRef(str(store))
             if not _schema_change_unsupported(binary, cfg.bridge_schema_file, store):

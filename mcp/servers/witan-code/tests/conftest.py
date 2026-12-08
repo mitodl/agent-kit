@@ -8,7 +8,9 @@ tree-sitter-<lang> wheels, not the optional tree-sitter-language-pack), not an
 optional extra — so there's nothing to gate on there.
 """
 
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -29,6 +31,19 @@ requires_stack = pytest.mark.skipif(
 requires_omnigraph = pytest.mark.skipif(
     not omnigraph_available, reason="requires omnigraph binary"
 )
+
+
+def schema_without(schema: Path, node: str, dest: Path) -> Path:
+    """Write ``schema`` without its ``node`` block to ``dest``: the schema as
+    it was before that node shipped. Asserts the block was there, or a test
+    built on the difference would compare a schema with itself."""
+    old, removed = re.subn(
+        rf"node {node} \{{.*?\n\}}\n", "", schema.read_text(), flags=re.DOTALL
+    )
+    assert removed == 1, f"no `node {node}` block in {schema}"
+    dest.write_text(old)
+    return dest
+
 
 SAMPLE = """\
 class Service:

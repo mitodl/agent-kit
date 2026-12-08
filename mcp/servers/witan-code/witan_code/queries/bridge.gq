@@ -318,3 +318,14 @@ query external_uses_by_targets_in_repo($targets: [String], $repo: String) {
     order { $u.file asc, $u.line asc }
     limit 10000
 }
+
+// ── View completion ───────────────────────────────────────────────
+// Whether a branch view holds the row its last finished write left
+// (bridge-schema.pg, ViewComplete). Asked on the view itself.
+
+query view_complete($slug: String) {
+    match {
+        $v: ViewComplete { slug: $slug }
+    }
+    return { $v.slug }
+}

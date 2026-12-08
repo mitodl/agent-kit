@@ -612,6 +612,7 @@ def index_paths(
     check_writable(
         is_remote=client.is_remote, branch=branch, cfg=cfg, slug=slug, actor=actor
     )
+    bridge_migrated = bridge_module.migrate_local(cfg)
     # The hash read below never forks; create the branch before reading.
     with _write_phase("branch setup", stats, branch=branch or ""):
         view_existed = client.ensure_branch()
@@ -632,9 +633,12 @@ def index_paths(
     # for every file the content-hash skip below passes over, and every later
     # run would pass over them too. So this run indexes the whole checkout and
     # re-parses every file, whatever it was asked to index. A repo view this
-    # run created is forked from main too, so the two agree without it.
-    bridge_lost = view_existed and bridge_module.view_lost(
-        cfg, slug, branch=git_branch, actor=actor
+    # run created is forked from main too, so the two agree without it. A
+    # migration that failed above counts as lost too, since the one in
+    # write_bindings can still drop the bridge view after the skip.
+    bridge_lost = view_existed and (
+        not bridge_migrated
+        or bridge_module.view_lost(cfg, slug, branch=git_branch, actor=actor)
     )
     if bridge_lost:
         logger.info("witan.code.index.full_for_lost_bridge_view", repo=slug)
