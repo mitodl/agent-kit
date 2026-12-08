@@ -1820,7 +1820,7 @@ def _cross_file_records(
             word
             for fid in dropped
             if fid.startswith(prefix) and Path(fid).suffix in _CLIENT_EXTENSIONS
-            for word in _dropped_relink_words(fid.removeprefix(prefix))
+            for word in _module_path_words(fid.removeprefix(prefix))
         }
         for rel in repo_module.files_mentioning(relink, sorted(words), _XREF_GLOBS):
             file_id = prefix + rel
@@ -2010,26 +2010,22 @@ def _relink_words(parsed: ParsedFile) -> set[str]:
     ``from '.'``), and then the call names what it defines instead. The
     resolver drops the candidates these words over-select.
     """
-    path = Path(parsed.path)
-    if path.stem not in ("__init__", "index"):
-        return {path.stem}
-    words = _top_level_names(parsed)
-    # Not `__init__`, which every class's constructor would match.
-    if path.stem == "index":
-        words.add("index")
-    if path.parent.name:
-        words.add(path.parent.name)
+    words = _module_path_words(parsed.path)
+    if Path(parsed.path).stem in ("__init__", "index"):
+        words |= _top_level_names(parsed)
     return words
 
 
-def _dropped_relink_words(rel: str) -> set[str]:
-    """Words an importer of a dropped TypeScript/JavaScript file has to
-    contain: its name and, for an ``index.ts``, its directory's. Unlike
-    :func:`_relink_words` there are no defined names to add, since the
-    file is gone."""
+def _module_path_words(rel: str) -> set[str]:
+    """The words a module's path gives an importer: its name, or for an
+    entrypoint its directory's name (and ``index``, which a TypeScript import
+    may spell out). Not ``__init__``, which every class's constructor would
+    match. This is all a dropped file has, since its defined names are gone."""
     path = Path(rel)
-    words = {path.stem}
-    if path.stem == "index" and path.parent.name:
+    if path.stem not in ("__init__", "index"):
+        return {path.stem}
+    words = {"index"} if path.stem == "index" else set()
+    if path.parent.name:
         words.add(path.parent.name)
     return words
 
