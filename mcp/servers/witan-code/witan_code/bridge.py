@@ -296,7 +296,10 @@ def write_bindings(
     records.extend(_dedupe([_external_use_record(u, repo) for u in external_uses]))
     if bridge_branch:
         # Last, so it lands in the load's last batch: a view holds it only
-        # once every record above has landed (`view_lost`).
+        # once every record above has landed (`view_lost`). That holds only
+        # while this load is all nodes, because `chunk_records` moves every
+        # node ahead of every edge: an edge record here would put this row in
+        # an earlier batch than the edges after it.
         records.append(
             {
                 "type": "ViewComplete",
