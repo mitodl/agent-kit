@@ -42,7 +42,9 @@ crate — the constraints that shaped this bundle:
 - **`optimize`/`cleanup` are direct-storage-only.** Since 0.16 a direct command
   on a cluster graph is judged by that graph's policy (`maintain` for optimize
   and index builds, taking `branch_scope`; `reclaim` for cleanup, unscoped), and
-  one that names no actor is denied. The `--as` actor of a direct command is
+  one that names no actor is denied. From 0.18 a serving cluster server holds
+  `main`'s writer epoch, so the window's commands pass `--claim`, which also
+  needs `branch_claim` (taking `target_branch_scope`) on `main`. The `--as` actor of a direct command is
   self-declared, so this keeps the storage owner inside the policy rather than
   authenticating it: restrict who can run maintenance with **AWS IAM on the
   bucket**. (`omnigraph repair` is gone in 0.16.)
@@ -107,7 +109,8 @@ Four distinct non-human identities, deliberately kept separate:
     way to destroy every developer's in-flight index).
   - On **every** graph it also gets `maintain` and `reclaim`, the two actions
     0.16 judges the nightly maintenance window's direct `optimize` and
-    `cleanup` by. Neither touches a row.
+    `cleanup` by, and `branch_claim` on `main`, which 0.18 checks for their
+    `--claim`. None of them touches a row.
   - Never held by a human. An operator working interactively authenticates with
     `witan login` as their own `act-<sub>` (ADR-0005 path a); the admin token
     lives only in the cluster, mounted into Jobs.
@@ -160,7 +163,7 @@ Four distinct non-human identities, deliberately kept separate:
 uv run python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 export PATH="$HOME/.local/bin:$PATH"
 
-./policy/check.sh          # lint all 4 bundles, validate 3, run 80 test cases
+./policy/check.sh          # lint all 4 bundles, validate 3, run 101 test cases
 ```
 
 `check.sh` does three things: (1) `lint_bundles.py` — a structural lint of
@@ -238,8 +241,8 @@ here) must:
 3. Gate maintenance ops (`optimize`/`cleanup`) with **AWS IAM** on the backing
    bucket. Cedar judges them from 0.16, but only against the actor the command
    names for itself. Set `OMNIGRAPH_MAINTENANCE_ACTOR` on the maintenance
-   CronJob to `svc-witan-admin`, the actor the bundles grant `maintain` and
-   `reclaim`.
+   CronJob to `svc-witan-admin`, the actor the bundles grant `maintain`,
+   `reclaim` and `branch_claim` on `main`.
 4. **Schedule the stale-view reaper.** `witan-ci`'s `branch_delete` grant is
    authorization for a job that has to actually run: every developer's every git
    branch gets a view on the shared graph, and nothing else removes one. Run

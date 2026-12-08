@@ -56,6 +56,7 @@ from witan_core.omnigraph import (
     store_cli_args,
 )
 from witan_core.refusal import Refusal
+from witan_core.store_indexes import check_store_indexes, rebuild_full_text
 from witan_core.timeutil import parse_timestamp
 
 from . import config as cfg_module
@@ -2256,6 +2257,37 @@ def _upgrade_check_passes(binary: str, store: str) -> bool:
     )
 
 
+def _copy_aside(store_path: Path, backup_path: Path, step: str) -> str:
+    """Copy the store to ``backup_path`` before ``step`` rewrites it where it
+    stands, returning the sentence that says how to go back.
+
+    :raises RuntimeError: when a copy is already there, which may be the only
+        one from before an earlier attempt, or the copy fails.
+    """
+    if backup_path.exists():
+        raise RuntimeError(
+            f"Backup path {backup_path} already exists from a previous "
+            f"migration attempt. If that attempt's {step} failed, it is the "
+            "only copy of the store from before it: do not delete it. Rename "
+            "it aside before retrying."
+        )
+    try:
+        # Follows symlinks: a link kept as a link would leave the copy
+        # sharing whatever the step is about to rewrite.
+        shutil.copytree(store_path, backup_path)
+    except OSError as exc:
+        shutil.rmtree(backup_path, ignore_errors=True)
+        raise RuntimeError(
+            f"Could not copy {store_path} to {backup_path} before the "
+            f"{step}, so nothing was changed: {exc}"
+        ) from exc
+    return (
+        f"The store as it was before the {step} is at {backup_path}. Keep "
+        f"it. To go back, move {store_path} aside and rename the copy to "
+        f"{store_path}; a store reads its branches by that path."
+    )
+
+
 def _upgrade_in_place(binary: str, store: str) -> dict:
     """Convert ``store`` to ``binary``'s format with ``omnigraph upgrade``.
 
@@ -2266,28 +2298,7 @@ def _upgrade_in_place(binary: str, store: str) -> dict:
     backup_path = store_path.with_name(store_path.name + ".pre-migrate")
     lock_fh = _acquire_store_lock(store)
     try:
-        if backup_path.exists():
-            raise RuntimeError(
-                f"Backup path {backup_path} already exists from a previous "
-                "migration attempt. If that attempt was an upgrade that "
-                "failed, it is the only copy of the store from before it: do "
-                "not delete it. Rename it aside before retrying."
-            )
-        try:
-            # Follows symlinks: a link kept as a link would leave the copy
-            # sharing whatever the upgrade is about to rewrite.
-            shutil.copytree(store_path, backup_path)
-        except OSError as exc:
-            shutil.rmtree(backup_path, ignore_errors=True)
-            raise RuntimeError(
-                f"Could not copy {store_path} to {backup_path} before the "
-                f"upgrade, so nothing was changed: {exc}"
-            ) from exc
-        restore = (
-            f"The store as it was before the upgrade is at {backup_path}. Keep "
-            f"it. To go back, move {store_path} aside and rename the copy to "
-            f"{store_path}; a store reads its branches by that path."
-        )
+        restore = _copy_aside(store_path, backup_path, "upgrade")
         try:
             _run_omnigraph(
                 [binary, "upgrade", *store_cli_args(store, binary=binary)],
@@ -2301,6 +2312,9 @@ def _upgrade_in_place(binary: str, store: str) -> dict:
                 f"Upgraded store failed verification:\n{verify_out.strip()}\n\n"
                 f"{restore}"
             )
+        # `upgrade` converts the format and leaves the indexes as they were,
+        # and 0.18's analyzer refuses a full-text index an older one built.
+        rebuilt = _rebuild_stale_full_text(binary, store, restore)
     finally:
         release_store_flock(store, lock_fh)
 
@@ -2312,8 +2326,86 @@ def _upgrade_in_place(binary: str, store: str) -> dict:
         "old_binary": None,
         "new_binary": binary,
         "edges_collapsed": 0,
+        "full_text_rebuilt": rebuilt,
         "verify": verify_out.strip(),
     }
+
+
+def _rebuild_stale_full_text(binary: str, store: str, restore: str) -> list[str]:
+    """Rebuild the full-text indexes ``binary`` reports ``incompatible`` on
+    each branch of ``store``, returning the branches it rebuilt.
+
+    The caller holds the store lock and has taken the copy ``restore``
+    describes: an older binary cannot search an index this one rebuilt.
+    """
+    branches = list(check_store_indexes(binary, store).full_text_rebuild)
+    for branch in branches:
+        try:
+            rebuild_full_text(binary, store, branch)
+        except RuntimeError as exc:
+            raise RuntimeError(f"{exc}\n\n{restore}") from exc
+    return branches
+
+
+def _rebuild_full_text_in_place(binary: str, store: str) -> dict:
+    """Rebuild a store's stale full-text indexes where it stands.
+
+    For a store ``binary`` opens but cannot search: omnigraph 0.18 serves a
+    format-16 to 18 store in place, but refuses every full-text index an
+    older release built until ``index rebuild --kind full-text`` runs on its
+    branch. The format does not move. A copy is taken first as
+    ``<store>.pre-migrate``, because 0.17 cannot search an index 0.18 rebuilt.
+    """
+    store_path = Path(store)
+    backup_path = store_path.with_name(store_path.name + ".pre-migrate")
+    lock_fh = _acquire_store_lock(store)
+    try:
+        restore = _copy_aside(store_path, backup_path, "full-text rebuild")
+        rebuilt = _rebuild_stale_full_text(binary, store, restore)
+        _, verify_out = _snapshot(binary, store)
+    finally:
+        release_store_flock(store, lock_fh)
+    return {
+        "migrated": True,
+        "method": "full_text_rebuild",
+        "store": str(store_path),
+        "backup": str(backup_path),
+        "old_binary": None,
+        "new_binary": binary,
+        "edges_collapsed": 0,
+        "full_text_rebuilt": rebuilt,
+        "verify": verify_out.strip(),
+    }
+
+
+def _load_in_chunks(binary: str, store: str, data_file: Path) -> None:
+    """Load ``data_file`` into the empty ``store`` a merge batch at a time.
+
+    One ``load`` of the whole export stops working at 32 MiB: omnigraph 0.18
+    refuses a larger JSONL source at every door, a local load included
+    (``load_source_max_bytes``). So the rows go in under
+    :data:`witan_core.chunking.LOAD_MAX_BYTES` and ``LOAD_MAX_ROWS``. Each batch
+    is a merge, because an overwrite replaces whole tables and every batch
+    would wipe the one before it; a merge into an empty store is a full load.
+    """
+    with open(data_file, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    batch_file = data_file.with_name(data_file.name + ".batch")
+    for batch in chunking.chunk_records(rows):
+        with open(batch_file, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(row) + "\n" for row in batch)
+        _run_omnigraph(
+            [
+                binary,
+                "load",
+                *store_cli_args(store, binary=binary),
+                "--data",
+                str(batch_file),
+                "--mode",
+                "merge",
+            ],
+            label="load (new binary)",
+        )
 
 
 def _rewrite_export_for_load(exported: Path, data_file: Path) -> int:
@@ -2344,10 +2436,17 @@ def migrate_storage_format(old_binary: str | None = None) -> dict:
     given. It needs no old binary and keeps commit history and branches. A copy of the
     store is taken first as ``<store>.pre-migrate``.
 
+    When the current binary opens the store but reports a full-text index it
+    cannot search (omnigraph 0.18 on anything an older release built), the
+    store is copied to ``<store>.pre-migrate`` and ``index rebuild --kind
+    full-text`` runs on each branch that needs it (``method`` is
+    ``full_text_rebuild``). A branch it cannot open at all, one 0.17 created
+    with no native ref, sends the store to the rebuild instead.
+
     Otherwise this replays the rebuild omnigraph's upgrade docs prescribe: ``export`` with the
-    *old* binary, ``init`` + ``load --mode overwrite`` with the *new* one, into
-    a scratch store. The rebuilt store is initialised from the bundled
-    ``schema.pg``, not the old binary's ``schema show``: from format 9 every
+    *old* binary, ``init`` + ``load --mode merge`` with the *new* one, into
+    a scratch store, in batches under omnigraph 0.18's 32 MiB load limit. The
+    rebuilt store is initialised from the bundled ``schema.pg``, not the old binary's ``schema show``: from format 9 every
     edge type is keyed on its endpoints, and a key can only be declared when
     a type is created, so a store rebuilt from its own old schema could never
     gain one. The export is rewritten for that schema on the way
@@ -2357,12 +2456,13 @@ def migrate_storage_format(old_binary: str | None = None) -> dict:
     ``<store>.pre-migrate`` rather than deleting it. Node/edge rows, vectors,
     and blobs survive; commit history and branches do not.
 
-    ``method`` in the result says which ran: ``upgrade`` or ``rebuild``.
+    ``method`` in the result says which ran: ``upgrade``, ``full_text_rebuild``
+    or ``rebuild``.
 
     Returns ``{"migrated": False, "reason": ...}`` when the current binary
-    already opens the store fine (nothing to do). Raises ``RuntimeError`` for
-    a genuinely broken store, a missing/incapable old binary, or any failed
-    step of the rebuild.
+    already opens and searches the store fine (nothing to do). Raises
+    ``RuntimeError`` for a genuinely broken store, a missing/incapable old
+    binary, or any failed step of the rebuild.
     """
     store = client.graph_uri
     if store.startswith(("http://", "https://", "s3://")):
@@ -2374,19 +2474,31 @@ def migrate_storage_format(old_binary: str | None = None) -> dict:
         )
 
     new_binary = client._binary
+    why = "The store was written by an older, incompatible omnigraph on-disk format"
     ok, out = _snapshot(new_binary, store)
     if ok:
-        return {
-            "migrated": False,
-            "reason": "already readable by the current omnigraph binary",
-        }
-    if not _is_storage_version_mismatch(out):
+        check = check_store_indexes(new_binary, store)
+        if check.ok:
+            return {
+                "migrated": False,
+                "reason": "already readable by the current omnigraph binary",
+            }
+        # A branch with no native ref is one 0.17 created, and only the binary
+        # that wrote it can export it, which is the rebuild below. Without
+        # one, the indexes are all that is stale, and they rebuild in place.
+        if not check.unopenable:
+            return _rebuild_full_text_in_place(new_binary, store)
+        why = (
+            "The current omnigraph cannot open branch(es) "
+            f"{', '.join(check.unopenable)}, which omnigraph 0.17 created "
+            "without a native ref"
+        )
+    elif not _is_storage_version_mismatch(out):
         raise RuntimeError(
             f"omnigraph snapshot failed for an unrelated reason:\n{out.strip()}"
         )
-
     # Naming the old binary asks for the rebuild.
-    if old_binary is None and _upgrade_check_passes(new_binary, store):
+    elif old_binary is None and _upgrade_check_passes(new_binary, store):
         return _upgrade_in_place(new_binary, store)
 
     # An explicit --old-binary is taken at its word and not probed against the
@@ -2410,8 +2522,7 @@ def migrate_storage_format(old_binary: str | None = None) -> dict:
     if old is None:
         if not candidates:
             raise RuntimeError(
-                "The store was written by an older, incompatible omnigraph "
-                "on-disk format, and no other binary was found to export it — "
+                f"{why}, and no other binary was found to export it — "
                 "neither a set-aside `omnigraph-<version>` beside "
                 f"{omnigraph_install.default_install_path()} nor another "
                 "`omnigraph` on PATH. This happens when the store predates the "
@@ -2462,18 +2573,7 @@ def migrate_storage_format(old_binary: str | None = None) -> dict:
                 ],
                 label="init (new binary)",
             )
-            _run_omnigraph(
-                [
-                    new_binary,
-                    "load",
-                    *store_cli_args(str(rebuilt), binary=new_binary),
-                    "--data",
-                    str(data_file),
-                    "--mode",
-                    "overwrite",
-                ],
-                label="load (new binary)",
-            )
+            _load_in_chunks(new_binary, str(rebuilt), data_file)
 
             verify_ok, verify_out = _snapshot(new_binary, str(rebuilt))
             if not verify_ok:

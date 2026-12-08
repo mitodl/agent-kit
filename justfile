@@ -106,13 +106,20 @@ check-omnigraph-pins:
     installer_min_schema=$(awk '/^_OMNIGRAPH_MIN_INTERNAL_SCHEMA = /{print $3; exit}' packages/witan-core/witan_core/omnigraph_install.py)
     server_min_schema=$(awk -F= '/^ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA=/{print $2; exit}' docker/omnigraph-server.Dockerfile)
     mcp_min_schema=$(awk -F= '/^ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA=/{print $2; exit}' docker/witan.Dockerfile)
+    # The oldest format the binary serves as a cluster, which `version --json`
+    # does not report, so this declaration is the only source of the label
+    # ol-infrastructure uses to refuse an image a cluster root is too old for.
+    installer_cluster_schema=$(awk '/^_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA = /{print $3; exit}' packages/witan-core/witan_core/omnigraph_install.py)
+    server_cluster_schema=$(awk -F= '/^ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA=/{print $2; exit}' docker/omnigraph-server.Dockerfile)
+    mcp_cluster_schema=$(awk -F= '/^ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA=/{print $2; exit}' docker/witan.Dockerfile)
     # An empty capture means the line moved or was renamed, not that the pins
     # agree — three empty strings would otherwise compare equal and pass.
     for pair in "installer:$installer" "server:$server" "mcp:$mcp" \
                 "installer_tag:$installer_tag" "server_tag:$server_tag" "mcp_tag:$mcp_tag" \
                 "installer_sha:$installer_sha" "server_sha:$server_sha" "mcp_sha:$mcp_sha" \
                 "installer_schema:$installer_schema" "server_schema:$server_schema" "mcp_schema:$mcp_schema" \
-                "installer_min_schema:$installer_min_schema" "server_min_schema:$server_min_schema" "mcp_min_schema:$mcp_min_schema"; do
+                "installer_min_schema:$installer_min_schema" "server_min_schema:$server_min_schema" "mcp_min_schema:$mcp_min_schema" \
+                "installer_cluster_schema:$installer_cluster_schema" "server_cluster_schema:$server_cluster_schema" "mcp_cluster_schema:$mcp_cluster_schema"; do
         if [[ -z "${pair#*:}" ]]; then
             echo "could not read the omnigraph pin for '${pair%%:*}' — the declaration moved or was renamed" >&2
             exit 1
@@ -170,7 +177,7 @@ check-omnigraph-pins:
             echo "stage to check the internal-schema label against." >&2
             exit 1
         fi
-        for arg_label in OMNIGRAPH_INTERNAL_SCHEMA:internal-schema OMNIGRAPH_MIN_INTERNAL_SCHEMA:min-internal-schema; do
+        for arg_label in OMNIGRAPH_INTERNAL_SCHEMA:internal-schema OMNIGRAPH_MIN_INTERNAL_SCHEMA:min-internal-schema OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA:min-cluster-internal-schema; do
             arg=${arg_label%%:*}
             label=edu.mit.ol.omnigraph.${arg_label#*:}
             if ! grep -q "^ARG $arg\$" <<<"$runtime"; then
@@ -196,6 +203,18 @@ check-omnigraph-pins:
         echo "  docker/witan.Dockerfile:                             $mcp_min_schema" >&2
         exit 1
     fi
+    if [[ "$installer_cluster_schema" != "$server_cluster_schema" || "$installer_cluster_schema" != "$mcp_cluster_schema" ]]; then
+        echo "omnigraph min-cluster-internal-schema declarations have drifted:" >&2
+        echo "  packages/witan-core/witan_core/omnigraph_install.py: $installer_cluster_schema" >&2
+        echo "  docker/omnigraph-server.Dockerfile:                  $server_cluster_schema" >&2
+        echo "  docker/witan.Dockerfile:                             $mcp_cluster_schema" >&2
+        exit 1
+    fi
+    if (( installer_cluster_schema < installer_min_schema || installer_cluster_schema > installer_schema )); then
+        echo "_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA ($installer_cluster_schema) is outside" >&2
+        echo "the formats the binary opens ($installer_min_schema to $installer_schema)." >&2
+        exit 1
+    fi
     if (( installer_min_schema > installer_schema )); then
         echo "_OMNIGRAPH_MIN_INTERNAL_SCHEMA ($installer_min_schema) is above" >&2
         echo "_OMNIGRAPH_INTERNAL_SCHEMA ($installer_schema): the labelled range would be empty." >&2
@@ -209,7 +228,7 @@ check-omnigraph-pins:
         echo "  docker/witan.Dockerfile:                             $mcp_schema" >&2
         exit 1
     fi
-    echo "omnigraph pins agree: $installer (tag $installer_tag, sha ${installer_sha:0:12}…, format $installer_schema, serves from $installer_min_schema)"
+    echo "omnigraph pins agree: $installer (tag $installer_tag, sha ${installer_sha:0:12}…, format $installer_schema, serves from $installer_min_schema, clusters from $installer_cluster_schema)"
     # The HTTP contracts each image labels, which ol-infrastructure's preview
     # compares so a contract bump can't deploy ahead of the witan that speaks it.
     uv run --package witan-core --extra cli python bin/check_omnigraph_contract_labels.py

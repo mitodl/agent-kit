@@ -1,0 +1,16 @@
+{
+	"version": "0.18.0",
+	"channel": "stable",
+	"commit": "e888cf7024ae97d9ae9d429ee10569954f1886bf",
+	"http_contract": "0.14",
+	"protocols": {
+		"studio": 1,
+		"target": 2,
+		"credential": 2,
+		"access": 2
+	},
+	"internal_schema": {
+		"writes": 20,
+		"serves": [14, 20]
+	}
+}

@@ -53,6 +53,7 @@ import pytest
 
 from witan_core.omnigraph import store_cli_args
 from witan_core.omnigraph_install import _OMNIGRAPH_INTERNAL_SCHEMA
+from witan_core.store_indexes import check_store_indexes, rebuild_full_text
 
 _BINARY = shutil.which("omnigraph")
 
@@ -99,6 +100,13 @@ _CONTRACTS: dict[int, dict] = {
         # No branch statements before 0.11 (format 9); see
         # test_a_quote_inside_a_branch_name_parses_and_is_refused_a_layer_down.
         "branch_name_refusal": None,
+        # Keys below: None where this suite never measured them
+        # (they arrived with 0.18), and the tests skip.
+        "upgrade_target": None,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # omnigraph 0.9.x and 0.10.x
     6: {
@@ -117,6 +125,11 @@ _CONTRACTS: dict[int, dict] = {
         "keyed_edges": False,
         "upgrade_check": None,
         "branch_name_refusal": None,
+        "upgrade_target": None,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # omnigraph 0.11.x. Measured on 0.11.0.
     9: {
@@ -146,6 +159,11 @@ _CONTRACTS: dict[int, dict] = {
         # `Ref is invalid: Branch segment 'we"ird.<ulid>' contains invalid
         # characters`.
         "branch_name_refusal": "Branch segment",
+        "upgrade_target": 9,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # Format 14. Measured on omnigraph 0.13.0 by running this suite
     # against it; every surface below came out as format 9's.
@@ -159,6 +177,11 @@ _CONTRACTS: dict[int, dict] = {
         # what sends `witan migrate storage` to the rebuild.
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
         "branch_name_refusal": "Branch segment",
+        "upgrade_target": 14,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # Format 16. Measured on omnigraph 0.14.0 by running this suite
     # against it; every surface below came out as format 14's. 0.14 takes
@@ -171,6 +194,11 @@ _CONTRACTS: dict[int, dict] = {
         "keyed_edges": True,
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
         "branch_name_refusal": "Branch segment",
+        "upgrade_target": 16,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # Format 17. Measured on omnigraph 0.16.0 by running this suite
     # against it; every surface below came out as format 16's.
@@ -182,6 +210,11 @@ _CONTRACTS: dict[int, dict] = {
         "keyed_edges": True,
         "upgrade_check": {6: "check_failed", 9: "check_passed"},
         "branch_name_refusal": "Branch segment",
+        "upgrade_target": 17,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
     },
     # Format 18. Measured on omnigraph 0.17.1 by running this suite
     # against it; every surface below but `branch_name_refusal` came out as
@@ -197,6 +230,36 @@ _CONTRACTS: dict[int, dict] = {
         # #1532): `branch name 'we"ird' contains '"'; only letters, digits,
         # '.', '-', '_' and '/' are allowed`. Still not a parse error.
         "branch_name_refusal": "only letters, digits",
+        "upgrade_target": 18,
+        "stale_full_text": None,
+        "unopenable_branch": None,
+        "snapshot_released": None,
+        "load_source_max_bytes": None,
+    },
+    # Format 20. Measured on omnigraph 0.18.0 by running this suite against
+    # it. Every surface format 18 had came out the same except
+    # `upgrade_target`; the keys after it are new with 0.18.
+    20: {
+        "export_datetime": "iso-string",
+        "keyed_row_cap": 8192,
+        "export_null_optional": "omitted",
+        "export_id": "top-level",
+        "keyed_edges": True,
+        "upgrade_check": {6: "check_failed", 9: "check_passed"},
+        # `upgrade` converts to 19 (`IN_PLACE_UPGRADE_TARGET`), not the 20 a
+        # new graph is born at: "create a fresh graph and load exported data
+        # to use v20" (`omnigraph upgrade --help`).
+        "upgrade_target": 19,
+        "branch_name_refusal": "only letters, digits",
+        # Lance 15's analyzer: a full-text index 0.16.0 or 0.17.1 built
+        # reports `incompatible` until `index rebuild --kind full-text`, and
+        # a branch 0.17.1 created on a format-18 store does not open at all.
+        "stale_full_text": {17: True, 18: True},
+        "unopenable_branch": {17: False, 18: True},
+        # The code a fork from a commit `cleanup` released is refused with.
+        "snapshot_released": "snapshot_released",
+        # `load_source_max_bytes`' default, enforced on a local load too.
+        "load_source_max_bytes": 32 * 1024 * 1024,
     },
 }
 
@@ -964,9 +1027,10 @@ def test_upgrade_check_reports_each_fixture_as_this_format_does(
     assert report["observed_format"] == source_format, report
 
 
-def test_upgrade_converts_a_store_its_check_passes(tmp_path, contract, reader_schema):
+def test_upgrade_converts_a_store_its_check_passes(tmp_path, contract):
     """What the in-place route relies on: `upgrade` exits 0, the store then
-    reads at this binary's format, and its rows are still there."""
+    reads at the format this binary upgrades to, and its rows are still
+    there."""
     if contract["upgrade_check"] is None:
         pytest.skip("this format's binary has no `upgrade` command")
     (source_format,) = (
@@ -978,7 +1042,7 @@ def test_upgrade_converts_a_store_its_check_passes(tmp_path, contract, reader_sc
 
     _run("upgrade", *_at(store))
 
-    assert _store_format(store) == reader_schema
+    assert _store_format(store) == contract["upgrade_target"]
     assert [r["id"] for r in _export_records(store)] == ["doc-a"]
 
 
@@ -1056,3 +1120,141 @@ def test_overwrite_is_never_subject_to_the_row_cap(scratch_store, bulk_data):
         "longer exempt from the keyed-row cap, and witan_code.graph.load's "
         "never-chunk-overwrite rule needs revisiting:\n" + result.stderr
     )
+
+
+# ── what 0.18 asks of a local store an older release wrote ───────────────
+#
+# `witan_core.store_indexes` drives `witan migrate storage`'s full-text
+# rebuild and the findings `witan setup` prints. The stores are committed, like
+# the upgrade fixtures above: `Doc { slug: String @key, title: String @index }`
+# with `doc-a` ("running tests") and `doc-b`, loaded and `index build`, by
+# omnigraph 0.16.0 (format-17.omni) and 0.17.1 (format-18.omni, which also has
+# `branch create feat`). Rebuild them only with those binaries.
+#
+# format-17.omni has no branch because a branch's manifest names the absolute
+# path of the store it was created in, so a committed one opens only on the
+# machine that built it ("storage: Not found: <that path>/__manifest/data/…").
+# format-18.omni's `feat` carries the same path, and is kept because 0.18
+# refuses it on the missing native ref before it reads any data.
+
+_FIXTURE_SEARCH = """
+query find($q: String) {
+    match {
+        $d: Doc
+        search($d.title, $q)
+    }
+    return { $d.slug }
+}
+"""
+
+
+@pytest.mark.parametrize("source_format", [17, 18])
+def test_index_status_reports_an_older_stores_indexes_as_this_format_does(
+    tmp_path, contract, source_format
+):
+    if contract["stale_full_text"] is None:
+        pytest.skip("not measured on this format")
+    store = _fixture_store(tmp_path, source_format)
+
+    check = check_store_indexes(_BINARY, store)
+
+    assert ("main" in check.full_text_rebuild) is contract["stale_full_text"][
+        source_format
+    ]
+    assert ("feat" in check.unopenable) is contract["unopenable_branch"][source_format]
+
+
+def test_a_full_text_rebuild_lets_an_older_store_search_again(tmp_path, contract):
+    """The fix `witan migrate storage` applies, end to end: `search()` is
+    refused with the wording `_FULL_TEXT_REBUILD_REQUIRED` matches, then
+    answers once every flagged branch is rebuilt."""
+    if contract["stale_full_text"] is None:
+        pytest.skip("not measured on this format")
+    store = _fixture_store(tmp_path, 17)
+    query = tmp_path / "find.gq"
+    query.write_text(_FIXTURE_SEARCH)
+
+    def search(branch: str) -> subprocess.CompletedProcess:
+        return _run(
+            "query",
+            *_at(store),
+            "--query",
+            str(query),
+            "find",
+            "--params",
+            json.dumps({"q": "tests"}),
+            "--branch",
+            branch,
+            "--format",
+            "json",
+            expect_ok=False,
+        )
+
+    refused = search("main")
+    assert refused.returncode != 0
+    assert "index rebuild --kind full-text" in refused.stdout + refused.stderr
+
+    for branch in check_store_indexes(_BINARY, store).full_text_rebuild:
+        rebuild_full_text(_BINARY, store, branch)
+
+    assert check_store_indexes(_BINARY, store).ok
+    answered = search("main")
+    assert answered.returncode == 0, answered.stderr
+    assert "doc-a" in answered.stdout
+
+
+def test_a_fork_from_a_released_commit_is_refused_by_its_code(scratch_store, contract):
+    """`omnigraph_http.SNAPSHOT_RELEASED` keys on this code. Measured on a
+    local store; omnigraph-server 0.18.0 answers the same body with HTTP 410
+    for `POST /graphs/<id>/branches` with that `from_commit`."""
+    if contract["snapshot_released"] is None:
+        pytest.skip("not measured on this format")
+    for slug in ("doc-a", "doc-b", "doc-c"):
+        data = Path(scratch_store).with_name(f"{slug}.jsonl")
+        data.write_text(json.dumps(_doc(slug)) + "\n")
+        _run("load", *_at(scratch_store), "--data", str(data), "--mode", "merge")
+    commits = json.loads(_run("commit", "list", "--json", *_at(scratch_store)).stdout)
+    oldest_load = commits["commits"][-2]["graph_commit_id"]
+    _run("cleanup", "--keep", "1", "--confirm", *_at(scratch_store))
+
+    result = _run(
+        "branch",
+        "create",
+        "--from-commit",
+        oldest_load,
+        "--json",
+        *_at(scratch_store),
+        "old",
+        expect_ok=False,
+    )
+
+    assert result.returncode != 0
+    refusal = json.loads(result.stdout)
+    assert refusal["code"] == contract["snapshot_released"]
+    assert refusal["disposition"] == {"effects": "none", "action": "fix"}
+
+
+def test_a_load_over_the_source_limit_is_refused_locally(scratch_store, contract):
+    """Bounds every chunked load in witan (`chunking.LOAD_MAX_BYTES`,
+    `MCP_LOAD_MAX_BYTES`) and the reason `witan migrate storage` loads its
+    rebuild in batches."""
+    limit = contract["load_source_max_bytes"]
+    if limit is None:
+        pytest.skip("not measured on this format")
+    data = Path(scratch_store).with_name("big.jsonl")
+    row = json.dumps(_doc("doc-big", note="x" * 1_000_000)) + "\n"
+    data.write_text(row * (limit // len(row) + 1))
+
+    result = _run(
+        "load",
+        *_at(scratch_store),
+        "--data",
+        str(data),
+        "--mode",
+        "merge",
+        expect_ok=False,
+    )
+
+    assert result.returncode != 0
+    assert "load_source_max_bytes" in result.stderr
+    assert str(limit) in result.stderr

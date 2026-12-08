@@ -176,6 +176,12 @@ upgrade)
     fi
     touch "$store/upgraded"
     ;;
+branch)
+    echo '{"branches": ["main"]}'
+    ;;
+index)
+    echo '{"graph_branch": "main", "indexes": []}'
+    ;;
 esac
 """
 
@@ -236,6 +242,95 @@ def test_migrate_storage_format_upgrades_in_place_when_the_check_passes(
     assert (store / "data").read_text() == "rows"
     assert (backup / "data").read_text() == "rows"
     assert not (backup / "upgraded").exists()
+
+
+def _readable_store(tmp_path, monkeypatch, check):
+    """A store the fake binary opens, whose index check reports ``check``."""
+    from witan_core.store_indexes import StoreIndexCheck
+
+    store = tmp_path / "graph.omni"
+    store.mkdir()
+    (store / "upgraded").touch()
+    (store / "data").write_text("rows")
+    binary = _upgrading_binary(
+        tmp_path / "omnigraph", outcome="check_passed", check_exit=0
+    )
+    srv = _client_on(monkeypatch, binary, store)
+    monkeypatch.setattr(
+        srv,
+        "check_store_indexes",
+        lambda _binary, s: StoreIndexCheck(s, *check()),
+    )
+    monkeypatch.setattr(srv, "_pre_upgrade_binary_candidates", lambda _new: [])
+    return srv, store
+
+
+def test_a_store_needing_only_a_full_text_rebuild_is_rebuilt_in_place(
+    tmp_path, monkeypatch
+):
+    """omnigraph 0.18 opens an older store but refuses its full-text indexes.
+    The rebuild runs per flagged branch, after the copy, and the format is
+    left alone (no `upgrade`, no export)."""
+    rebuilt: list[str] = []
+    srv, store = _readable_store(
+        tmp_path,
+        monkeypatch,
+        lambda: ((), ()) if rebuilt else (("main", "feat"), ()),
+    )
+
+    def _rebuild(_binary, s, branch):
+        assert (tmp_path / "graph.omni.pre-migrate" / "data").exists()
+        rebuilt.append(branch)
+
+    monkeypatch.setattr(srv, "rebuild_full_text", _rebuild)
+
+    result = srv.migrate_storage_format()
+
+    assert result["method"] == "full_text_rebuild"
+    assert result["full_text_rebuilt"] == ["main", "feat"]
+    assert rebuilt == ["main", "feat"]
+    assert result["backup"] == str(tmp_path / "graph.omni.pre-migrate")
+    assert (store / "data").read_text() == "rows"
+
+
+def test_a_branch_with_no_native_ref_sends_the_store_to_the_rebuild(
+    tmp_path, monkeypatch
+):
+    """0.18 cannot open a branch 0.17 created. Only the binary that wrote it
+    can export the store, so this takes the export-and-load route, which is
+    where a missing old binary is reported."""
+    srv, _store = _readable_store(tmp_path, monkeypatch, lambda: (("main",), ("feat",)))
+    monkeypatch.setattr(
+        srv, "rebuild_full_text", lambda *a: pytest.fail("rebuilt in place")
+    )
+
+    with pytest.raises(RuntimeError, match="cannot open branch.*feat.*no other binary"):
+        srv.migrate_storage_format()
+
+    assert not (tmp_path / "graph.omni.pre-migrate").exists()
+
+
+def test_the_rebuild_loads_in_merge_batches(tmp_path, monkeypatch):
+    """omnigraph 0.18 refuses a load source over 32 MiB, so the export goes in
+    as batches, each a merge: an overwrite batch would wipe the one before."""
+    from witan import server as srv
+
+    data_file = tmp_path / "graph.jsonl"
+    rows = [{"type": "Memory", "data": {"slug": f"m{i}"}} for i in range(3)]
+    data_file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    loaded: list[tuple[str, list[dict]]] = []
+
+    def _run(cmd, *, label):
+        batch = Path(cmd[cmd.index("--data") + 1]).read_text().splitlines()
+        loaded.append((cmd[cmd.index("--mode") + 1], [json.loads(b) for b in batch]))
+        return ""
+
+    monkeypatch.setattr(srv, "_run_omnigraph", _run)
+    monkeypatch.setattr(srv.chunking, "chunk_records", lambda rs: ([r] for r in rs))
+
+    srv._load_in_chunks("omnigraph", str(tmp_path / "rebuilt.omni"), data_file)
+
+    assert loaded == [("merge", [row]) for row in rows]
 
 
 def _store_lock_is_held(store: Path) -> bool:
@@ -3273,3 +3368,52 @@ def test_merge_reports_divergence_against_two_real_stores(server, tmp_path):
     assert blind["diverged"] == 0
     assert told["diverged"] == 1
     assert [d["slug"] for d in told["decisions"] if d.get("diverged")] == [slug]
+
+
+@pytest.mark.parametrize(
+    ("method", "rebuilt", "expected"),
+    [
+        (
+            "upgrade",
+            ["main"],
+            "upgraded in place, history kept; full-text indexes rebuilt on main",
+        ),
+        (
+            "full_text_rebuild",
+            ["main", "feat"],
+            "format unchanged; full-text indexes rebuilt on main, feat",
+        ),
+        ("upgrade", [], "upgraded in place, history kept,"),
+    ],
+)
+def test_storage_names_the_rebuilt_branches_and_that_the_rebuild_is_one_way(
+    monkeypatch, capsys, method, rebuilt, expected
+):
+    """Both in-place routes can rebuild full-text indexes, and after that an
+    older omnigraph cannot search the store: the backup is the way back."""
+    from types import SimpleNamespace
+
+    from witan.cli import migrate
+
+    result = {
+        "migrated": True,
+        "method": method,
+        "store": "/s/graph.omni",
+        "backup": "/s/graph.omni.pre-migrate",
+        "full_text_rebuilt": rebuilt,
+        "verify": "ok",
+    }
+    monkeypatch.setattr(
+        migrate,
+        "_srv",
+        lambda: SimpleNamespace(
+            client=SimpleNamespace(graph_uri="/s/graph.omni"),
+            migrate_storage_format=lambda _old: result,
+        ),
+    )
+
+    migrate._migrate_storage(None, yes=True)
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert expected in out
+    assert ("one-way" in out) is bool(rebuilt)

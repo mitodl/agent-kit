@@ -176,3 +176,17 @@ def test_edges_fill_the_batch_holding_the_last_nodes():
 
     assert [len(batch) for batch in batches] == [4, 2]
     assert "type" in batches[0][2] and "edge" in batches[0][3]
+
+
+# omnigraph 0.18 refuses a JSONL load source over this many bytes at every
+# door, a local `load` included: `load_source_max_bytes`, default 32 MiB
+# (crates/omnigraph-compiler/src/settings.rs at v0.18.0; the refusal is
+# measured in test_binary_contract.py).
+OMNIGRAPH_LOAD_SOURCE_MAX_BYTES = 32 * 1024 * 1024
+
+
+def test_every_load_budget_is_under_the_load_source_limit():
+    """A batch under either budget is a load omnigraph 0.18 reads. Only a single
+    record over 32 MiB, which `chunk_records` sends alone, could be refused."""
+    assert LOAD_MAX_BYTES < OMNIGRAPH_LOAD_SOURCE_MAX_BYTES
+    assert MCP_LOAD_MAX_BYTES < OMNIGRAPH_LOAD_SOURCE_MAX_BYTES

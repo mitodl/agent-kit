@@ -275,6 +275,12 @@ class OmnigraphClient(_BaseOmnigraphClient):
         "doctor` for every affected store, then `witan-code reindex --rebuild` "
         "in each affected checkout."
     )
+    # A rebuild for the same reason: reindexing re-derives the graph, indexes
+    # included, so nothing needs carrying across.
+    _FULL_TEXT_REBUILD_HINT = (
+        "Run `witan-code reindex --rebuild` in this graph's checkout to rebuild "
+        "it, full-text indexes included, for the installed omnigraph."
+    )
 
     def __str__(self) -> str:
         # The store a log line names, matching RemoteStoreClient's __str__.

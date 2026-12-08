@@ -66,7 +66,12 @@ from pathlib import Path
 #:
 #: 0.17.1 (2026-11-26) writes 18 and serves 14 to 18. Like 0.16 it opens an
 #: older graph in place and never stamps it 18. 0.17.0 was never pinned.
-_OMNIGRAPH_VERSION = "0.17.1"
+#:
+#: 0.18.0 (2026-12-04) writes 20 and serves 14 to 20, but a cluster needs a v5
+#: ledger and a format-19 ``main``, so every deployed graph is exported and
+#: reloaded. See ``_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA`` and
+#: docs/internals/design/omnigraph-0-18-upgrade-spec.md.
+_OMNIGRAPH_VERSION = "0.18.0"
 
 #: WHICH UPSTREAM TAG THE BINARY IS FETCHED FROM. Normally ``v`` + the version
 #: above; ``edge`` selects the rolling build of upstream ``main``, which
@@ -98,7 +103,7 @@ _OMNIGRAPH_VERSION = "0.17.1"
 #: a real ``v<version>``, a Renovate bump here IS meaningful — it must move this
 #: tag, the three digests, and both Dockerfiles together, which is what
 #: ``just check-omnigraph-pins`` enforces.
-_OMNIGRAPH_RELEASE_TAG = "v0.17.1"
+_OMNIGRAPH_RELEASE_TAG = "v0.18.0"
 
 #: The on-disk storage format ``_OMNIGRAPH_VERSION`` is expected to read, as
 #: reported by ``omnigraph version --json``'s ``internal_schema.writes`` (the
@@ -106,7 +111,8 @@ _OMNIGRAPH_RELEASE_TAG = "v0.17.1"
 #: 0.9.x and 0.10.x read 6; 0.11.x reads 9 (and opens 8, which we never wrote);
 #: 0.13.x reads 14 and nothing else ("serves v14 to v14"); 0.14.x and 0.15.x
 #: write 16 and read 14 to 16 ("serves v14 to v16"); 0.16.x writes 17 and
-#: reads 14 to 17 ("serves v14 to v17"); 0.17.x writes 18 and reads 14 to 18.
+#: reads 14 to 17 ("serves v14 to v17"); 0.17.x writes 18 and reads 14 to 18;
+#: 0.18.x writes 20 and reads 14 to 20.
 #:
 #: 6 -> 9 is planned: every deployed graph is exported with 0.10 and rebuilt
 #: under a keyed schema (``omnigraph upgrade`` refuses cluster-managed roots),
@@ -145,6 +151,20 @@ _OMNIGRAPH_RELEASE_TAG = "v0.17.1"
 #: offline ``omnigraph upgrade`` of a standalone graph converts one. Upstream:
 #: docs/user/operations/upgrade.md § Storage upgrade at v0.17.0.
 #:
+#: 18 -> 20 is a rebuild for every DEPLOYED graph and none of the local ones.
+#: 0.18.0 opens a standalone format-16, 17 or 18 store in place and leaves its
+#: format alone (checked against stores 0.16.0 and 0.17.1 created), but its
+#: Lance 15 full-text analyzer refuses every older full-text index until
+#: ``omnigraph index rebuild --kind full-text`` runs on each branch, and it
+#: cannot open a branch 0.17 created on a format-18 store, because 0.17 wrote
+#: no native ref for it (``witan migrate storage`` and ``witan code reindex
+#: --rebuild`` handle both). A cluster is another matter: serving one needs a
+#: v5 ledger, which only a fresh bootstrap writes, and a ``main`` at 19 or
+#: later, so each deployed graph is exported with 0.17.1 and loaded into a new
+#: root. A graph 0.18 creates is born at 20. Upstream:
+#: docs/user/operations/upgrade.md § Storage upgrade at v0.18.0; ours:
+#: docs/internals/design/omnigraph-0-18-upgrade-spec.md.
+#:
 #: THIS IS A DECLARATION, NOT A CACHE. Renovate bumps the version pin above and
 #: cannot know about this line, so a release that moves the storage format
 #: leaves the two disagreeing — which is exactly the signal
@@ -156,7 +176,7 @@ _OMNIGRAPH_RELEASE_TAG = "v0.17.1"
 #: migration, not the first: every local store and every deployed graph written
 #: under the old number has to be rebuilt, and a 0.8.x binary refuses a 0.9.x
 #: graph in both directions, so there is no gradual path and no downgrade.
-_OMNIGRAPH_INTERNAL_SCHEMA = 18
+_OMNIGRAPH_INTERNAL_SCHEMA = 20
 
 #: The oldest format ``_OMNIGRAPH_VERSION`` still opens in place, the low end
 #: of the same report's ``internal_schema.serves`` range. Both images carry it as
@@ -165,6 +185,23 @@ _OMNIGRAPH_INTERNAL_SCHEMA = 18
 #: demanding a rebuild the upgrade doesn't need. A declaration like the one
 #: above, and ``bin/check_omnigraph_format.py`` checks both.
 _OMNIGRAPH_MIN_INTERNAL_SCHEMA = 14
+
+#: The oldest format ``_OMNIGRAPH_VERSION`` serves as a CLUSTER graph, which
+#: is not the same as the oldest it opens. 0.18 claims a managed branch only at
+#: format 19 (``ADMISSION_CLAIM_STAMP``, crates/omnigraph-catalog/src/
+#: migrations.rs at v0.18.0) and serves only a v5 ledger, and ``omnigraph
+#: version --json`` reports neither. Both images carry this as
+#: ``edu.mit.ol.omnigraph.min-cluster-internal-schema`` so ol-infrastructure's
+#: preview refuses a 0.18 image against a root below it. Without the label that
+#: preview reads the open range above (14 to 20), accepts the image against the
+#: format-14 v2-ledger roots, and the pod crashloops.
+#:
+#: 19, not 20, because 19 is the engine's own threshold. Every root below 20
+#: that we hold is a v2 ledger, and 0.18 bootstraps every graph at 20, so the
+#: two numbers refuse the same roots today. Not checked against the binary by
+#: ``bin/check_omnigraph_format.py``, which has nothing to read it from;
+#: ``just check-omnigraph-pins`` holds the images to it.
+_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA = 19
 
 _OMNIGRAPH_ASSETS: dict[tuple[str, str], str] = {
     ("linux", "x86_64"): "omnigraph-linux-x86_64.tar.gz",
@@ -670,15 +707,37 @@ _OMNIGRAPH_ASSETS: dict[tuple[str, str], str] = {
 #:     linux-x86_64  9b080f761e3d0ec7679a5cb60d479ba2e8982bf9797420a2b75ce99c2b029779
 #:     linux-arm64   98030e3bdb8843765a556fddcf926904bade4cfaa3e3affd324fcd9e99990651
 #:     macos-arm64   f398bbfd1c00d0229bf6c8ca50a33d8245e9ae050ca55e11f355db7fca4941e8
+#:
+#: 2026-12-07, v0.17.1 -> v0.18.0 (tag commit e888cf7024ae). `omnigraph version
+#: --json` on this binary reads 0.18.0, internal_schema writes 20 and serves 14
+#: to 20, and http_contract 0.14. `_OMNIGRAPH_INTERNAL_SCHEMA` moves 18 -> 20,
+#: the minimum stays 14, `_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA` is new at 19,
+#: and the HTTP contract does not move. Deployed graphs are rebuilt (see the
+#: 18 -> 20 note on `_OMNIGRAPH_INTERNAL_SCHEMA`).
+#:
+#: CHECKS RUN:
+#:   * Digests: all three tarballs downloaded, `gzip -t` clean, hashed locally
+#:     and matched against each published `.sha256` and the release API digest.
+#:   * Format: `omnigraph version --json` and `bin/check_omnigraph_format.py`
+#:     against the 0.18.0 binary.
+#:   * Local stores: a store 0.16.0 created and one 0.17.1 created, each
+#:     loaded, indexed and branched, then opened by 0.18.0 (the full-text
+#:     refusal on both, and the unverifiable native ref on 0.17.1's branch).
+#:   * test_binary_contract.py against the 0.18.0 binary.
+#:
+#: The v0.17.1 triple this supersedes:
+#:     linux-x86_64  758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807
+#:     linux-arm64   428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335
+#:     macos-arm64   96f6f56c8520dfb43030a83da447c857823a9b419bc7100b274a1b174f246a5f
 _OMNIGRAPH_ASSET_SHA256: dict[str, str] = {
     "omnigraph-linux-x86_64.tar.gz": (
-        "758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807"
+        "5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997"
     ),
     "omnigraph-linux-arm64.tar.gz": (
-        "428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335"
+        "ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615"
     ),
     "omnigraph-macos-arm64.tar.gz": (
-        "96f6f56c8520dfb43030a83da447c857823a9b419bc7100b274a1b174f246a5f"
+        "a8f6c8f56f5134d2a6051566017bfe3798c49bd1f0a5b52ba92773dd2c8b559c"
     ),
 }
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
