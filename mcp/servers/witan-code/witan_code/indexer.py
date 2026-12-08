@@ -1755,9 +1755,16 @@ def _cross_file_records(
             if p.language in xref.LANGUAGES
             for word in _relink_words(p)
         } | {
-            Path(fid).stem
+            # An `index.ts` is also imported by its directory's name.
+            word
             for fid in dropped
-            if fid.startswith(prefix) and Path(fid).suffix in _CLIENT_EXTENSIONS
+            if fid.startswith(prefix)
+            and (path := Path(fid.removeprefix(prefix))).suffix in _CLIENT_EXTENSIONS
+            for word in (
+                path.stem,
+                path.parent.name if path.stem == "index" else "",
+            )
+            if word
         }
         for rel in repo_module.files_mentioning(relink, sorted(words), _XREF_GLOBS):
             file_id = prefix + rel

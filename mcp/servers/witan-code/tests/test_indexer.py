@@ -271,7 +271,7 @@ export const programEnrollmentsApi = new ProgramEnrollmentsApi(undefined, "")
 """
 
 
-def _hook_operation_keys(cfg, repo: str) -> list[str]:
+def _hook_keys(cfg, repo: str) -> list[str]:
     from witan_code import config as cfg_mod
     from witan_code.graph import OmnigraphClient
 
@@ -281,10 +281,14 @@ def _hook_operation_keys(cfg, repo: str) -> list[str]:
     rows = bridge.read(
         "bridge.gq", "bindings_in_file", {"repo": repo, "file": "src/hook.ts"}
     )
-    return sorted(r["key_norm"] for r in rows if r["key_norm"].startswith("op:"))
+    return sorted(r["key_norm"] for r in rows)
 
 
-def _indexed_client_and_hook(tmp_path, monkeypatch):
+# The hook also fetches a path literal, a row its rebuild must keep.
+_REBOUND_HOOK_TS = _HOOK_TS + 'export const me = () => fetch("/api/v0/users/me/")\n'
+
+
+def _indexed_client_and_hook(tmp_path, monkeypatch, client="src/clients.ts"):
     from witan_code import config as cfg_mod
     from witan_code import indexer
 
@@ -295,11 +299,12 @@ def _indexed_client_and_hook(tmp_path, monkeypatch):
     cfg = cfg_mod.load()
     base = git_checkout(
         tmp_path / "frontend",
-        files={"src/clients.ts": _CLIENTS_A_TS, "src/hook.ts": _HOOK_TS},
+        files={client: _CLIENTS_A_TS, "src/hook.ts": _REBOUND_HOOK_TS},
     )
     indexer.index_path(base, repo_override=repo, config=cfg)
-    assert _hook_operation_keys(cfg, repo) == [
-        "op:@mitodl/a-api-axios:v3programenrollmentslist"
+    assert _hook_keys(cfg, repo) == [
+        "/api/v0/users/me",
+        "op:@mitodl/a-api-axios:v3programenrollmentslist",
     ]
     return base, repo, cfg
 
@@ -324,21 +329,30 @@ def test_an_unchanged_hook_follows_its_client_to_another_package(
     stats = indexer.index_path(base / target, repo_override=repo, config=cfg)
     assert stats.indexed == 1
 
-    assert _hook_operation_keys(cfg, repo) == [
-        "op:@mitodl/b-api-axios:v3programenrollmentslist"
+    assert _hook_keys(cfg, repo) == [
+        "/api/v0/users/me",
+        "op:@mitodl/b-api-axios:v3programenrollmentslist",
     ]
 
 
 @requires_stack
-@_REINDEX_TARGETS
+@pytest.mark.parametrize(
+    ("client", "target"),
+    [
+        ("src/clients.ts", "."),
+        ("src/clients.ts", "src/clients.ts"),
+        ("src/clients/index.ts", "."),
+        ("src/clients/index.ts", "src/clients/index.ts"),
+    ],
+)
 def test_an_unchanged_hook_loses_its_operations_with_its_client_module(
-    tmp_path, monkeypatch, target
+    tmp_path, monkeypatch, client, target
 ):
     from witan_code import indexer
 
-    base, repo, cfg = _indexed_client_and_hook(tmp_path, monkeypatch)
-    (base / "src" / "clients.ts").unlink()
+    base, repo, cfg = _indexed_client_and_hook(tmp_path, monkeypatch, client)
+    (base / client).unlink()
     stats = indexer.index_path(base / target, repo_override=repo, config=cfg)
     assert stats.purged == 1
 
-    assert _hook_operation_keys(cfg, repo) == []
+    assert _hook_keys(cfg, repo) == ["/api/v0/users/me"]
