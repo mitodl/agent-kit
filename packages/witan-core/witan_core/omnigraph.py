@@ -44,6 +44,8 @@ Subclass knobs:
 - ``_SETUP_HINT`` — the install command named in the "binary not found" error.
 - ``_STORAGE_MISMATCH_HINT`` — remediation text for a storage-version mismatch;
   ``None`` (the default) leaves that error on the generic failure path.
+- ``_FULL_TEXT_REBUILD_HINT`` — the command that rebuilds a LOCAL store's
+  full-text indexes, appended to omnigraph's refusal; ``None`` adds nothing.
 - ``_extra_args(subcommand)`` — extra CLI args injected into every ``_run`` (e.g.
   ``--branch``); returns ``[]`` by default.
 
@@ -197,6 +199,17 @@ _FULL_TEXT_REBUILD_REQUIRED = (
     "rebuild-full-text-indexes",
     "index rebuild --kind full-text",
     "full_text_index_rebuild_required",
+)
+# omnigraph 0.18's prose for the two codes witan reads off a served error
+# body, for the CLI path, which prints a write's message without its code.
+# Verbatim at v0.18.0: "cleanup released graph commit <id>; select a retained
+# snapshot" (measured), and "staged object '<o>' is gone before its write
+# published; the write is refused and the graph is unchanged, send it again"
+# (crates/omnigraph-core/src/error.rs; not reproduced, since it needs a cleanup
+# to collect a write's files mid-flight).
+_SNAPSHOT_RELEASED = ("select a retained snapshot",)
+_STAGED_OBJECT_EXPIRED = (
+    "the write is refused and the graph is unchanged, send it again",
 )
 _MAX_ATTEMPTS = 8
 
@@ -995,6 +1008,12 @@ def _classify_cli_error(stderr: str, returncode: int | None = None) -> str:
         return _http.FATAL
     if any(m in lowered for m in _GRAPH_NOT_YET_SERVING):
         return _http.UNAVAILABLE
+    if any(m in lowered for m in _SNAPSHOT_RELEASED):
+        return _http.SNAPSHOT_RELEASED
+    # Ahead of the exit-75 reading below, which would take it for a busy
+    # admission cap: nothing is busy, and resending is the whole remedy.
+    if any(m in lowered for m in _STAGED_OBJECT_EXPIRED):
+        return _http.RETRYABLE
     if returncode == _EXIT_RETRY and (
         _HTTP_503.search(lowered)
         or any(code in lowered for code in _SERVICE_UNAVAILABLE_CODES)
@@ -2336,6 +2355,11 @@ class OmnigraphClient:
     #: Remediation text appended to a storage-version-mismatch error. ``None``
     #: leaves that error on the generic failure path (no friendly rewrite).
     _STORAGE_MISMATCH_HINT: str | None = None
+    #: What to run when a LOCAL store's full-text index needs a rebuild, in
+    #: place of the raw ``omnigraph index rebuild`` the error names. ``None``
+    #: leaves the error as omnigraph worded it. Not used for a served graph,
+    #: whose indexes the server's operator rebuilds.
+    _FULL_TEXT_REBUILD_HINT: str | None = None
 
     def __init__(
         self,
@@ -3870,11 +3894,25 @@ class OmnigraphClient:
                 # unaffected — only full-text queries land here — so this is
                 # not a broken graph, and the remedy is in the server's own
                 # message, which is why it is passed through whole.
+                hint = (
+                    f"\n\n{self._FULL_TEXT_REBUILD_HINT}"
+                    if self._FULL_TEXT_REBUILD_HINT and self._profile.backend == "local"
+                    else ""
+                )
                 raise RuntimeError(
                     f"omnigraph {label} was refused because a full-text "
                     f"index needs an explicit rebuild for this engine "
                     f"version. Retrying will not clear it, and ordinary "
-                    f"(non-search) reads are unaffected:\n{err.strip()}"
+                    f"(non-search) reads are unaffected:\n{err.strip()}{hint}"
+                )
+            if kind == _http.SNAPSHOT_RELEASED:
+                # TERMINAL, on the first attempt: the commit's files are
+                # gone, so no retry can bring it back.
+                raise OmnigraphError(
+                    f"omnigraph {label} named a graph commit that a cleanup "
+                    f"has released. NOTHING WAS WRITTEN. Choose a commit the "
+                    f"cleanup retained, or a branch head:\n{err.strip()}",
+                    code=_http.SNAPSHOT_RELEASED_CODE,
                 )
             if kind == _http.NEEDS_REPAIR:
                 # TERMINAL, on the first attempt: see _NEEDS_REPAIR. The
