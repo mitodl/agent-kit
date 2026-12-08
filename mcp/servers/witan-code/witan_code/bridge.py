@@ -370,6 +370,28 @@ def view_lost(
     return True
 
 
+def migrate_local(cfg: cfg_module.Config) -> None:
+    """Bring an existing local bridge store up to the shipped schema.
+
+    For :func:`witan_code.indexer.index_paths`, BEFORE it opens the repo's
+    view. :func:`write_bindings` migrates the store too, but there the
+    migration can drop every bridge and repo view after the run has read the
+    repo view's hashes and skipped the files they match, and the view
+    re-forked from bridge main would then be marked complete holding main's
+    rows for those files. Run first, the dropped repo view is forked from main
+    again too, so the hashes and the bridge agree. :func:`view_lost` also
+    needs the schema: on a store without ``ViewComplete`` its read fails and
+    answers ``False``. Best effort like the rest of the bridge.
+    """
+    store = bridge_store(cfg)
+    if store.is_remote or not store.exists(cfg):
+        return
+    try:
+        ensure_bridge_store(cfg)
+    except Exception:  # bridge is best-effort, never fatal
+        logger.warning("witan.code.bridge.migrate_failed", exc_info=True)
+
+
 def _view_complete(client: OmnigraphClient) -> bool:
     """Whether ``client``'s view holds its ``ViewComplete`` row."""
     return bool(client.read("bridge.gq", "view_complete", {"slug": client.branch}))

@@ -673,6 +673,68 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
     assert not any("on-main" in k for k in endpoints())
 
 
+@requires_stack
+def test_the_first_branch_run_after_the_bridge_gains_view_complete_keeps_its_bindings(
+    tmp_path, monkeypatch
+):
+    """A local bridge built before `ViewComplete` cannot answer `view_lost`,
+    and taking the node drops every bridge and repo view. Run in
+    `write_bindings`, that drop came after the repo view's hashes had skipped
+    the unchanged `client.ts`, so the bridge view re-forked from main was
+    marked complete holding main's endpoint for it."""
+    import dataclasses
+    import re
+
+    from witan_code import config as cfg_module
+    from witan_code import indexer
+    from witan_code.graph import OmnigraphClient
+
+    monkeypatch.setenv("WITAN_REPO", REPO)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_module.load()
+    bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
+    old_schema = tmp_path / "bridge-before-ViewComplete.pg"
+    old_schema.write_text(
+        re.sub(
+            r"node ViewComplete \{.*?\n\}\n",
+            "",
+            cfg.bridge_schema_file.read_text(),
+            flags=re.DOTALL,
+        )
+    )
+    old_cfg = dataclasses.replace(cfg, bridge_schema_file=old_schema)
+
+    real_load = OmnigraphClient.load
+
+    def load_without_view_complete(self, records, *args, **kwargs):
+        # The writer from before the node, which never sent the row.
+        records = [r for r in records if r.get("type") != "ViewComplete"]
+        return real_load(self, records, *args, **kwargs)
+
+    base = _git_repo(tmp_path / "r")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+    with monkeypatch.context() as m:
+        m.setattr(OmnigraphClient, "load", load_without_view_complete)
+        indexer.index_path(base, config=old_cfg)
+        _git(base, "checkout", "-q", "-b", "feature/upgrade")
+        (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+        indexer.index_path(base, config=old_cfg)
+
+    indexer.index_path(base, config=cfg)
+
+    (view,) = [
+        b
+        for b in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
+        if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_upgrade")
+    ]
+    rows = OmnigraphClient(bridge_store, cfg.queries_dir, branch=view).read(
+        "bridge.gq", "all_bindings", {}
+    )
+    endpoints = {r["key_norm"] for r in rows if r["file"] == "client.ts"}
+    assert any("on-branch" in k for k in endpoints)
+    assert not any("on-main" in k for k in endpoints)
+
+
 def _fn(tool):
     """Unwrap + run a (possibly async) FastMCP tool directly, as the CLI does."""
     fn = getattr(tool, "fn", tool)
