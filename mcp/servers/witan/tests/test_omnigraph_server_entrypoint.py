@@ -1599,7 +1599,13 @@ def real_lock(config: Path) -> dict:
 
 
 def graph_stores(config: Path) -> set[str]:
-    return {path.name for path in (config / "graphs").iterdir()}
+    """The graph ids with a store under the root.
+
+    0.18 names a store `<id>.<ULID>.omni` on a version-5 ledger, so that a
+    graph removed and declared again gets a fresh root; earlier releases name
+    it `<id>.omni`.
+    """
+    return {path.name.split(".")[0] for path in (config / "graphs").iterdir()}
 
 
 def serve_until_locked_then_stop(
@@ -1644,11 +1650,7 @@ def test_real_first_boot_creates_the_graphs_and_leaves_no_lock(cluster_dir):
     entrypoint.converge(
         cluster_dir, real_env(cluster_dir), entrypoint.NoPeers(may_unlock=True)
     )
-    assert graph_stores(cluster_dir) == {
-        "memory.omni",
-        "code-example.omni",
-        "bridge.omni",
-    }
+    assert graph_stores(cluster_dir) == {"memory", "code-example", "bridge"}
     assert real_lock(cluster_dir)["locked"] is False
 
 
@@ -1706,7 +1708,7 @@ def test_real_dropped_graph_is_refused_and_its_storage_kept(cluster_dir):
 
     with pytest.raises(BootRefused, match=r"no longer declares \['bridge'\]"):
         entrypoint.converge(cluster_dir, env, entrypoint.NoPeers(may_unlock=True))
-    assert "bridge.omni" in graph_stores(cluster_dir)
+    assert "bridge" in graph_stores(cluster_dir)
     assert real_lock(cluster_dir)["locked"] is False
 
     entrypoint.converge(
@@ -1714,7 +1716,7 @@ def test_real_dropped_graph_is_refused_and_its_storage_kept(cluster_dir):
         {**env, "OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST": "bridge"},
         entrypoint.NoPeers(may_unlock=True),
     )
-    assert "bridge.omni" not in graph_stores(cluster_dir)
+    assert "bridge" not in graph_stores(cluster_dir)
     assert real_lock(cluster_dir)["locked"] is False
 
 

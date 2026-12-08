@@ -3039,6 +3039,104 @@ def test_full_text_rebuild_required_is_terminal_on_the_cli_path(stderr):
     assert og._classify_cli_error(stderr) == _http.FULL_TEXT_REBUILD_REQUIRED
 
 
+# Verbatim from the 0.18.0 CLI's `query` against a store 0.16.0 indexed.
+_FTS_REBUILD_STDERR_018 = (
+    "full-text index 'content_idx' requires rebuild: index analyzer generation "
+    "differs from this engine (index UUID b716b655-19e2-404f-ba7e-4af978d7b698); "
+    "run omnigraph index rebuild --kind full-text --target <target> --branch "
+    "<branch> on the live branch (historical snapshots are unchanged)\n"
+    'disposition: {"effects":"none","action":"recover"}'
+)
+
+
+def test_the_018_full_text_refusal_still_matches():
+    assert og._classify_cli_error(_FTS_REBUILD_STDERR_018) == (
+        _http.FULL_TEXT_REBUILD_REQUIRED
+    )
+
+
+def _refused_once(kind: str, message: str):
+    return lambda: og._attempt_result(_http.Outcome(kind, error=message))
+
+
+def test_a_local_full_text_refusal_names_the_clients_remedy(monkeypatch):
+    """omnigraph names its own command; a witan user runs `witan migrate
+    storage` (or reindexes a code graph), which takes the copy first."""
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/omnigraph")
+
+    class _Client(OmnigraphClient):
+        _FULL_TEXT_REBUILD_HINT = "Run `witan migrate storage`."
+
+    local = _Client("/var/lib/witan/graph.omni", Path("/queries"))
+    served = _Client("https://graph.example", Path("/queries"), graph_id="g")
+    attempt = _refused_once(_http.FULL_TEXT_REBUILD_REQUIRED, _FTS_REBUILD_STDERR_018)
+
+    for client, named in ((local, True), (served, False)):
+        with pytest.raises(RuntimeError) as raised:
+            client._retry_loop(
+                attempt, "query", is_write=False, surface_conflict=False, deadline=None
+            )
+        message = str(raised.value)
+        assert ("witan migrate storage" in message) is named
+        if named:
+            assert message.index("witan migrate storage") < message.index(
+                "omnigraph index rebuild"
+            )
+
+
+def test_a_released_snapshot_is_terminal_and_keeps_its_code(monkeypatch):
+    """0.18's 410: nothing was written and the commit will not come back, so
+    it fails on the first attempt with the code a caller can test."""
+    client = _client(monkeypatch)
+    monkeypatch.setattr(og.time, "sleep", lambda s: pytest.fail("retried"))
+    attempt = _refused_once(
+        _http.SNAPSHOT_RELEASED,
+        "cleanup released graph commit c1; select a retained snapshot",
+    )
+
+    with pytest.raises(og.OmnigraphError) as raised:
+        client._retry_loop(
+            attempt,
+            "branch create",
+            is_write=True,
+            surface_conflict=True,
+            deadline=None,
+        )
+    assert raised.value.code == "snapshot_released"
+    assert "retained" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "returncode", "expected"),
+    [
+        # Verbatim from the 0.18.0 CLI's `branch create --from-commit` after
+        # `cleanup --keep 1` on a local store.
+        (
+            (
+                "cleanup released graph commit hb1.01M996WBNFET4JQY5D97ZQG90Y.1."
+                "01M996WBNFET4JQY5D97ZQG90Y; select a retained snapshot\n"
+                'disposition: {"effects":"none","action":"fix"}'
+            ),
+            1,
+            _http.SNAPSHOT_RELEASED,
+        ),
+        # The engine's wording at v0.18.0 (error.rs); not reproduced. Exit 75
+        # alone would read as the admission cap.
+        (
+            (
+                "staged object 'x' is gone before its write published; the write "
+                "is refused and the graph is unchanged, send it again"
+            ),
+            75,
+            _http.RETRYABLE,
+        ),
+    ],
+    ids=["snapshot_released", "staged_object_expired"],
+)
+def test_the_018_refusals_classify_on_the_cli_path(stderr, returncode, expected):
+    assert og._classify_cli_error(stderr, returncode) == expected
+
+
 @pytest.mark.parametrize(
     "stderr", [_FTS_REBUILD_STDERR, _FTS_REBUILD_STDERR_015], ids=["0.10", "0.15"]
 )

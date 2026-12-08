@@ -7,7 +7,6 @@ store, an unreadable one, a dangling symlink) worth pinning explicitly.
 
 import json
 import os
-import re
 import subprocess
 import threading
 import time
@@ -22,7 +21,7 @@ from witan_core import omnigraph_http as http_module
 from witan_core.graph_ids import BRIDGE_GRAPH_ID, code_graph_id
 from witan_core.omnigraph import store_cli_args
 
-from .conftest import requires_stack
+from .conftest import requires_stack, schema_without
 
 
 class _StubClient:
@@ -351,11 +350,9 @@ def test_a_bridge_from_before_a_new_node_takes_it(node, tmp_path, monkeypatch):
 
     monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
     cfg = cfg_mod.load()
-    current = cfg.bridge_schema_file.read_text()
-    old, removed = re.subn(rf"node {node} \{{.*?\n\}}\n", "", current, flags=re.DOTALL)
-    assert removed == 1
-    old_schema = tmp_path / f"bridge-before-{node}.pg"
-    old_schema.write_text(old)
+    old_schema = schema_without(
+        cfg.bridge_schema_file, node, tmp_path / f"bridge-before-{node}.pg"
+    )
     store = cfg_mod.bridge_store_path(cfg.code_dir)
     _init_with_a_view(old_schema, store)
     plan = _plan(cfg.bridge_schema_file, store)

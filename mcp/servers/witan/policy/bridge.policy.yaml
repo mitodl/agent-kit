@@ -133,3 +133,12 @@ rules:
     allow:
       actors: { group: witan-admin }
       actions: [reclaim]
+  # From 0.18 a serving cluster server holds main's writer epoch, and the
+  # window's direct optimize and cleanup are fenced unless they pass
+  # `--claim`, which the CLI authorizes as `branch_claim` on main. The next
+  # server boot claims main back.
+  - id: admin-claim-bridge
+    allow:
+      actors: { group: witan-admin }
+      actions: [branch_claim]
+      target_branch_scope: protected

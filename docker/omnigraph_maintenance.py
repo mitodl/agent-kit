@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nightly maintenance window for the omnigraph data tier (omnigraph 0.13 to 0.16).
+"""Nightly maintenance window for the omnigraph data tier (omnigraph 0.18).
 
 `omnigraph optimize` and `cleanup` are direct writers of the storage root.
 From 0.12 on a direct writer is refused with `state_lock_held` while the
@@ -12,8 +12,8 @@ that window:
     scale the server Deployment to 0
     wait until no live pod matches the Deployment's own selector
     lock    -> force-unlock the `serve` lock; any other lock: stop
-    per graph: optimize, force-unlock
-    on a cleanup day, per graph: cleanup, force-unlock
+    per graph: optimize --claim, force-unlock
+    on a cleanup day, per graph: cleanup --claim, force-unlock
     restore the replica count, release the Lease
 
 The last line also runs when the window is cut short: by SIGTERM (the Job's
@@ -51,8 +51,21 @@ work. Every command still leaves its `graph_operation` lock on 0.14: only a
 server's `serve` lock is leased and released on its own (omnigraph v0.14.0
 `crates/omnigraph-cluster/src/state_lock.rs:74-87`).
 
-Design: docs/internals/design/omnigraph-0-13-upgrade-spec.md (D5) and
-omnigraph-0-14-upgrade-spec.md (D3). The Lease, the pod check, the CLI
+From 0.18 a cluster server claims each graph's `main` writer epoch when it
+starts, and a direct `optimize` or `cleanup` that holds no epoch is fenced:
+"writer fenced on branch 'main': the branch is at writer epoch 1 and this
+process held no epoch there; nothing was published". So both pass `--claim`,
+which raises the epoch for the command's own process and needs `branch_claim`
+on `main` in the graph's policy as well as `maintain` or `reclaim`. The next
+server start claims `main` back the same way. A fenced command and a claimed
+one both still leave their `graph_operation` lock ("cluster admission
+retained"), so the unlock after each command stays. The 0.17.1 CLI refuses
+`--claim` as an unexpected argument, so this window needs the 0.18 CLI.
+
+Design: docs/internals/design/omnigraph-0-13-upgrade-spec.md (D5),
+omnigraph-0-14-upgrade-spec.md (D3), and omnigraph-0-18-upgrade-spec.md
+("Maintenance passes `--claim`, still unlocks its own lock, and its actor
+gains `branch_claim`"). The Lease, the pod check, the CLI
 wrappers and their two dialects are the server entrypoint's
 (omnigraph_server_entrypoint.py), which this is installed beside.
 """
@@ -463,7 +476,7 @@ class Window:
         the timeout fails wherever the pass starts.
         """
         for graph in self._graphs:
-            self._maintain(graph, "optimize")
+            self._maintain(graph, "optimize", "--claim")
         if not cleanup:
             return
         night = cleanup_nights_before(
@@ -480,6 +493,7 @@ class Window:
                 *self._settings.cleanup_retention,
                 "--confirm",
                 "--yes",
+                "--claim",
             )
 
     def _maintain(self, graph: str, command: str, *args: str) -> None:

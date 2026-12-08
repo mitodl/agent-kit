@@ -9,7 +9,7 @@ import pytest
 from witan_code import repo as repo_module
 from witan_core.omnigraph import OmnigraphConflict, OmnigraphError
 
-from .conftest import SAMPLE, requires_stack
+from .conftest import SAMPLE, requires_stack, schema_without
 
 REPO = "https://github.com/test/cg"
 LEAKED_REPO = "https://github.com/test/leaked-git-context"
@@ -674,16 +674,14 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
 
 
 @requires_stack
-def test_the_first_branch_run_after_the_bridge_gains_view_complete_keeps_its_bindings(
+def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
     tmp_path, monkeypatch
 ):
-    """A local bridge built before `ViewComplete` cannot answer `view_lost`,
-    and taking the node drops every bridge and repo view. Run in
-    `write_bindings`, that drop came after the repo view's hashes had skipped
-    the unchanged `client.ts`, so the bridge view re-forked from main was
-    marked complete holding main's endpoint for it."""
+    """Taking a new bridge node drops every bridge and repo view of a local
+    store. Run in `write_bindings`, that drop came after the repo view's
+    hashes had skipped the unchanged `client.ts`, so the bridge view re-forked
+    from main was marked complete holding main's endpoint for it."""
     import dataclasses
-    import re
 
     from witan_code import config as cfg_module
     from witan_code import indexer
@@ -693,14 +691,8 @@ def test_the_first_branch_run_after_the_bridge_gains_view_complete_keeps_its_bin
     monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
     cfg = cfg_module.load()
     bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
-    old_schema = tmp_path / "bridge-before-ViewComplete.pg"
-    old_schema.write_text(
-        re.sub(
-            r"node ViewComplete \{.*?\n\}\n",
-            "",
-            cfg.bridge_schema_file.read_text(),
-            flags=re.DOTALL,
-        )
+    old_schema = schema_without(
+        cfg.bridge_schema_file, "ViewComplete", tmp_path / "bridge-before.pg"
     )
     old_cfg = dataclasses.replace(cfg, bridge_schema_file=old_schema)
 

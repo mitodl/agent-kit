@@ -1,10 +1,6 @@
-### Added
-
-- A `ViewComplete` node in the bridge schema, one row per branch view keyed by the view's name, and a `view_complete` query in `bridge.gq` that reads it. A branch write puts the row last in the load that carries its bindings, and bridge `main` never holds one.
-
 ### Changed
 
-- The `code-bridge` graph has to carry the `ViewComplete` schema before this release indexes a branch into it, because a load carrying a type the graph lacks fails the whole bridge write. A client indexing through a deployed witan also reads `view_complete` from that server's copy of `bridge.gq`, and one older than this release lacks it, so the check answers that the view is not lost and a retry after a failed bridge load runs incrementally. Both the omnigraph-server image (the schema) and the witan image (the query) built from this release have to be deployed before it indexes a branch through them. A default-branch index writes bridge `main`, carries no row and is unaffected. A branch view written before this release has no row, so the next index of each such branch re-parses the whole checkout once.
+- A branch write ends its bridge load with the view's `ViewComplete` row, so it lands in the load's last batch, after every binding, symbol and use row. Bridge `main` never holds one. The `code-bridge` graph has to carry the `ViewComplete` schema, and a deployed witan the `view_complete` query, before this release indexes a branch through them: a load carrying a type the graph lacks fails the whole bridge write, and an older witan answers that the view is not lost, so a retry after a failed bridge load runs incrementally. Both shipped a release earlier. A default-branch index writes bridge `main`, carries no row and is unaffected. A branch view written before this release has no row, so the next index of each such branch re-parses the whole checkout once.
 
 ### Fixed
 
