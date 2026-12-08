@@ -792,3 +792,42 @@ def test_an_absolute_path_reads_its_own_checkout_not_the_cwds(graph):
         )
     )
     assert {"compute", "twice"} <= {r["name"] for r in rows}
+
+
+def test_hover_on_a_generated_client_call_looks_up_its_operation_key():
+    """A generated-client row's ``key`` is the call as written
+    (``api.v3ProgramEnrollmentsList``), which normalizes to nothing the
+    providers carry; the lookup has to use its ``op:`` join key."""
+    from types import SimpleNamespace
+
+    op = "op:@mitodl/mitxonline-api-axios:v3programenrollmentslist"
+    asked: list[str] = []
+
+    def side(repo):
+        def tool(*, kind, key):
+            asked.append(key)
+            return [{"repo": repo, "file": "f", "line": 1}] if key == op else []
+
+        return tool
+
+    plugin = CodePlugin()
+    plugin._bindings = lambda ctx, uri: [
+        {
+            "kind": "endpoint",
+            "key": "programEnrollmentsApi.v3ProgramEnrollmentsList",
+            "key_norm": op,
+            "line": 40,
+        }
+    ]
+    plugin._listed = lambda ctx, rows: [f"- {r[0]}" for r in rows]
+    ctx = SimpleNamespace(
+        tools=SimpleNamespace(
+            code_interface_providers=side(RI), code_interface_consumers=side(RA)
+        )
+    )
+    [section] = plugin._contract_sections(ctx, "file:///x.ts", 39)
+    assert asked == [op, op]
+    assert section.startswith(
+        f"**endpoint** {escape_markdown('programEnrollmentsApi.v3ProgramEnrollmentsList')}"
+    )
+    assert f"- {RI}" in section and f"- {RA}" in section
