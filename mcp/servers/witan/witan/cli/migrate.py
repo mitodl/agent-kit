@@ -612,16 +612,32 @@ def _migrate_storage(old_binary: str | None, yes: bool) -> None:
     if not result["migrated"]:
         console.print(esc(result["reason"]))
         return
+    # Only the two in-place routes rebuild full-text indexes; the export
+    # rebuild builds fresh ones in a new store.
+    rebuilt: list[str] = []
     if result["method"] == "upgrade":
         how = "upgraded in place, history kept"
+        rebuilt = result["full_text_rebuilt"]
     elif result["method"] == "full_text_rebuild":
-        how = "full-text indexes rebuilt on " + ", ".join(result["full_text_rebuilt"])
+        how = "format unchanged"
+        rebuilt = result["full_text_rebuilt"]
     else:
         how = f"rebuilt, old binary: {result['old_binary']}"
+    if rebuilt:
+        how += "; full-text indexes rebuilt on " + ", ".join(rebuilt)
     console.print(
-        f"[green]Migrated[/green] {result['store']} "
-        f"({how}, backup: {result['backup']})."
+        f"[green]Migrated[/green] {esc(result['store'])} "
+        f"({esc(how)}, backup: {esc(result['backup'])})."
     )
+    if rebuilt:
+        # Measured: omnigraph 0.17.1 searched a store 0.16.0 indexed, and
+        # refused the same store after 0.18.0's `index rebuild --kind
+        # full-text` ("index analyzer generation differs from this engine").
+        console.print(
+            "[yellow]The full-text rebuild is one-way: omnigraph 0.17.1 cannot "
+            "search an index 0.18 rebuilt. To go back to an older omnigraph, "
+            "restore the backup.[/yellow]"
+        )
     console.print(esc(result["verify"]))
 
 

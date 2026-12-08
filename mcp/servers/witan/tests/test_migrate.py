@@ -3368,3 +3368,52 @@ def test_merge_reports_divergence_against_two_real_stores(server, tmp_path):
     assert blind["diverged"] == 0
     assert told["diverged"] == 1
     assert [d["slug"] for d in told["decisions"] if d.get("diverged")] == [slug]
+
+
+@pytest.mark.parametrize(
+    ("method", "rebuilt", "expected"),
+    [
+        (
+            "upgrade",
+            ["main"],
+            "upgraded in place, history kept; full-text indexes rebuilt on main",
+        ),
+        (
+            "full_text_rebuild",
+            ["main", "feat"],
+            "format unchanged; full-text indexes rebuilt on main, feat",
+        ),
+        ("upgrade", [], "upgraded in place, history kept,"),
+    ],
+)
+def test_storage_names_the_rebuilt_branches_and_that_the_rebuild_is_one_way(
+    monkeypatch, capsys, method, rebuilt, expected
+):
+    """Both in-place routes can rebuild full-text indexes, and after that an
+    older omnigraph cannot search the store: the backup is the way back."""
+    from types import SimpleNamespace
+
+    from witan.cli import migrate
+
+    result = {
+        "migrated": True,
+        "method": method,
+        "store": "/s/graph.omni",
+        "backup": "/s/graph.omni.pre-migrate",
+        "full_text_rebuilt": rebuilt,
+        "verify": "ok",
+    }
+    monkeypatch.setattr(
+        migrate,
+        "_srv",
+        lambda: SimpleNamespace(
+            client=SimpleNamespace(graph_uri="/s/graph.omni"),
+            migrate_storage_format=lambda _old: result,
+        ),
+    )
+
+    migrate._migrate_storage(None, yes=True)
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert expected in out
+    assert ("one-way" in out) is bool(rebuilt)
