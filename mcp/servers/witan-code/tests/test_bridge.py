@@ -1194,10 +1194,10 @@ def test_operation_keys_fall_back_to_the_path_without_the_query():
             return [{"key_norm": "op:a:x"}, {"key_norm": "op:a:x"}, {"key_norm": None}]
 
     path = "/api/v3/program_enrollments"
-    assert srv._expand_endpoint_keys(OldServer(), path) == [path]
-    assert srv._expand_endpoint_keys(NewServer(), path) == [path, "op:a:x"]
+    assert srv._operation_providers(OldServer(), path) == {}
+    assert srv._operation_providers(NewServer(), path) == {"op:a:x": []}
     # An operation key is already the join key.
-    assert srv._expand_endpoint_keys(OldServer(), "op:a:x") == ["op:a:x"]
+    assert srv._operation_providers(OldServer(), "op:a:x") == {}
 
 
 def test_a_bridge_failure_other_than_a_missing_query_is_not_swallowed():
@@ -1212,7 +1212,7 @@ def test_a_bridge_failure_other_than_a_missing_query_is_not_swallowed():
             raise RuntimeError("401 Unauthorized")
 
     with pytest.raises(RuntimeError, match="401"):
-        srv._expand_endpoint_keys(Down(), "/api/v3/program_enrollments")
+        srv._operation_providers(Down(), "/api/v3/program_enrollments")
 
 
 def test_a_shared_path_labels_each_client_call_with_its_provider(monkeypatch):

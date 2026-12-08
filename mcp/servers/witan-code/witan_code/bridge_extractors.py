@@ -537,6 +537,19 @@ def client_instances(text: str) -> dict[str, str]:
     ``as`` alias is the class's local name. A type-only import, whole or per
     name, gives nothing an instance can be built from.
     """
+    classes = _imported_client_classes(text)
+    if not classes:
+        return {}
+    return {
+        m.group(1): classes[m.group(2)]
+        for m in _TS_CLIENT_NEW.finditer(text)
+        if m.group(2) in classes
+    }
+
+
+def _imported_client_classes(text: str) -> dict[str, str]:
+    """Local class name -> client package, for each value import from an
+    ``@mitodl/`` client package."""
     classes: dict[str, str] = {}
     for m in _TS_CLIENT_IMPORT.finditer(text):
         for spec in m.group(1).split(","):
@@ -545,13 +558,7 @@ def client_instances(text: str) -> dict[str, str]:
                 continue
             local = parts[2] if len(parts) == 3 and parts[1] == "as" else parts[0]
             classes[local] = m.group(2)
-    if not classes:
-        return {}
-    return {
-        m.group(1): classes[m.group(2)]
-        for m in _TS_CLIENT_NEW.finditer(text)
-        if m.group(2) in classes
-    }
+    return classes
 
 
 def operation_consumer(
@@ -823,21 +830,27 @@ def _openapi_endpoints(
                 continue
             key = f"{method.upper()} {url}"
             out.append(_binding("endpoint", key, "provider", rel, framework="drf"))
-            operation_id = (
-                operation.get("operationId") if isinstance(operation, dict) else None
-            )
-            if not isinstance(operation_id, str) or not operation_id:
-                continue
-            out.extend(
-                ParsedBinding(
-                    kind="endpoint",
-                    key=normalize_endpoint(url),
-                    key_norm=operation_key(package, operation_id),
-                    role="provider",
-                    file=rel,
-                    sub_kind="operation",
-                    framework="drf",
-                )
-                for package in client_packages
-            )
+            out.extend(_operation_providers_for(url, operation, rel, client_packages))
     return out
+
+
+def _operation_providers_for(
+    url: str, operation: object, rel: str, client_packages: tuple[str, ...]
+) -> list[ParsedBinding]:
+    """One ``operation`` provider row per client package for a spec operation
+    with an ``operationId``; none without one."""
+    operation_id = operation.get("operationId") if isinstance(operation, dict) else None
+    if not isinstance(operation_id, str) or not operation_id:
+        return []
+    return [
+        ParsedBinding(
+            kind="endpoint",
+            key=normalize_endpoint(url),
+            key_norm=operation_key(package, operation_id),
+            role="provider",
+            file=rel,
+            sub_kind="operation",
+            framework="drf",
+        )
+        for package in client_packages
+    ]

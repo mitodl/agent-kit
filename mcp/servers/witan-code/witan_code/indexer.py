@@ -881,17 +881,11 @@ def index_paths(
     # (docs/BRANCH_INDEXING.md § Bridge store) rather than skipping the bridge
     # entirely: the shared main view still never sees in-flight bindings, but
     # they're no longer dropped on the floor either.
-    rebound = _client_importers(relinked, parsed_files, slug, existing, purged_ids)
-    for parsed in rebound:
-        bindings.extend(parsed.bindings)
-        touched_files.append(parsed.path)
-    bindings.extend(
-        _client_call_bindings(
-            [*parsed_files, *rebound],
-            base,
-            _module_index(slug, existing, purged_ids, (p.path for p in parsed_files)),
-        )
+    client_bindings, rebound_paths = _client_bindings_for_run(
+        relinked, parsed_files, base, slug, existing, purged_ids
     )
+    bindings.extend(client_bindings)
+    touched_files.extend(rebound_paths)
     identity = package_map.load(base, slug)
     if full_repo:
         repo_bindings, repo_sources = bridge_extractors.extract_repo_bindings(
@@ -1592,28 +1586,132 @@ def _client_importers(
     each one's ``bindings`` back along with its client calls. Its stored
     external uses go too, which loses nothing: only a Python file has any.
     """
-    prefix = f"{slug}#"
-    changed = {p.path for p in parsed_files if p.language in _CLIENT_LANGUAGES} | {
-        fid.removeprefix(prefix)
-        for fid in dropped
-        if Path(fid).suffix in _CLIENT_EXTENSIONS
-    }
+    changed = _client_module_paths(parsed_files, dropped, slug)
     if not changed:
         return []
     # The dropped files stay in this index, so an import of one still resolves.
     modules = _module_index(slug, existing, set(), (p.path for p in parsed_files))
-    out: list[ParsedFile] = []
-    for parsed in relinked:
-        if parsed.language not in _CLIENT_LANGUAGES:
-            continue
-        for receiver in {receiver for _, (receiver, _) in parsed.member_calls}:
-            binding = parsed.import_bindings.get(receiver)
-            if binding is None or binding.member is None:
-                continue
-            if modules.find(parsed.language, binding.module, parsed.path) in changed:
-                out.append(parsed)
-                break
-    return out
+    return [
+        parsed
+        for parsed in relinked
+        if parsed.language in _CLIENT_LANGUAGES
+        and _calls_into(parsed, changed, modules)
+    ]
+
+
+def _client_bindings_for_run(
+    relinked: list[ParsedFile],
+    parsed_files: list[ParsedFile],
+    base: Path,
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+) -> tuple[list[ParsedBinding], list[str]]:
+    """The client-call bindings this run writes, and the paths of the
+    unchanged files it rewrites to get them.
+
+    The parsed files' calls, plus those of the re-linked files whose client
+    module this run changed or dropped (:func:`_client_importers`), each
+    written back with its own bindings.
+    """
+    rebound = _client_importers(relinked, parsed_files, slug, existing, dropped)
+    bindings = [b for parsed in rebound for b in parsed.bindings]
+    bindings += _client_call_bindings(
+        [*parsed_files, *rebound],
+        base,
+        _module_index(slug, existing, dropped, (p.path for p in parsed_files)),
+    )
+    return bindings, [p.path for p in rebound]
+
+
+def _client_module_paths(
+    parsed_files: list[ParsedFile], dropped: set[str], slug: str
+) -> set[str]:
+    """The TypeScript/JavaScript files this run parsed or dropped."""
+    prefix = f"{slug}#"
+    return {p.path for p in parsed_files if p.language in _CLIENT_LANGUAGES} | {
+        fid.removeprefix(prefix)
+        for fid in dropped
+        if Path(fid).suffix in _CLIENT_EXTENSIONS
+    }
+
+
+def _imported_file(
+    parsed: ParsedFile, name: str, modules: xref.ModuleIndex
+) -> tuple[str, str] | None:
+    """The repo file ``name`` is imported from by name, and its name there."""
+    binding = parsed.import_bindings.get(name)
+    if binding is None or binding.member is None:
+        return None
+    target = modules.find(parsed.language, binding.module, parsed.path)
+    return None if target is None else (target, binding.member)
+
+
+def _calls_into(parsed: ParsedFile, paths: set[str], modules: xref.ModuleIndex) -> bool:
+    """Whether a ``receiver.method()`` call's receiver is imported from one of
+    ``paths``."""
+    for _, (receiver, _) in parsed.member_calls:
+        found = _imported_file(parsed, receiver, modules)
+        if found is not None and found[0] in paths:
+            return True
+    return False
+
+
+class _ClientInstances:
+    """The generated-client instances files build, each file read once."""
+
+    def __init__(self, base: Path, modules: xref.ModuleIndex) -> None:
+        self._base = base
+        self._modules = modules
+        self._texts: dict[str, str | None] = {}
+        self._instances: dict[str, dict[str, str]] = {}
+
+    def text(self, rel: str) -> str | None:
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = (self._base / rel).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                self._texts[rel] = None
+        return self._texts[rel]
+
+    def calls(self, parsed: ParsedFile) -> list[tuple[int, str, str, str]]:
+        """``(line, receiver, method, package)`` for each of the file's calls
+        through a client instance."""
+        # A file builds an instance only after importing its class from an
+        # `@mitodl/` package, which its package consumer rows already show,
+        # so most files are never read again here.
+        builds_own = any(
+            b.kind == "package" and b.role == "consumer" for b in parsed.bindings
+        )
+        out = []
+        for line, (receiver, method) in parsed.member_calls:
+            package = self._package_of(parsed, receiver, builds_own=builds_own)
+            if package is not None:
+                out.append((line, receiver, method, package))
+        return out
+
+    def _package_of(
+        self, parsed: ParsedFile, receiver: str, *, builds_own: bool
+    ) -> str | None:
+        if builds_own:
+            package = self._built_in(parsed.path).get(receiver)
+            if package is not None:
+                return package
+        found = _imported_file(parsed, receiver, self._modules)
+        if found is None or found[0] == parsed.path:
+            return None
+        target, member = found
+        return self._built_in(target).get(member)
+
+    def _built_in(self, rel: str) -> dict[str, str]:
+        if rel not in self._instances:
+            text = self.text(rel)
+            self._instances[rel] = (
+                bridge_extractors.client_instances(text) if text else {}
+            )
+        return self._instances[rel]
 
 
 def _client_call_bindings(
@@ -1636,53 +1734,17 @@ def _client_call_bindings(
     self-provided penalty does later, which keeps a repo's calls to its own
     client under the edge cutoff.
     """
-    texts: dict[str, str | None] = {}
-    instances: dict[str, dict[str, str]] = {}
-
-    def text_of(rel: str) -> str | None:
-        if rel not in texts:
-            try:
-                texts[rel] = (base / rel).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                texts[rel] = None
-        return texts[rel]
-
-    def instances_in(rel: str) -> dict[str, str]:
-        if rel not in instances:
-            text = text_of(rel)
-            instances[rel] = bridge_extractors.client_instances(text) if text else {}
-        return instances[rel]
-
+    clients = _ClientInstances(base, modules)
     out: list[ParsedBinding] = []
     for parsed in parsed_files:
-        if not parsed.member_calls:
+        calls = clients.calls(parsed)
+        if not calls:
             continue
-        # A file builds an instance only after importing its class from an
-        # `@mitodl/` package, which its package consumer rows already show,
-        # so most files are never read again here.
-        imports_client = any(
-            b.kind == "package" and b.role == "consumer" for b in parsed.bindings
+        score = bridge_extractors._compute_file_confidence(
+            parsed.path, clients.text(parsed.path) or ""
         )
-        confidence: float | None = None
-        for line, (receiver, method) in parsed.member_calls:
-            package = (
-                instances_in(parsed.path).get(receiver) if imports_client else None
-            )
-            if package is None:
-                binding = parsed.import_bindings.get(receiver)
-                if binding is None or binding.member is None:
-                    continue
-                target = modules.find(parsed.language, binding.module, parsed.path)
-                if target is None or target == parsed.path:
-                    continue
-                package = instances_in(target).get(binding.member)
-                if package is None:
-                    continue
-            if confidence is None:
-                score = bridge_extractors._compute_file_confidence(
-                    parsed.path, text_of(parsed.path) or ""
-                )
-                confidence = min(1.0, score + 0.3)
+        confidence = min(1.0, score + 0.3)
+        for line, receiver, method, package in calls:
             consumer = bridge_extractors.operation_consumer(
                 package,
                 f"{receiver}.{method}",
@@ -1755,16 +1817,10 @@ def _cross_file_records(
             if p.language in xref.LANGUAGES
             for word in _relink_words(p)
         } | {
-            # An `index.ts` is also imported by its directory's name.
             word
             for fid in dropped
-            if fid.startswith(prefix)
-            and (path := Path(fid.removeprefix(prefix))).suffix in _CLIENT_EXTENSIONS
-            for word in (
-                path.stem,
-                path.parent.name if path.stem == "index" else "",
-            )
-            if word
+            if fid.startswith(prefix) and Path(fid).suffix in _CLIENT_EXTENSIONS
+            for word in _dropped_relink_words(fid.removeprefix(prefix))
         }
         for rel in repo_module.files_mentioning(relink, sorted(words), _XREF_GLOBS):
             file_id = prefix + rel
@@ -1962,6 +2018,18 @@ def _relink_words(parsed: ParsedFile) -> set[str]:
     if path.stem == "index":
         words.add("index")
     if path.parent.name:
+        words.add(path.parent.name)
+    return words
+
+
+def _dropped_relink_words(rel: str) -> set[str]:
+    """Words an importer of a dropped TypeScript/JavaScript file has to
+    contain: its name and, for an ``index.ts``, its directory's. Unlike
+    :func:`_relink_words` there are no defined names to add, since the
+    file is gone."""
+    path = Path(rel)
+    words = {path.stem}
+    if path.stem == "index" and path.parent.name:
         words.add(path.parent.name)
     return words
 

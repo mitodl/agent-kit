@@ -184,7 +184,7 @@ query bindings_by_key_role_repo($kind: String, $key_norm: String, $role: String,
 // The generated-client operation rows a spec provides for one path: their
 // `key` is the operation's normalized path and their `key_norm` the `op:` key
 // a client call joins (docs/SYMBOL_FORMAT.md § Generated client operations).
-// Backs `server._expand_endpoint_keys`, so a path query also finds the calls.
+// Backs `server._operation_providers`, so a path query also finds the calls.
 
 query operation_bindings_for_path($kind: String, $sub_kind: String, $role: String, $key: String) {
     match {
