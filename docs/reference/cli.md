@@ -1690,6 +1690,10 @@ If the current binary can convert the store in place (``omnigraph
 upgrade``; from omnigraph 0.13, a format-9 store written by 0.11), it
 does, and commit history and branches are kept. No old binary is needed.
 
+If the current binary opens the store but cannot search a full-text index
+an older omnigraph built (omnigraph 0.18), it rebuilds those indexes on
+each branch, and the format, history and branches stay as they were.
+
 Otherwise, using a still-installed pre-upgrade ``omnigraph`` binary, it
 replays the documented rebuild — export with the old binary, then
 ``init`` + ``load`` with the new one. Node/edge data, vectors, and blobs
@@ -1697,7 +1701,7 @@ are preserved; commit history and branches are not.
 
 Either way the original store is kept as ``<store>.pre-migrate``.
 
-No-op if the store already opens fine with the current binary. Only
+No-op if the store already opens and searches fine with the current binary. Only
 handles local on-disk stores — s3:// and http(s):// stores are managed
 externally and must be rebuilt by hand per omnigraph's upgrade docs.
 
@@ -1910,7 +1914,9 @@ Force re-index PATH, ignoring content hashes.
 * `PATH, --path`: *[default: .]*
 * `--rebuild, --no-rebuild`: Delete this repo's code graph, and the shared bridge graph if it is
     also unreadable, before indexing — the recovery for a store the
-    installed omnigraph cannot open (`witan-code doctor`). A code graph is
+    installed omnigraph cannot open (`witan-code doctor`), or a local one
+    it opens but cannot search or branch (a full-text index built before
+    omnigraph 0.18, or a branch 0.17 created). A code graph is
     derived from the checkout, so this rebuilds it from source and needs no
     pre-upgrade binary; the deleted store is not backed up, because a copy
     nothing installed can read is just disk. Dropping the bridge costs
