@@ -118,10 +118,11 @@ Branch stores are re-derivable caches, so lifecycle is deletion, not merge:
   that leaves the schema as it was keeps them. Until the next full index of
   a branch (SessionStart, or `witan-code index`), its view holds `main`'s
   rows plus whatever the edit hook has indexed since. When the local bridge
-  store drops its views, every local code store drops its views too: the
-  indexer writes a branch's bindings only for the files its code view
-  parses, so a code view left current would leave the re-forked bridge view
-  on `main`'s bindings. If the apply still fails once the views are gone,
+  store drops its views, the code stores keep theirs, and the bridge is
+  migrated before a run reads its code view's hashes: a branch whose code
+  view is present and bridge view missing re-parses the whole checkout on
+  its next run, an edit-hook batch included (`bridge.view_lost`), so its
+  bridge view gets its own bindings back rather than `main`'s. If the apply still fails once the views are gone,
   the views are not dropped again until the schema file changes
   (`<store>.views_drop_failed` holds its mtime). The shared graphs drop
   their views in the omnigraph-server deploy
