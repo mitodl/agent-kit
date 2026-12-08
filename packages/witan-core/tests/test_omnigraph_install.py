@@ -328,9 +328,12 @@ _VERSION_0_15_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.15.0
 #: The same from the real v0.16.0 linux-x86_64 release (digest in the history),
 #: which writes format 17, still serves from 14, and keeps HTTP contract 0.14.
 _VERSION_0_16_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.16.0.json"
-#: The same from the real v0.17.1 linux-x86_64 release (the pinned digest),
+#: The same from the real v0.17.1 linux-x86_64 release (digest in the history),
 #: which writes format 18, still serves from 14, and keeps HTTP contract 0.14.
 _VERSION_0_17_1 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.17.1.json"
+#: The same from the real v0.18.0 linux-x86_64 release (the pinned digest),
+#: which writes format 20, still serves from 14, and keeps HTTP contract 0.14.
+_VERSION_0_18_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.18.0.json"
 
 
 def _json_version_binary(path: Path, document: str) -> Path:
@@ -393,6 +396,19 @@ def test_reported_build_reads_the_0_17_document(tmp_path):
         http_contract="0.14",
         writes=18,
         serves=(14, 18),
+    )
+
+
+def test_reported_build_reads_the_0_18_document(tmp_path):
+    """0.18.0's document has the same shape; only the numbers moved."""
+    binary = _json_version_binary(tmp_path / "og", _VERSION_0_18_0.read_text())
+
+    assert oi.reported_build(binary) == oi.OmnigraphBuild(
+        version="0.18.0",
+        commit="e888cf7024ae97d9ae9d429ee10569954f1886bf",
+        http_contract="0.14",
+        writes=20,
+        serves=(14, 20),
     )
 
 
