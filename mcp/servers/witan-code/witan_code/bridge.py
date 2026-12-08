@@ -376,24 +376,33 @@ def drop_view(
         logger.warning("witan.code.bridge.view_drop_failed", exc_info=True)
 
 
-def migrate_local(cfg: cfg_module.Config) -> None:
+def migrate_local(cfg: cfg_module.Config) -> bool:
     """Bring an existing local bridge store up to the shipped schema.
 
-    For :func:`witan_code.indexer.index_paths`, BEFORE it opens the repo's
-    view. :func:`write_bindings` migrates the store too, but there the
-    migration can drop every bridge and repo view after the run has read the
-    repo view's hashes and skipped the files they match, and the bridge view
-    re-forked from bridge main would then hold main's rows for those files.
-    Run first, the dropped repo view is forked from main again too, so the
-    hashes and the bridge agree. Best effort like the rest of the bridge.
+    For :func:`witan_code.indexer.index_paths`, BEFORE it reads the repo
+    view's hashes. :func:`write_bindings` migrates the store too, but there
+    the migration can drop the bridge views after the run has skipped the
+    files those hashes match, and the bridge view re-forked from bridge main
+    would then hold main's rows for them. Run first, :func:`view_lost` finds
+    the view missing and the run re-parses the whole checkout.
+
+    Best effort like the rest of the bridge, so a failure is logged rather
+    than raised. ``False`` means it failed, and the run has to re-parse the
+    whole checkout anyway: the migration in :func:`write_bindings` may still
+    succeed and drop the views.
+
+    :returns: whether the store is current, or there is none to migrate.
+    :rtype: bool
     """
     store = bridge_store(cfg)
     if store.is_remote or not store.exists(cfg):
-        return
+        return True
     try:
         ensure_bridge_store(cfg)
     except Exception:  # bridge is best-effort, never fatal
         logger.warning("witan.code.bridge.migrate_failed", exc_info=True)
+        return False
+    return True
 
 
 def _stored_use_files(client: OmnigraphClient, repo: str) -> set[str] | None:

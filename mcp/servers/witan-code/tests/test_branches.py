@@ -675,17 +675,22 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
 
 
 @requires_stack
+@pytest.mark.parametrize("early_migration", ["succeeds", "fails"])
 def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, early_migration
 ):
-    """Taking a new bridge node drops every bridge and repo view of a local
-    store. Run in `write_bindings`, that drop came after the repo view's
-    hashes had skipped the unchanged `client.ts`, so the bridge view re-forked
-    from main held main's endpoint for it."""
+    """Taking a new bridge node drops the local bridge's views. Run in
+    `write_bindings`, that drop came after the repo view's hashes had skipped
+    the unchanged `client.ts`, so the bridge view re-forked from main held
+    main's endpoint for it. The first run after the upgrade here is an edit
+    hook batch naming only `util.ts`: the code view it keeps has to send it
+    through the whole checkout, or `client.ts` is never parsed again. When
+    the migration before the hash read fails, the one in `write_bindings` can
+    still drop the views, so that run has to re-parse everything too."""
     import dataclasses
 
+    from witan_code import bridge, indexer
     from witan_code import config as cfg_module
-    from witan_code import indexer
     from witan_code.graph import OmnigraphClient
 
     monkeypatch.setenv("WITAN_REPO", REPO)
@@ -699,12 +704,26 @@ def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
 
     base = _git_repo(tmp_path / "r")
     (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+    (base / "util.ts").write_text("export const n = 1;\n")
     indexer.index_path(base, config=old_cfg)
     _git(base, "checkout", "-q", "-b", "feature/upgrade")
     (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
     indexer.index_path(base, config=old_cfg)
 
-    indexer.index_path(base, config=cfg)
+    if early_migration == "fails":
+        real_ensure = bridge.ensure_bridge_store
+        calls = []
+
+        def ensure_failing_once(config):
+            calls.append(config)
+            if len(calls) == 1:
+                raise OmnigraphError("schema apply: transient")
+            return real_ensure(config)
+
+        monkeypatch.setattr(bridge, "ensure_bridge_store", ensure_failing_once)
+
+    (base / "util.ts").write_text("export const n = 2;\n")
+    indexer.index_paths([base / "util.ts"], config=cfg)
 
     (view,) = [
         b
