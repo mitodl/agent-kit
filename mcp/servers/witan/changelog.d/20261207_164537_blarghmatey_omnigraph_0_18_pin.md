@@ -1,0 +1,6 @@
+### Changed
+
+- The `witan` and `omnigraph-server` images bake omnigraph 0.18.0, label storage format 20 still serving from 14, and add the `edu.mit.ol.omnigraph.min-cluster-internal-schema` label at 19. A 0.18 server serves only a cluster root bootstrapped by 0.18 (a v5 ledger), so the deployed format-14 roots are exported with 0.17.1 and reloaded, and ol-infrastructure refuses a 0.18 image against a root below the label. The HTTP contract stays 0.14.
+- `witan migrate storage` rebuilds a local store's full-text indexes when omnigraph 0.18 opens the store but cannot search them (`method: full_text_rebuild`), after copying the store to `<store>.pre-migrate`, because 0.17 cannot search an index 0.18 rebuilt. An in-place `upgrade` does the same afterwards. A store with a branch 0.18 cannot open (one 0.17 created) takes the export-and-load rebuild instead.
+- `witan migrate storage`'s rebuild loads the export in merge batches under `chunking.LOAD_MAX_BYTES`. omnigraph 0.18 refuses a load source over 32 MiB, a local one included, so a single overwrite load of a large store would fail.
+- `witan setup` checks the local memory store and, with witan-code installed, each local code graph against the omnigraph it just installed, and prints `witan migrate storage` or `witan code reindex --rebuild` for each one that needs it. It changes nothing itself.

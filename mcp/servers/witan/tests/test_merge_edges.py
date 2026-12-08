@@ -340,20 +340,7 @@ def test_a_010_export_with_duplicate_edges_rebuilds_into_a_keyed_graph(tmp_path)
         capture_output=True,
         text=True,
     )
-    subprocess.run(
-        [
-            "omnigraph",
-            "load",
-            *store_cli_args(str(store), binary=shutil.which("omnigraph")),
-            "--data",
-            str(data_file),
-            "--mode",
-            "overwrite",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    srv._load_in_chunks(shutil.which("omnigraph"), str(store), data_file)
     out = subprocess.run(
         [
             "omnigraph",

@@ -612,11 +612,12 @@ def _migrate_storage(old_binary: str | None, yes: bool) -> None:
     if not result["migrated"]:
         console.print(esc(result["reason"]))
         return
-    how = (
-        "upgraded in place, history kept"
-        if result["method"] == "upgrade"
-        else f"rebuilt, old binary: {result['old_binary']}"
-    )
+    if result["method"] == "upgrade":
+        how = "upgraded in place, history kept"
+    elif result["method"] == "full_text_rebuild":
+        how = "full-text indexes rebuilt on " + ", ".join(result["full_text_rebuilt"])
+    else:
+        how = f"rebuilt, old binary: {result['old_binary']}"
     console.print(
         f"[green]Migrated[/green] {result['store']} "
         f"({how}, backup: {result['backup']})."
@@ -654,6 +655,10 @@ def storage(
     upgrade``; from omnigraph 0.13, a format-9 store written by 0.11), it
     does, and commit history and branches are kept. No old binary is needed.
 
+    If the current binary opens the store but cannot search a full-text index
+    an older omnigraph built (omnigraph 0.18), it rebuilds those indexes on
+    each branch, and the format, history and branches stay as they were.
+
     Otherwise, using a still-installed pre-upgrade ``omnigraph`` binary, it
     replays the documented rebuild — export with the old binary, then
     ``init`` + ``load`` with the new one. Node/edge data, vectors, and blobs
@@ -661,7 +666,7 @@ def storage(
 
     Either way the original store is kept as ``<store>.pre-migrate``.
 
-    No-op if the store already opens fine with the current binary. Only
+    No-op if the store already opens and searches fine with the current binary. Only
     handles local on-disk stores — s3:// and http(s):// stores are managed
     externally and must be rebuilt by hand per omnigraph's upgrade docs.
 

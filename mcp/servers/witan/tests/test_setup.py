@@ -286,3 +286,41 @@ def test_configs_pi_mirror_matches_the_package_extension():
     assert _CONFIG_EXT.read_bytes() == _PKG_EXT.read_bytes(), (
         f"{_CONFIG_EXT} drifted from {_PKG_EXT}; copy the package file over it"
     )
+
+
+def _graph_at(monkeypatch, uri: str):
+    from types import SimpleNamespace
+
+    from witan import config as cfg_module
+
+    monkeypatch.setattr(cfg_module, "load", lambda: SimpleNamespace(graph_uri=uri))
+
+
+def test_the_store_note_checks_only_a_local_store_that_exists(tmp_path, monkeypatch):
+    from witan_core import store_indexes
+
+    monkeypatch.setattr(
+        store_indexes,
+        "upgrade_note",
+        lambda *_a: (_ for _ in ()).throw(AssertionError("checked")),
+    )
+    for uri in ("https://graph.example", "s3://bucket/g.omni", str(tmp_path / "x")):
+        _graph_at(monkeypatch, uri)
+        assert setup.council_store_upgrade_note(tmp_path / "omnigraph") is None
+
+
+def test_the_store_note_names_witan_migrate_storage(tmp_path, monkeypatch):
+    from witan_core import store_indexes
+
+    store = tmp_path / "graph.omni"
+    store.mkdir()
+    _graph_at(monkeypatch, str(store))
+    monkeypatch.setattr(
+        store_indexes,
+        "upgrade_note",
+        lambda binary, s, remedy: f"{binary} {s} {remedy}",
+    )
+
+    assert setup.council_store_upgrade_note(tmp_path / "omnigraph") == (
+        f"{tmp_path / 'omnigraph'} {store} Run `witan migrate storage`."
+    )

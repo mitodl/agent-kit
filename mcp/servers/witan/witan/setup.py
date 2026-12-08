@@ -219,3 +219,24 @@ def install_default_config(dry_run: bool) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(cfg_module.default_config_toml())
     console.print(f"  [green]config.toml[/green] → {dest}")
+
+
+def council_store_upgrade_note(binary: Path) -> str | None:
+    """What the configured local memory store needs from ``binary``, if anything.
+
+    Read-only, so ``witan setup`` can run it over a store a ``witan serve``
+    has open; ``witan migrate storage`` makes the change. ``None`` for a remote
+    store or one not created yet.
+
+    :param binary: the omnigraph binary ``witan setup`` just installed.
+    :rtype: str | None
+    """
+    from witan_core.omnigraph import SubstrateProfile
+    from witan_core.store_indexes import upgrade_note
+
+    from . import config as cfg_module
+
+    store = cfg_module.load().graph_uri
+    if SubstrateProfile.for_uri(store).backend != "local" or not Path(store).is_dir():
+        return None
+    return upgrade_note(str(binary), store, "Run `witan migrate storage`.")

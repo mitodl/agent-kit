@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from rich.markup import escape
+
 from agent_config_kit import (
     apply,
     apply_all,
@@ -46,6 +48,33 @@ def _witan_code_mounted() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
+
+
+def _report_store_upgrades() -> None:
+    """Print what each local store needs from the omnigraph just installed.
+
+    Only prints: a rebuild is a write, and a running ``witan serve`` may have
+    the store open. omnigraph 0.18 searches no full-text index an older release
+    built, and opens no branch 0.17 created, until the store is rebuilt.
+    """
+    from witan_core.omnigraph_install import default_install_path
+
+    from .. import setup as su
+
+    binary = default_install_path()
+    if not binary.exists():
+        return
+    notes = [su.council_store_upgrade_note(binary)]
+    try:
+        from witan_code.setup import code_store_upgrade_notes
+    except ImportError:
+        pass
+    else:
+        notes.extend(code_store_upgrade_notes(binary, "witan code"))
+    for note in filter(None, notes):
+        console.print(
+            f"[yellow]Store needs a rebuild:[/yellow] {escape(note)}", soft_wrap=True
+        )
 
 
 @app.command
@@ -115,6 +144,8 @@ def setup(
     # callers take the strict default, where a swallowed refusal is exactly the
     # problem (witan_core.omnigraph_install.OmnigraphInstallFailed).
     install_omnigraph(dry_run, strict=False)
+    if not dry_run:
+        _report_store_upgrades()
 
     console.print("\n[bold]config.toml[/bold]")
     su.install_default_config(dry_run)
