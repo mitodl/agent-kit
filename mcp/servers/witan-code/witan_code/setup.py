@@ -142,3 +142,40 @@ def witan_code_bundle(
         skills=skills,
         hooks=hooks,
     )
+
+
+def code_store_upgrade_notes(binary: Path, command: str) -> list[str]:
+    """What each local code graph needs from ``binary``, one line per graph
+    that needs anything.
+
+    Read-only, like ``witan.setup.council_store_upgrade_note``. Every finding
+    is fixed by reindexing from the graph's checkout, which re-derives it,
+    and the bridge graph is rebuilt along with the first one.
+
+    :param binary: the omnigraph binary setup just installed.
+    :param command: how this install invokes witan-code (``witan-code`` or
+        ``witan code``).
+    :rtype: list[str]
+    """
+    from witan_core.store_indexes import upgrade_note
+
+    from . import config as cfg_module
+    from . import store as store_module
+
+    cfg = cfg_module.load()
+    # A served setup is all remote: skip the listing, which asks the server.
+    if store_module.bridge_store(cfg).is_remote:
+        return []
+    checkouts = [(ref, "its checkout") for ref in store_module.per_repo_stores(cfg)] + [
+        (store_module.bridge_store(cfg), "any indexed checkout")
+    ]
+    notes = (
+        upgrade_note(
+            str(binary),
+            ref.uri,
+            f"Run `{command} reindex --rebuild` in {where}.",
+        )
+        for ref, where in checkouts
+        if not ref.is_remote and Path(ref.uri).is_dir()
+    )
+    return [note for note in notes if note]
