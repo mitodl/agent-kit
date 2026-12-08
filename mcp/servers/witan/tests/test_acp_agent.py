@@ -43,9 +43,17 @@ class _Cfg:
 class _Tools:
     """The graph tools `witan acp` calls, recording each call."""
 
-    def __init__(self, *, claimed=True, project_slug="wp-p", record_fails=False):
+    def __init__(
+        self,
+        *,
+        claimed=True,
+        project_slug="wp-p",
+        record_fails=False,
+        release_refused=False,
+    ):
         self.calls: list[tuple[str, dict]] = []
         self.claimed = claimed
+        self.release_refused = release_refused
         self.project_slug = project_slug
         self.record_fails = record_fails
         self.claim_env: dict[str, str | None] = {}
@@ -97,6 +105,15 @@ class _Tools:
 
     def task_release(self, **kwargs):
         self._log("task_release", kwargs)
+        if self.release_refused:
+            return {
+                "slug": kwargs["slug"],
+                "released": False,
+                "reason": "claim_changed",
+                "remedy": f"{kwargs['slug']} is no longer the claim taken at "
+                f"{kwargs['if_claimed_at']}: it was renewed, released or closed "
+                "since, so it is left as it is.",
+            }
         return {"released": True}
 
     def task_ready(self, **kwargs):
@@ -486,7 +503,14 @@ def test_a_harness_that_dies_mid_turn_ends_the_turn_and_the_record(folder, tmp_p
     )
 
     assert result == {"stopReason": "cancelled"}
-    assert any("exited (3)" in t for t in editor.texts(sid))
+    texts = editor.texts(sid)
+    assert any("exited (3)" in t for t in texts)
+    # It exited before doing anything, so the task goes back.
+    assert tools.named("task_release") == [
+        {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
+    ]
+    assert any("`tk-a` is released" in t for t in texts)
+    # The record keeps how the harness stopped.
     (end,) = tools.named("workflow_session_end")
     assert end["state"] == "crashed"
     assert "exited with 3" in end["summary"]
@@ -553,12 +577,78 @@ def test_a_refused_task_prompt_gives_the_work_back(folder, tmp_path):
     ]
     (end,) = tools.named("workflow_session_end")
     assert end["state"] == "cancelled"
+    assert "opencode refused the task prompt" in end["summary"]
     texts = editor.texts(sid)
     assert any(
         t.startswith("Not started: opencode refused the task prompt") for t in texts
     )
     assert texts[-1] == USAGE
     assert harness["prompts"] == []
+
+
+def test_a_release_the_fence_refuses_is_reported(folder, tmp_path):
+    """The claim was renewed or taken over since the launch took it, so the
+    release is refused and the person is told the task was not given back."""
+    tools = _Tools(release_refused=True)
+
+    async def script(conn, sid, editor):
+        return sid, await _prompt(conn, sid, "/task tk-a")
+
+    (sid, _), editor, _ = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_REFUSE_PROMPT": "1"},
+        script=script,
+    )
+
+    assert any(
+        "`tk-a` was not released: tk-a is no longer the claim" in t
+        for t in editor.texts(sid)
+    )
+
+
+@pytest.mark.parametrize("stop", ["close", "cancel", "disconnect"])
+def test_a_harness_stuck_in_its_handshake_is_stopped(folder, tmp_path, stop):
+    """A harness that never answers session/new is killed when the person
+    closes or cancels, or the editor goes away, and the claim goes back."""
+    tools = _Tools()
+
+    async def script(conn, sid, editor):
+        launching = asyncio.create_task(_prompt(conn, sid, "/task tk-a"))
+        record = tmp_path / "harness.json"
+        for _ in range(200):
+            if record.exists() and any(
+                r["method"] == "session/new"
+                for r in json.loads(record.read_text())["requests"]
+            ):
+                break
+            await asyncio.sleep(0.05)
+        if stop == "disconnect":
+            launching.cancel()
+            return None
+        if stop == "close":
+            await conn.send_request("session/close", {"sessionId": sid})
+        else:
+            await conn.send_notification("session/cancel", {"sessionId": sid})
+        return await asyncio.wait_for(launching, 10)
+
+    result, _, harness = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_HANG_ON_NEW": "1"},
+        script=script,
+    )
+
+    if stop != "disconnect":
+        assert result == {"stopReason": "cancelled"}
+    assert tools.named("task_release") == [
+        {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
+    ]
+    assert tools.named("workflow_session_start") == []
+    with pytest.raises(ProcessLookupError):
+        os.kill(harness["pid"], 0)
 
 
 def test_an_error_after_the_harness_started_working_keeps_the_claim(folder, tmp_path):
@@ -617,6 +707,49 @@ def test_a_harness_with_no_session_id_does_not_start(folder, tmp_path):
         {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
     ]
     assert tools.named("workflow_session_start") == []
+
+
+def test_the_local_store_opens_from_the_sessions_folder(tmp_path, monkeypatch):
+    """The local server picks its store from the process cwd when it is
+    imported, so the first local open happens from the session's folder, not
+    wherever the editor started `witan acp`."""
+    from witan import acp_agent, config, lsp_plugin
+    from witan_core.lsp import folders
+    from witan_core.lsp.plugin import Route
+
+    here, elsewhere = tmp_path / "checkout", tmp_path / "elsewhere"
+    here.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("WITAN_CONFIG", "relative.toml")
+    opened_in = []
+
+    class _Plugin:
+        tool_calls = staticmethod(nullcontext)
+
+        def route(self, folder):
+            return Route(key="local-store", local=True)
+
+        def open(self, route, folder):
+            opened_in.append(Path.cwd())
+            return object()
+
+    monkeypatch.setattr(lsp_plugin, "CouncilPlugin", _Plugin)
+    monkeypatch.setattr(
+        folders,
+        "resolve_folder",
+        lambda uri, path, explicit: Folder(
+            uri=uri, path=path, repo=None, branch=None, target=None
+        ),
+    )
+    monkeypatch.setattr(config, "load", lambda **kwargs: _Cfg())
+
+    open_workspace = acp_agent.council_workspaces(None)
+    open_workspace(here)
+    open_workspace(here)
+
+    assert opened_in == [here]
+    assert os.environ["WITAN_CONFIG"] == str(elsewhere / "relative.toml")
 
 
 def test_the_event_log_keeps_text_and_names_what_it_cannot_model():

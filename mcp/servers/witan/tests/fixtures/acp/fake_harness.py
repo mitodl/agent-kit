@@ -12,7 +12,7 @@ when a prompt arrives, before answering it. ``FAKE_ACP_REFUSE_PROMPT``
 answers every prompt with a JSON-RPC error, as a harness with no provider
 does; set to ``after_work``, it first says something, as a harness that hits
 a rate limit partway through does. ``FAKE_ACP_NO_SESSION_ID`` answers
-``session/new`` without one.
+``session/new`` without one, and ``FAKE_ACP_HANG_ON_NEW`` never answers it.
 """
 
 import json
@@ -21,6 +21,7 @@ import sys
 
 RECORD = os.environ["FAKE_ACP_RECORD"]
 record = {
+    "pid": os.getpid(),
     "cwd": os.getcwd(),
     "env": {k: os.environ.get(k) for k in json.loads(os.environ["FAKE_ACP_WATCH"])},
     "requests": [],
@@ -80,6 +81,8 @@ for line in sys.stdin:
     save()
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": 1}})
+    elif method == "session/new" and os.environ.get("FAKE_ACP_HANG_ON_NEW"):
+        continue
     elif method == "session/new":
         result: dict = (
             {} if os.environ.get("FAKE_ACP_NO_SESSION_ID") else {"sessionId": "h-1"}

@@ -155,6 +155,17 @@ def council_workspaces(explicit_target: str | None) -> Callable[[Path], Workspac
             local_key[:] = [route.key]
         key = (route.key, route.guard)
         if key not in providers:
+            if route.local and not any(k[0] == route.key for k in providers):
+                # The local server resolves its store from the process cwd
+                # when its module is imported, which happens in open() below,
+                # so pin the cwd to this folder first, as the language-server
+                # host does (witan_core.lsp.host.Host.context). A relative
+                # WITAN_CONFIG named a file from the old cwd; keep it so.
+                if config := os.environ.get("WITAN_CONFIG", "").strip():
+                    os.environ["WITAN_CONFIG"] = str(
+                        Path(config).expanduser().absolute()
+                    )
+                os.chdir(cwd)
             providers[key] = plugin.open(route, folder)
         return Workspace(
             folder=folder,
@@ -176,6 +187,8 @@ class _Session:
     launch: asyncio.Task[dict[str, Any]] | None = None
     """The launch in progress, which outlives the request that started it so
     it can clean up its claim and harness when the session goes away."""
+    starting: asyncio.Future[AcpSession] | None = None
+    """The harness's start, while its handshake is in flight."""
     harness: AcpSession | None = None
     spec: Mapping[str, Any] | None = None
     record: str | None = None
@@ -265,7 +278,9 @@ class WitanAcpAgent:
             await client.main_loop()
         finally:
             for session in list(self._sessions.values()):
-                await self._stop(session, state="cancelled")
+                await self._stop(
+                    session, state="cancelled", how="the editor disconnected"
+                )
             # A launch still starting sees its session closed and releases
             # its own claim and harness, and a watcher may be ending a
             # record; both need the graph worker, so wait for them first.
@@ -365,6 +380,8 @@ class WitanAcpAgent:
                 await session.harness.notify(method, _without_session(params))
             elif session.launch is not None and not session.launch.done():
                 session.cancelled = True
+                if session.starting is not None:
+                    session.starting.cancel()
             return None
         if method == "session/close":
             await self._stop(session, state="cancelled")
@@ -423,6 +440,8 @@ class WitanAcpAgent:
                     return await asyncio.shield(session.launch)
                 except asyncio.CancelledError:
                     session.cancelled = True
+                    if session.starting is not None:
+                        session.starting.cancel()
                     raise
             return {"stopReason": "end_turn"}
 
@@ -520,8 +539,8 @@ class WitanAcpAgent:
             (f"Claimed `{slug}`. " if spec["claim"] else "")
             + f"Starting {agent} (`{' '.join(command)}`) in {spec['cwd']}.\n\n",
         )
-        try:
-            harness = await start_acp_session(
+        start = asyncio.ensure_future(
+            start_acp_session(
                 command,
                 SessionSpec(
                     prompt=spec["prompt"],
@@ -542,13 +561,24 @@ class WitanAcpAgent:
                 # os.environ, which reading it here could race.
                 environ=await self._in_graph(None, os.environ.copy),
             )
+        )
+        # Held on the session so a close, cancel or disconnect stops a harness
+        # that never finishes its handshake; start_acp_session stops the
+        # process when cancelled.
+        session.starting = start
+        try:
+            harness = await start
         except (AcpStartError, OSError) as exc:
             await self._release(session, spec)
             await self._say(session.id, f"Not started: {exc}")
             return {"stopReason": "end_turn"}
-        except BaseException:
+        except asyncio.CancelledError:
             await self._release(session, spec)
+            if session.aborted:
+                return {"stopReason": "cancelled"}
             raise
+        finally:
+            session.starting = None
 
         session.harness, session.spec = harness, spec
         if not session.aborted:
@@ -556,16 +586,29 @@ class WitanAcpAgent:
         if not session.aborted:
             await self._configure(session)
         if session.aborted:
-            await self._give_back(session, spec)
+            await self._give_back(
+                session, spec, "the launch was stopped before the first prompt"
+            )
             return {"stopReason": "cancelled"}
         session.watcher = self._spawn(self._watch(session))
         prompt = spec["prompt"] + (
             f"\n\nFrom the person who started this session:\n{extra}" if extra else ""
         )
+        session.prompted = True
         try:
-            return await self._turn(
-                session, [{"type": "text", "text": prompt}, *attachments]
+            return await harness.prompt(
+                [{"type": "text", "text": prompt}, *attachments]
             )
+        except ConnectionError:
+            # The harness exited, or the thread was closed, during the first
+            # turn. The watcher or _stop ends the record with how it stopped;
+            # a task the harness never started on goes back.
+            if not session.worked and await self._release(session, spec):
+                await self._say(
+                    session.id,
+                    f"\n\n`{slug}` is released: {agent} stopped before starting on it.",
+                )
+            return {"stopReason": "cancelled"}
         except Exception as exc:  # noqa: BLE001 -- reported, the work given back
             if session.worked:
                 # Part of the task may be done (a rate limit or a full
@@ -581,34 +624,49 @@ class WitanAcpAgent:
             # The harness refused the task prompt before doing anything (no
             # provider or login, say), so it never took the task on; the
             # person's next message must not reach it without one.
-            await self._give_back(session, spec)
+            await self._give_back(session, spec, f"{agent} refused the task prompt")
             await self._say(
                 session.id, f"Not started: {agent} refused the task prompt: {exc}"
             )
             return {"stopReason": "end_turn"}
 
-    async def _give_back(self, session: _Session, spec: Mapping[str, Any]) -> None:
-        """Stop a launch whose harness never got the task, end its record and
-        release the claim, rather than hold the work for the lease."""
-        await self._finish(session, "cancelled")
+    async def _give_back(
+        self, session: _Session, spec: Mapping[str, Any], how: str
+    ) -> None:
+        """Stop a launch whose harness never got the task, end its record
+        (saying ``how``) and release the claim, rather than hold the work for
+        the lease."""
+        await self._finish(session, "cancelled", how)
         await self._release(session, spec)
         if not session.closed:
             session.harness = session.spec = session.watcher = None
             session.prompted = session.worked = False
 
-    async def _release(self, session: _Session, spec: Mapping[str, Any]) -> None:
+    async def _release(self, session: _Session, spec: Mapping[str, Any]) -> bool:
         """Release a launch's claim when nothing was started for it, fenced on
         the claim instant as ``witan.releaseTask`` is (ADR 0012, "Release after
-        a failed launch")."""
+        a failed launch").
+
+        :returns: Whether a claim was released. When the fence refused it (the
+            claim was renewed, taken over or closed since), the person is told.
+        """
         if not spec.get("claim"):
-            return
+            return False
         ws = session.workspace
-        await self._in_graph(
+        result = await self._in_graph(
             ws,
             ws.tools.task_release,
             slug=spec["slug"],
             if_claimed_at=spec["claim"]["claimed_at"],
         )
+        if (result or {}).get("released"):
+            return True
+        why = (result or {}).get("remedy") or "the task no longer exists."
+        await self._say(
+            session.id,
+            f"\n\n`{spec['slug']}` was not released: {escape_markdown(why)}\n\n",
+        )
+        return False
 
     async def _record(self, session: _Session, kind: str, slug: str) -> None:
         """Start the graph's record of the session, under the harness's id.
@@ -714,19 +772,27 @@ class WitanAcpAgent:
             )
             await self._stop(session, state="exited" if returncode == 0 else "crashed")
 
-    async def _stop(self, session: _Session, *, state: str) -> None:
-        """Close the session. A launch still starting cleans up after itself
-        when it next checks; otherwise this stops the harness and ends the
-        record with ``state``: ``exited``/``crashed`` when the harness exited
-        on its own, ``cancelled`` when this side stopped it."""
+    async def _stop(
+        self, session: _Session, *, state: str, how: str | None = None
+    ) -> None:
+        """Close the session. A harness mid-handshake is stopped, and a launch
+        still starting cleans up after itself when it next checks; otherwise
+        this stops the harness and ends the record with ``state``:
+        ``exited``/``crashed`` when the harness exited on its own,
+        ``cancelled`` when this side stopped it."""
         session.closed = True
         self._sessions.pop(session.id, None)
+        if session.starting is not None:
+            session.starting.cancel()
         if session.harness is not None:
-            await self._finish(session, state)
+            await self._finish(session, state, how)
 
-    async def _finish(self, session: _Session, state: str) -> None:
-        """Stop the harness and end the record. Safe to call twice: a launch
-        that recorded the session after :meth:`_stop` ran ends it here."""
+    async def _finish(
+        self, session: _Session, state: str, how: str | None = None
+    ) -> None:
+        """Stop the harness and end the record, saying ``how`` it ended (by
+        default, from ``state``). Safe to call twice: a launch that recorded
+        the session after :meth:`_stop` ran ends it here."""
         assert session.harness is not None
         if (
             session.watcher is not None
@@ -740,8 +806,8 @@ class WitanAcpAgent:
             return
         spec = session.spec or {}
         ws = session.workspace
-        how = (
-            "the session was closed or cancelled from the editor"
+        how = how or (
+            "the session was closed from the editor"
             if state == "cancelled"
             else f"the harness exited with {returncode}"
         )
@@ -807,6 +873,11 @@ def run(
 
     from acp.stdio import stdio_streams
 
+    if explicit_target is not None:
+        # The local server reads WITAN_TARGET, not the flag, when its module
+        # is imported and configures its store; `witan lsp` sets it the same
+        # way (witan_core.lsp.server.serve).
+        os.environ["WITAN_TARGET"] = explicit_target
     agent_impl = WitanAcpAgent(
         open_workspace=council_workspaces(explicit_target),
         agent=agent,
