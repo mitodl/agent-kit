@@ -276,3 +276,18 @@ cases:
     actor: act-alice
     action: reclaim
     expect: deny
+  - id: admin-claims-code-main
+    actor: act-svc-witan-admin
+    action: branch_claim
+    target_branch: main
+    expect: allow
+  - id: admin-cannot-claim-code-other-branch
+    actor: act-svc-witan-admin
+    action: branch_claim
+    target_branch: act-alice/feature-x
+    expect: deny
+  - id: user-cannot-claim-code-main
+    actor: act-alice
+    action: branch_claim
+    target_branch: main
+    expect: deny
