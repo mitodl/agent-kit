@@ -3076,7 +3076,12 @@ def test_a_local_full_text_refusal_names_the_clients_remedy(monkeypatch):
             client._retry_loop(
                 attempt, "query", is_write=False, surface_conflict=False, deadline=None
             )
-        assert ("witan migrate storage" in str(raised.value)) is named
+        message = str(raised.value)
+        assert ("witan migrate storage" in message) is named
+        if named:
+            assert message.index("witan migrate storage") < message.index(
+                "omnigraph index rebuild"
+            )
 
 
 def test_a_released_snapshot_is_terminal_and_keeps_its_code(monkeypatch):

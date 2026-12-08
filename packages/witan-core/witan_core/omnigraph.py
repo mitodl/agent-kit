@@ -3893,17 +3893,22 @@ class OmnigraphClient:
                 # that; upstream says so outright. Ordinary reads are
                 # unaffected — only full-text queries land here — so this is
                 # not a broken graph, and the remedy is in the server's own
-                # message, which is why it is passed through whole.
-                hint = (
-                    f"\n\n{self._FULL_TEXT_REBUILD_HINT}"
-                    if self._FULL_TEXT_REBUILD_HINT and self._profile.backend == "local"
-                    else ""
-                )
+                # message, which is why it is passed through whole. On a
+                # local store the client's command comes first and in place
+                # of omnigraph's: the rebuild is one-way, and only the
+                # client's takes a copy to go back to.
+                remedy = f"\n{err.strip()}"
+                if self._FULL_TEXT_REBUILD_HINT and self._profile.backend == "local":
+                    remedy = (
+                        f" {self._FULL_TEXT_REBUILD_HINT} Use it rather than "
+                        f"the omnigraph command below, which keeps no copy of "
+                        f"the store from before.{remedy}"
+                    )
                 raise RuntimeError(
                     f"omnigraph {label} was refused because a full-text "
                     f"index needs an explicit rebuild for this engine "
                     f"version. Retrying will not clear it, and ordinary "
-                    f"(non-search) reads are unaffected:\n{err.strip()}{hint}"
+                    f"(non-search) reads are unaffected.{remedy}"
                 )
             if kind == _http.SNAPSHOT_RELEASED:
                 # TERMINAL, on the first attempt: the commit's files are
