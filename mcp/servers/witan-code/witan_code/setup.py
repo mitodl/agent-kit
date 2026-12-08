@@ -166,11 +166,12 @@ def code_store_upgrade_notes(binary: Path, command: str) -> list[str]:
 
     checkouts: dict[str, str] = {}
     for cfg in cfg_module.every_target_config():
-        bridge = store_module.bridge_store(cfg)
-        # A served config is all remote: skip the listing, which asks the
-        # server.
-        if bridge.is_remote:
+        # A cluster config holds no local graph. Skipped before anything is
+        # resolved: its stores are the server's, listing them is a call to it,
+        # and an `mcp` config with no endpoint raises on the first lookup.
+        if cfg.is_cluster:
             continue
+        bridge = store_module.bridge_store(cfg)
         for ref in store_module.per_repo_stores(cfg):
             checkouts.setdefault(ref.uri, "its checkout")
         checkouts.setdefault(bridge.uri, "any indexed checkout")

@@ -14,6 +14,8 @@ from witan_code import store as store_module
 from witan_core import store_indexes
 from witan_core.store_indexes import StoreIndexCheck
 
+_LOCAL = SimpleNamespace(is_cluster=False)
+
 
 def _ref(uri: str, *, remote: bool = False):
     return SimpleNamespace(uri=uri, is_remote=remote)
@@ -78,7 +80,7 @@ def test_setup_names_the_reindex_for_each_local_graph_that_needs_it(
     bridge = tmp_path / "bridge.omni"
     repo.mkdir()
     bridge.mkdir()
-    monkeypatch.setattr(cfg_module, "every_target_config", lambda: [None])
+    monkeypatch.setattr(cfg_module, "every_target_config", lambda: [_LOCAL])
     monkeypatch.setattr(
         store_module,
         "per_repo_stores",
@@ -110,11 +112,11 @@ def test_setup_names_the_reindex_for_each_local_graph_that_needs_it(
 
 def test_setup_on_a_served_install_asks_the_server_nothing(tmp_path, monkeypatch):
     """Every graph is remote then, and listing them is a call to the server."""
-    monkeypatch.setattr(cfg_module, "every_target_config", lambda: [None])
     monkeypatch.setattr(
-        store_module,
-        "bridge_store",
-        lambda _cfg: _ref("https://graph.example", remote=True),
+        cfg_module, "every_target_config", lambda: [SimpleNamespace(is_cluster=True)]
+    )
+    monkeypatch.setattr(
+        store_module, "bridge_store", lambda _cfg: pytest.fail("resolved a bridge")
     )
     monkeypatch.setattr(
         store_module, "per_repo_stores", lambda _cfg: pytest.fail("listed graphs")
@@ -135,19 +137,18 @@ def test_setup_checks_every_targets_graphs_not_only_the_current_ones(
         "served": ["https://graph.example"],
         "local-c": [str(tmp_path / "c.omni")],
     }
-    monkeypatch.setattr(cfg_module, "every_target_config", lambda: list(graphs))
     monkeypatch.setattr(
-        store_module,
-        "bridge_store",
-        lambda cfg: _ref(
-            "https://graph.example"
-            if cfg == "served"
-            else str(tmp_path / "bridge.omni"),
-            remote=cfg == "served",
-        ),
+        cfg_module,
+        "every_target_config",
+        lambda: [SimpleNamespace(name=n, is_cluster=n == "served") for n in graphs],
     )
     monkeypatch.setattr(
-        store_module, "per_repo_stores", lambda cfg: [_ref(u) for u in graphs[cfg]]
+        store_module, "bridge_store", lambda _cfg: _ref(str(tmp_path / "bridge.omni"))
+    )
+    monkeypatch.setattr(
+        store_module,
+        "per_repo_stores",
+        lambda cfg: [_ref(u) for u in graphs[cfg.name]],
     )
     asked: list[str] = []
     monkeypatch.setattr(
@@ -161,3 +162,24 @@ def test_setup_checks_every_targets_graphs_not_only_the_current_ones(
         str(tmp_path / "bridge.omni"),
         str(tmp_path / "c.omni"),
     ]
+
+
+def test_setup_skips_an_mcp_config_with_no_endpoint_without_resolving_it(
+    tmp_path, monkeypatch
+):
+    """Global `code_transport = "mcp"` with `remote_url` only on named targets:
+    the untargeted config has no endpoint, and resolving its bridge raises.
+    A cluster config holds no local graph, so the scan never asks."""
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'code_transport = "mcp"\n'
+        f'code_dir = "{tmp_path / "code"}"\n'
+        "[targets.work]\n"
+        'remote_url = "https://witan.example/mcp"\n'
+        'match_orgs = ["example"]\n'
+    )
+    monkeypatch.setenv("WITAN_CONFIG", str(config))
+    for var in ("WITAN_TARGET", "WITAN_CODE_TRANSPORT", "WITAN_CODE_SERVER"):
+        monkeypatch.delenv(var, raising=False)
+
+    assert code_setup.code_store_upgrade_notes(tmp_path / "omnigraph", "witan") == []
