@@ -1127,9 +1127,15 @@ def test_overwrite_is_never_subject_to_the_row_cap(scratch_store, bulk_data):
 # `witan_core.store_indexes` drives `witan migrate storage`'s full-text
 # rebuild and the findings `witan setup` prints. The stores are committed, like
 # the upgrade fixtures above: `Doc { slug: String @key, title: String @index }`
-# with `doc-a` ("running tests") and `doc-b`, loaded, `index build`, then
-# `branch create feat`, by omnigraph 0.16.0 (format-17.omni) and 0.17.1
-# (format-18.omni). Rebuild them only with those binaries.
+# with `doc-a` ("running tests") and `doc-b`, loaded and `index build`, by
+# omnigraph 0.16.0 (format-17.omni) and 0.17.1 (format-18.omni, which also has
+# `branch create feat`). Rebuild them only with those binaries.
+#
+# format-17.omni has no branch because a branch's manifest names the absolute
+# path of the store it was created in, so a committed one opens only on the
+# machine that built it ("storage: Not found: <that path>/__manifest/data/…").
+# format-18.omni's `feat` carries the same path, and is kept because 0.18
+# refuses it on the missing native ref before it reads any data.
 
 _FIXTURE_SEARCH = """
 query find($q: String) {
@@ -1192,10 +1198,9 @@ def test_a_full_text_rebuild_lets_an_older_store_search_again(tmp_path, contract
         rebuild_full_text(_BINARY, store, branch)
 
     assert check_store_indexes(_BINARY, store).ok
-    for branch in ("main", "feat"):
-        answered = search(branch)
-        assert answered.returncode == 0, answered.stderr
-        assert "doc-a" in answered.stdout
+    answered = search("main")
+    assert answered.returncode == 0, answered.stderr
+    assert "doc-a" in answered.stdout
 
 
 def test_a_fork_from_a_released_commit_is_refused_by_its_code(scratch_store, contract):
