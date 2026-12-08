@@ -822,6 +822,7 @@ def index_paths(
         stats=stats,
     )
     records += cross_file
+    relinked_ids = {p.file_id for p in relinked}
     deduped = _dedupe(records)
 
     prune_steps: list[tuple[str, str, dict]] = []
@@ -830,7 +831,7 @@ def index_paths(
             "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
         ):
             prune_steps = _stale_row_steps(
-                client, reindexed_file_ids, relinked, deduped
+                client, reindexed_file_ids, relinked_ids, deduped
             )
     # Purged files go before the load, as a branch view's reindexed files do:
     # nothing reads a file the repo no longer has, and a run that dies after
@@ -880,9 +881,13 @@ def index_paths(
     # (docs/BRANCH_INDEXING.md § Bridge store) rather than skipping the bridge
     # entirely: the shared main view still never sees in-flight bindings, but
     # they're no longer dropped on the floor either.
+    rebound = _client_importers(relinked, parsed_files, slug, existing, purged_ids)
+    for parsed in rebound:
+        bindings.extend(parsed.bindings)
+        touched_files.append(parsed.path)
     bindings.extend(
         _client_call_bindings(
-            parsed_files,
+            [*parsed_files, *rebound],
             base,
             _module_index(slug, existing, purged_ids, (p.path for p in parsed_files)),
         )
@@ -1567,6 +1572,50 @@ def _module_index(
     )
 
 
+def _client_importers(
+    relinked: list[ParsedFile],
+    parsed_files: list[ParsedFile],
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+) -> list[ParsedFile]:
+    """The re-linked TypeScript/JavaScript files whose client calls may
+    resolve differently after this run, for their bridge rows to be rebuilt.
+
+    A file counts when a ``receiver.method()`` call's receiver is imported
+    from a TypeScript/JavaScript file this run parsed or dropped: changing
+    which package ``clients.ts`` builds an instance from, or deleting it,
+    changes the operation an unchanged hook's call hits. The import relink
+    (``_cross_file_records``) has already found and parsed these files.
+
+    The bridge purges a touched file's bindings whole, so the caller writes
+    each one's ``bindings`` back along with its client calls. Its stored
+    external uses go too, which loses nothing: only a Python file has any.
+    """
+    prefix = f"{slug}#"
+    changed = {p.path for p in parsed_files if p.language in _CLIENT_LANGUAGES} | {
+        fid.removeprefix(prefix)
+        for fid in dropped
+        if Path(fid).suffix in _CLIENT_EXTENSIONS
+    }
+    if not changed:
+        return []
+    # The dropped files stay in this index, so an import of one still resolves.
+    modules = _module_index(slug, existing, set(), (p.path for p in parsed_files))
+    out: list[ParsedFile] = []
+    for parsed in relinked:
+        if parsed.language not in _CLIENT_LANGUAGES:
+            continue
+        for receiver in {receiver for _, (receiver, _) in parsed.member_calls}:
+            binding = parsed.import_bindings.get(receiver)
+            if binding is None or binding.member is None:
+                continue
+            if modules.find(parsed.language, binding.module, parsed.path) in changed:
+                out.append(parsed)
+                break
+    return out
+
+
 def _client_call_bindings(
     parsed_files: list[ParsedFile], base: Path, modules: xref.ModuleIndex
 ) -> list[ParsedBinding]:
@@ -1658,10 +1707,10 @@ def _cross_file_records(
     dropped: set[str],
     relink: Path | None,
     stats: IndexStats,
-) -> tuple[list[dict], list[bridge_module.ExternalUse], set[str]]:
+) -> tuple[list[dict], list[bridge_module.ExternalUse], list[ParsedFile]]:
     """Calls/References edges from these files into other files of the repo,
-    the uses these files make of another repo's names, and the ids of the
-    stored files re-linked to them.
+    the uses these files make of another repo's names, and the stored files
+    re-linked to them, as parsed again.
 
     Resolved through each file's imports (:mod:`witan_code.xref`) against
     every file the store holds once this run lands: the ones parsed here, plus
@@ -1681,7 +1730,9 @@ def _cross_file_records(
     file's module name as a word are parsed again and their edges into the
     parsed files written back, which covers both. A package entrypoint is
     reachable without its name (``from . import f``, ``from './index'``), so
-    for one the names it defines count too (see :func:`_relink_words`). Their own rows are left as
+    for one the names it defines count too (see :func:`_relink_words`). So
+    does the name of each dropped TypeScript/JavaScript file, whose importers'
+    client calls ``_client_importers`` rebuilds. Their own rows are left as
     stored. One
     that changed on disk since it was indexed is skipped: its stored symbols no
     longer match a fresh parse, and its own reindex links it. A forced
@@ -1703,6 +1754,10 @@ def _cross_file_records(
             for p in parsed_files
             if p.language in xref.LANGUAGES
             for word in _relink_words(p)
+        } | {
+            Path(fid).stem
+            for fid in dropped
+            if fid.startswith(prefix) and Path(fid).suffix in _CLIENT_EXTENSIONS
         }
         for rel in repo_module.files_mentioning(relink, sorted(words), _XREF_GLOBS):
             file_id = prefix + rel
@@ -1778,7 +1833,7 @@ def _cross_file_records(
                 )
                 for target in xref.external_names(chain, binding, modules)
             )
-    relinked = {p.file_id for p in linking if p.path not in batch}
+    relinked = [p for p in linking if p.path not in batch]
     return records, uses, relinked
 
 
@@ -1869,6 +1924,16 @@ _XREF_GLOBS = tuple(
     f"*{ext}"
     for spec in _LANGUAGES
     if spec.name in xref.LANGUAGES
+    for ext in spec.extensions
+)
+
+
+# The languages whose `receiver.method()` calls `_client_call_bindings` reads.
+_CLIENT_LANGUAGES = ("typescript", "javascript")
+_CLIENT_EXTENSIONS = frozenset(
+    ext
+    for spec in _LANGUAGES
+    if spec.name in _CLIENT_LANGUAGES
     for ext in spec.extensions
 )
 
