@@ -7,7 +7,6 @@ store, an unreadable one, a dangling symlink) worth pinning explicitly.
 
 import json
 import os
-import re
 import subprocess
 import threading
 import time
@@ -22,7 +21,7 @@ from witan_core import omnigraph_http as http_module
 from witan_core.graph_ids import BRIDGE_GRAPH_ID, code_graph_id
 from witan_core.omnigraph import store_cli_args
 
-from .conftest import requires_stack
+from .conftest import requires_stack, schema_without
 
 
 class _StubClient:
@@ -341,23 +340,19 @@ def test_a_bridge_whose_apply_fails_for_another_reason_is_kept(tmp_path, monkeyp
 
 
 @requires_stack
-def test_a_bridge_from_before_external_use_takes_the_new_node(tmp_path, monkeypatch):
-    """ExternalUse ships before any writer, so every bridge built from the
-    previous schema has to take it as a supported change: the omnigraph-server
-    boot applies it to `code-bridge`, and a writer's load would fail on a graph
-    without it. A branch view must not block the apply, as with any bridge
-    schema change."""
+@pytest.mark.parametrize("node", ["ExternalUse", "ViewComplete"])
+def test_a_bridge_from_before_a_new_node_takes_it(node, tmp_path, monkeypatch):
+    """Every bridge built from the schema before a new node has to take it as
+    a supported change: the omnigraph-server boot applies it to `code-bridge`,
+    and a writer's load would fail on a graph without it. A branch view must
+    not block the apply, as with any bridge schema change."""
     from witan_code import config as cfg_mod
 
     monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
     cfg = cfg_mod.load()
-    current = cfg.bridge_schema_file.read_text()
-    old, removed = re.subn(
-        r"node ExternalUse \{.*?\n\}\n", "", current, flags=re.DOTALL
+    old_schema = schema_without(
+        cfg.bridge_schema_file, node, tmp_path / f"bridge-before-{node}.pg"
     )
-    assert removed == 1
-    old_schema = tmp_path / "bridge-before-external-use.pg"
-    old_schema.write_text(old)
     store = cfg_mod.bridge_store_path(cfg.code_dir)
     _init_with_a_view(old_schema, store)
     plan = _plan(cfg.bridge_schema_file, store)

@@ -612,6 +612,7 @@ def index_paths(
     check_writable(
         is_remote=client.is_remote, branch=branch, cfg=cfg, slug=slug, actor=actor
     )
+    bridge_module.migrate_local(cfg)
     # The hash read below never forks; create the branch before reading.
     with _write_phase("branch setup", stats, branch=branch or ""):
         view_existed = client.ensure_branch()

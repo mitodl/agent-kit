@@ -9,7 +9,7 @@ import pytest
 from witan_code import repo as repo_module
 from witan_core.omnigraph import OmnigraphConflict, OmnigraphError
 
-from .conftest import SAMPLE, requires_stack
+from .conftest import SAMPLE, requires_stack, schema_without
 
 REPO = "https://github.com/test/cg"
 LEAKED_REPO = "https://github.com/test/leaked-git-context"
@@ -672,6 +672,51 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
     assert lost == "reaped" or not torn, "the bridge view was never read"
     assert any("on-branch" in k for k in endpoints())
     assert not any("on-main" in k for k in endpoints())
+
+
+@requires_stack
+def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
+    tmp_path, monkeypatch
+):
+    """Taking a new bridge node drops every bridge and repo view of a local
+    store. Run in `write_bindings`, that drop came after the repo view's
+    hashes had skipped the unchanged `client.ts`, so the bridge view re-forked
+    from main held main's endpoint for it."""
+    import dataclasses
+
+    from witan_code import config as cfg_module
+    from witan_code import indexer
+    from witan_code.graph import OmnigraphClient
+
+    monkeypatch.setenv("WITAN_REPO", REPO)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_module.load()
+    bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
+    old_schema = schema_without(
+        cfg.bridge_schema_file, "ViewComplete", tmp_path / "bridge-before.pg"
+    )
+    old_cfg = dataclasses.replace(cfg, bridge_schema_file=old_schema)
+
+    base = _git_repo(tmp_path / "r")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+    indexer.index_path(base, config=old_cfg)
+    _git(base, "checkout", "-q", "-b", "feature/upgrade")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+    indexer.index_path(base, config=old_cfg)
+
+    indexer.index_path(base, config=cfg)
+
+    (view,) = [
+        b
+        for b in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
+        if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_upgrade")
+    ]
+    rows = OmnigraphClient(bridge_store, cfg.queries_dir, branch=view).read(
+        "bridge.gq", "all_bindings", {}
+    )
+    endpoints = {r["key_norm"] for r in rows if r["file"] == "client.ts"}
+    assert any("on-branch" in k for k in endpoints)
+    assert not any("on-main" in k for k in endpoints)
 
 
 def _fn(tool):
