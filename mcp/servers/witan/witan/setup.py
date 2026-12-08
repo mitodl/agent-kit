@@ -9,6 +9,7 @@ binary installer is shared with witan-code and lives in
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from agent_config_kit import (
@@ -230,6 +231,14 @@ def council_store_upgrade_notes(binary: Path) -> list[str]:
     a store a ``witan serve`` has open; ``witan migrate storage`` makes the
     change. Remote stores and ones not created yet are skipped.
 
+    Each note names the command for its own store, because a bare ``witan
+    migrate storage`` acts on whatever store the current directory routes to:
+    ``WITAN_TARGET=<name>`` for a target's store, and ``WITAN_MEMORY_URI`` for
+    the untargeted one, which has no name to select it by. Not the launcher's
+    ``--target``: the local server builds its client from the config at import,
+    before that flag is applied, so ``witan --target <name> migrate storage``
+    acts on the untargeted store.
+
     :param binary: the omnigraph binary ``witan setup`` just installed.
     :rtype: list[str]
     """
@@ -238,10 +247,19 @@ def council_store_upgrade_notes(binary: Path) -> list[str]:
 
     from . import config as cfg_module
 
-    stores = dict.fromkeys(c.graph_uri for c in cfg_module.every_target_config())
+    stores: dict[str, str | None] = {}
+    for name, cfg in cfg_module.every_target_config():
+        stores.setdefault(cfg.graph_uri, name)
     notes = (
-        upgrade_note(str(binary), store, "Run `witan migrate storage`.")
-        for store in stores
+        upgrade_note(str(binary), store, f"Run `{_migrate_storage_for(store, name)}`.")
+        for store, name in stores.items()
         if SubstrateProfile.for_uri(store).backend == "local" and Path(store).is_dir()
     )
     return [note for note in notes if note]
+
+
+def _migrate_storage_for(store: str, target: str | None) -> str:
+    """The ``witan migrate storage`` command line that acts on ``store``."""
+    if target is not None:
+        return f"WITAN_TARGET={shlex.quote(target)} witan migrate storage"
+    return f"WITAN_MEMORY_URI={shlex.quote(store)} witan migrate storage"

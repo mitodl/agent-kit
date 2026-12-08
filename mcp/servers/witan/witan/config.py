@@ -905,13 +905,17 @@ def target_names() -> list[str]:
     return list(parse_target_tables(_load_toml()))
 
 
-def every_target_config() -> list[Config]:
-    """The config each target resolves to, and the one a directory no target
-    matches resolves to, for a caller that must see every store (``setup``).
+def every_target_config() -> list[tuple[str | None, Config]]:
+    """Each target's name and the config it resolves to, after the one a
+    directory no target matches resolves to (named ``None``), for a caller that
+    must see every store (``setup``).
 
     The untargeted one routes by ``/``, a path no ``match_*`` rule names.
     """
-    return [load(project_path=Path("/")), *(load(name) for name in target_names())]
+    return [
+        (None, load(project_path=Path("/"))),
+        *((name, load(name)) for name in target_names()),
+    ]
 
 
 def _select_target(

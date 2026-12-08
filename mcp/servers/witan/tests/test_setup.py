@@ -288,7 +288,7 @@ def test_configs_pi_mirror_matches_the_package_extension():
     )
 
 
-def _stores_at(monkeypatch, *uris: str):
+def _stores_at(monkeypatch, *targets: tuple[str | None, str]):
     from types import SimpleNamespace
 
     from witan import config as cfg_module
@@ -296,7 +296,7 @@ def _stores_at(monkeypatch, *uris: str):
     monkeypatch.setattr(
         cfg_module,
         "every_target_config",
-        lambda: [SimpleNamespace(graph_uri=uri) for uri in uris],
+        lambda: [(name, SimpleNamespace(graph_uri=uri)) for name, uri in targets],
     )
 
 
@@ -309,29 +309,40 @@ def test_the_store_notes_check_only_local_stores_that_exist(tmp_path, monkeypatc
         lambda *_a: (_ for _ in ()).throw(AssertionError("checked")),
     )
     _stores_at(
-        monkeypatch, "https://graph.example", "s3://bucket/g.omni", str(tmp_path / "x")
+        monkeypatch,
+        (None, "https://graph.example"),
+        ("s3", "s3://bucket/g.omni"),
+        ("gone", str(tmp_path / "x")),
     )
 
     assert setup.council_store_upgrade_notes(tmp_path / "omnigraph") == []
 
 
-def test_the_store_notes_cover_every_target_once(tmp_path, monkeypatch):
+def test_the_store_notes_cover_every_target_once_with_its_own_command(
+    tmp_path, monkeypatch
+):
     """`setup` runs from wherever the user is, which routes to one target;
-    every other target's local store is just as stale after an upgrade."""
+    every other target's local store is just as stale after an upgrade. A bare
+    `witan migrate storage` would act on the store the user's directory routes
+    to, so each note names a command that reaches its own store."""
     from witan_core import store_indexes
 
-    default, personal = tmp_path / "graph.omni", tmp_path / "personal.omni"
+    default = tmp_path / "graph.omni"
+    personal = tmp_path / "my stores" / "personal.omni"
     default.mkdir()
-    personal.mkdir()
+    personal.mkdir(parents=True)
     _stores_at(
-        monkeypatch, str(default), "https://graph.example", str(personal), str(default)
+        monkeypatch,
+        (None, str(default)),
+        ("work", "https://graph.example"),
+        ("personal", str(personal)),
+        ("alias", str(default)),
     )
     monkeypatch.setattr(
-        store_indexes,
-        "upgrade_note",
-        lambda binary, s, remedy: None if s == str(personal) else f"{s} {remedy}",
+        store_indexes, "upgrade_note", lambda binary, s, remedy: f"{s}: {remedy}"
     )
 
     assert setup.council_store_upgrade_notes(tmp_path / "omnigraph") == [
-        f"{default} Run `witan migrate storage`."
+        f"{default}: Run `WITAN_MEMORY_URI={default} witan migrate storage`.",
+        f"{personal}: Run `WITAN_TARGET=personal witan migrate storage`.",
     ]
