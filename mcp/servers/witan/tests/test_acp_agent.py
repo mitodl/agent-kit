@@ -527,6 +527,61 @@ def test_model_selects_the_harness_model_and_the_editor_gets_its_options(
         assert any("offers no model 'm9'; it runs m1" in t for t in editor.texts(sid))
 
 
+def test_a_refused_task_prompt_gives_the_work_back(folder, tmp_path):
+    """A harness that refuses the task prompt (no provider or login) never got
+    the task, so the claim is released and the next message is a command
+    again, not a turn with no task behind it."""
+    tools = _Tools()
+
+    async def script(conn, sid, editor):
+        first = await _prompt(conn, sid, "/task tk-a")
+        second = await _prompt(conn, sid, "and add a test")
+        return sid, first, second
+
+    (sid, first, second), editor, harness = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_REFUSE_PROMPT": "1"},
+        script=script,
+    )
+
+    assert first == second == {"stopReason": "end_turn"}
+    assert tools.named("task_release") == [
+        {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
+    ]
+    (end,) = tools.named("workflow_session_end")
+    assert end["state"] == "cancelled"
+    texts = editor.texts(sid)
+    assert any(
+        t.startswith("Not started: opencode refused the task prompt") for t in texts
+    )
+    assert texts[-1] == USAGE
+    assert harness["prompts"] == []
+
+
+def test_a_harness_with_no_session_id_does_not_start(folder, tmp_path):
+    tools = _Tools()
+
+    async def script(conn, sid, editor):
+        return sid, await _prompt(conn, sid, "/task tk-a")
+
+    (sid, result), editor, _ = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_NO_SESSION_ID": "1"},
+        script=script,
+    )
+
+    assert result == {"stopReason": "end_turn"}
+    assert any("no session id" in t for t in editor.texts(sid))
+    assert tools.named("task_release") == [
+        {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
+    ]
+    assert tools.named("workflow_session_start") == []
+
+
 def test_the_event_log_keeps_text_and_names_what_it_cannot_model():
     image = for_log(
         {

@@ -490,7 +490,11 @@ class WitanAcpAgent:
             model=self._model,
         )
         if not spec["launchable"]:
-            await self._say(session.id, f"Not started: {spec['message']}")
+            # The refusal can quote teammate-written text (a holder, a
+            # project's repos), so it is shown as text, not markdown.
+            await self._say(
+                session.id, f"Not started: {escape_markdown(spec['message'])}"
+            )
             return {"stopReason": "end_turn"}
         if session.aborted:
             await self._release(session, spec)
@@ -518,6 +522,10 @@ class WitanAcpAgent:
                 ),
                 client_capabilities=self._client_capabilities,
                 mcp_servers=session.mcp_servers,
+                # Copied on the graph thread: another session's launch takes
+                # its bare claim there by popping session ids from
+                # os.environ, which reading it here could race.
+                environ=await self._in_graph(None, os.environ.copy),
             )
         except (AcpStartError, OSError) as exc:
             await self._release(session, spec)
@@ -533,20 +541,34 @@ class WitanAcpAgent:
         if not session.aborted:
             await self._configure(session)
         if session.aborted:
-            # Nothing ran: give the work back rather than hold it for the
-            # lease.
-            await self._finish(session, "cancelled")
-            await self._release(session, spec)
-            if not session.closed:
-                session.harness = session.spec = None
+            await self._give_back(session, spec)
             return {"stopReason": "cancelled"}
         session.watcher = self._spawn(self._watch(session))
         prompt = spec["prompt"] + (
             f"\n\nFrom the person who started this session:\n{extra}" if extra else ""
         )
-        return await self._turn(
-            session, [{"type": "text", "text": prompt}, *attachments]
-        )
+        try:
+            return await self._turn(
+                session, [{"type": "text", "text": prompt}, *attachments]
+            )
+        except Exception as exc:  # noqa: BLE001 -- reported, the work given back
+            # The harness refused the task prompt (no provider or login, say),
+            # so it never got the task; the person's next message must not
+            # reach it without one.
+            await self._give_back(session, spec)
+            await self._say(
+                session.id, f"Not started: {agent} refused the task prompt: {exc}"
+            )
+            return {"stopReason": "end_turn"}
+
+    async def _give_back(self, session: _Session, spec: Mapping[str, Any]) -> None:
+        """Stop a launch whose harness never got the task, end its record and
+        release the claim, rather than hold the work for the lease."""
+        await self._finish(session, "cancelled")
+        await self._release(session, spec)
+        if not session.closed:
+            session.harness = session.spec = session.watcher = None
+            session.prompted = False
 
     async def _release(self, session: _Session, spec: Mapping[str, Any]) -> None:
         """Release a launch's claim when nothing was started for it, fenced on
@@ -618,23 +640,37 @@ class WitanAcpAgent:
 
     async def _configure(self, session: _Session) -> None:
         """Pass the harness's config options (its model list among them) to
-        the editor, after selecting ``--model`` in them when one was given."""
-        assert session.harness is not None
-        options = list(session.harness.new_session.get("configOptions") or [])
-        if self._model:
+        the editor, after selecting the launch's model (``--model``, else the
+        config's) in them when there is one.
+
+        A failure is reported and the launch goes on, on the harness's own
+        default.
+        """
+        assert session.harness is not None and session.spec is not None
+        harness = session.harness
+        wanted = session.spec["model"]
+        options = list(harness.new_session.get("configOptions") or [])
+        if wanted:
             model = next((o for o in options if o.get("category") == "model"), None)
-            if model is not None and self._model in _option_values(model):
-                result = await session.harness.request(
-                    "session/set_config_option",
-                    {"configId": model["id"], "value": self._model},
-                )
-                options = list((result or {}).get("configOptions") or options)
+            current = (model or {}).get("currentValue", "its default")
+            if model is not None and wanted in _option_values(model):
+                try:
+                    result = await harness.request(
+                        "session/set_config_option",
+                        {"configId": model["id"], "value": wanted},
+                    )
+                    options = list((result or {}).get("configOptions") or options)
+                except Exception as exc:  # noqa: BLE001 -- reported, the launch goes on
+                    await self._say(
+                        session.id,
+                        f"Could not select model {wanted!r} in "
+                        f"{harness.ref.harness} ({exc}); it runs {current}.\n\n",
+                    )
             else:
-                current = (model or {}).get("currentValue", "its default")
                 await self._say(
                     session.id,
-                    f"{session.harness.ref.harness} offers no model "
-                    f"{self._model!r}; it runs {current}.\n\n",
+                    f"{harness.ref.harness} offers no model {wanted!r}; "
+                    f"it runs {current}.\n\n",
                 )
         if options:
             await self._update(

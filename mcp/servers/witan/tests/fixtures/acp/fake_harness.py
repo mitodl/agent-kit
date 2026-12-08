@@ -8,7 +8,9 @@ as a second chunk and ends the turn.
 ``FAKE_ACP_MODELS`` (a JSON list) makes ``session/new`` offer a ``model``
 config option, as ``opencode acp`` does, which ``session/set_config_option``
 sets. ``FAKE_ACP_EXIT_ON_PROMPT`` (an exit status) makes the harness exit
-when a prompt arrives, before answering it.
+when a prompt arrives, before answering it. ``FAKE_ACP_REFUSE_PROMPT``
+answers every prompt with a JSON-RPC error, as a harness with no provider
+does. ``FAKE_ACP_NO_SESSION_ID`` answers ``session/new`` without one.
 """
 
 import json
@@ -77,7 +79,9 @@ for line in sys.stdin:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": 1}})
     elif method == "session/new":
-        result: dict = {"sessionId": "h-1"}
+        result: dict = (
+            {} if os.environ.get("FAKE_ACP_NO_SESSION_ID") else {"sessionId": "h-1"}
+        )
         if MODELS:
             result["configOptions"] = config_options()
         send({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -93,6 +97,15 @@ for line in sys.stdin:
     elif method == "session/prompt":
         if EXIT_ON_PROMPT is not None:
             sys.exit(int(EXIT_ON_PROMPT))
+        if os.environ.get("FAKE_ACP_REFUSE_PROMPT"):
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "error": {"code": -32603, "message": "no provider configured"},
+                }
+            )
+            continue
         params = message["params"]
         text = params["prompt"][0]["text"]
         record["prompts"].append(text)

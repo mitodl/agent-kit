@@ -210,6 +210,7 @@ async def start_acp_session(
     handler: ClientHandler,
     client_capabilities: Mapping[str, Any],
     mcp_servers: Sequence[Mapping[str, Any]] = (),
+    environ: Mapping[str, str] | None = None,
 ) -> AcpSession:
     """Start ``command``'s ACP server in ``spec.cwd`` and open one session.
 
@@ -226,6 +227,9 @@ async def start_acp_session(
         A relay passes its own client's, so the harness asks only for what
         that client serves.
     :param mcp_servers: ``session/new``'s MCP servers, in ACP's shape.
+    :param environ: The environment the harness starts from, this
+        process's by default. A caller whose other threads change
+        ``os.environ`` passes a copy taken on the thread that changes it.
     :raises AcpStartError: when the server answers ``initialize`` with a
         protocol version other than 1, or a request fails.
     """
@@ -246,7 +250,9 @@ async def start_acp_session(
             spawn_stdio_transport(
                 command[0],
                 *command[1:],
-                env=agent_environ(spec.env, [*SESSION_ID_ENV_VARS, *spec.unset_env]),
+                env=agent_environ(
+                    spec.env, [*SESSION_ID_ENV_VARS, *spec.unset_env], environ
+                ),
                 cwd=cwd,
                 # The harness's own diagnostics go where this process's do (an
                 # editor's agent log); an undrained pipe would stall it.
@@ -273,6 +279,11 @@ async def start_acp_session(
         new = await conn.send_request(
             "session/new", {"cwd": str(cwd), "mcpServers": list(mcp_servers)}
         )
+        session_id = (new or {}).get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpStartError(
+                f"{' '.join(command)} answered session/new with no session id"
+            )
     except AcpStartError:
         await _abandon(stack, log)
         raise
@@ -286,7 +297,6 @@ async def start_acp_session(
         await _abandon(stack, log)
         raise
 
-    session_id = new["sessionId"]
     session_box["id"] = session_id
     ref = SessionRef(
         harness=harness, harness_session_ref=session_id, host=this_host(), cwd=cwd
