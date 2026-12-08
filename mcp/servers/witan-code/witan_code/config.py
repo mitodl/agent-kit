@@ -196,6 +196,20 @@ def _parse_targets(raw: dict) -> list[_Target]:
     return [_Target(name=name, **cfg) for name, cfg in parse_target_tables(raw).items()]
 
 
+def target_names() -> list[str]:
+    """Every ``[targets.<name>]`` in the config file, in file order."""
+    return list(parse_target_tables(_load_toml()))
+
+
+def every_target_config() -> list[Config]:
+    """The config each target resolves to, and the one a directory no target
+    matches resolves to, for a caller that must see every store (``setup``).
+
+    The untargeted one routes by ``/``, a path no ``match_*`` rule names.
+    """
+    return [load(project_path=Path("/")), *(load(name) for name in target_names())]
+
+
 def _first(*values: str | None, default: str | None = None) -> str | None:
     for v in values:
         if v:

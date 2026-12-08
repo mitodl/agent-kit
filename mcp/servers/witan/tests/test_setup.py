@@ -288,15 +288,19 @@ def test_configs_pi_mirror_matches_the_package_extension():
     )
 
 
-def _graph_at(monkeypatch, uri: str):
+def _stores_at(monkeypatch, *uris: str):
     from types import SimpleNamespace
 
     from witan import config as cfg_module
 
-    monkeypatch.setattr(cfg_module, "load", lambda: SimpleNamespace(graph_uri=uri))
+    monkeypatch.setattr(
+        cfg_module,
+        "every_target_config",
+        lambda: [SimpleNamespace(graph_uri=uri) for uri in uris],
+    )
 
 
-def test_the_store_note_checks_only_a_local_store_that_exists(tmp_path, monkeypatch):
+def test_the_store_notes_check_only_local_stores_that_exist(tmp_path, monkeypatch):
     from witan_core import store_indexes
 
     monkeypatch.setattr(
@@ -304,23 +308,30 @@ def test_the_store_note_checks_only_a_local_store_that_exists(tmp_path, monkeypa
         "upgrade_note",
         lambda *_a: (_ for _ in ()).throw(AssertionError("checked")),
     )
-    for uri in ("https://graph.example", "s3://bucket/g.omni", str(tmp_path / "x")):
-        _graph_at(monkeypatch, uri)
-        assert setup.council_store_upgrade_note(tmp_path / "omnigraph") is None
+    _stores_at(
+        monkeypatch, "https://graph.example", "s3://bucket/g.omni", str(tmp_path / "x")
+    )
+
+    assert setup.council_store_upgrade_notes(tmp_path / "omnigraph") == []
 
 
-def test_the_store_note_names_witan_migrate_storage(tmp_path, monkeypatch):
+def test_the_store_notes_cover_every_target_once(tmp_path, monkeypatch):
+    """`setup` runs from wherever the user is, which routes to one target;
+    every other target's local store is just as stale after an upgrade."""
     from witan_core import store_indexes
 
-    store = tmp_path / "graph.omni"
-    store.mkdir()
-    _graph_at(monkeypatch, str(store))
+    default, personal = tmp_path / "graph.omni", tmp_path / "personal.omni"
+    default.mkdir()
+    personal.mkdir()
+    _stores_at(
+        monkeypatch, str(default), "https://graph.example", str(personal), str(default)
+    )
     monkeypatch.setattr(
         store_indexes,
         "upgrade_note",
-        lambda binary, s, remedy: f"{binary} {s} {remedy}",
+        lambda binary, s, remedy: None if s == str(personal) else f"{s} {remedy}",
     )
 
-    assert setup.council_store_upgrade_note(tmp_path / "omnigraph") == (
-        f"{tmp_path / 'omnigraph'} {store} Run `witan migrate storage`."
-    )
+    assert setup.council_store_upgrade_notes(tmp_path / "omnigraph") == [
+        f"{default} Run `witan migrate storage`."
+    ]

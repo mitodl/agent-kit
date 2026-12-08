@@ -64,14 +64,14 @@ def _report_store_upgrades() -> None:
     binary = default_install_path()
     if not binary.exists():
         return
-    notes = [su.council_store_upgrade_note(binary)]
+    notes = su.council_store_upgrade_notes(binary)
     try:
         from witan_code.setup import code_store_upgrade_notes
     except ImportError:
         pass
     else:
         notes.extend(code_store_upgrade_notes(binary, "witan code"))
-    for note in filter(None, notes):
+    for note in notes:
         console.print(
             f"[yellow]Store needs a rebuild:[/yellow] {escape(note)}", soft_wrap=True
         )

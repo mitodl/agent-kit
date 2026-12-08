@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from witan_code import cli as cli_module
+from witan_code import config as cfg_module
 from witan_code import setup as code_setup
 from witan_code import store as store_module
 from witan_core import store_indexes
@@ -77,6 +78,7 @@ def test_setup_names_the_reindex_for_each_local_graph_that_needs_it(
     bridge = tmp_path / "bridge.omni"
     repo.mkdir()
     bridge.mkdir()
+    monkeypatch.setattr(cfg_module, "every_target_config", lambda: [None])
     monkeypatch.setattr(
         store_module,
         "per_repo_stores",
@@ -108,6 +110,7 @@ def test_setup_names_the_reindex_for_each_local_graph_that_needs_it(
 
 def test_setup_on_a_served_install_asks_the_server_nothing(tmp_path, monkeypatch):
     """Every graph is remote then, and listing them is a call to the server."""
+    monkeypatch.setattr(cfg_module, "every_target_config", lambda: [None])
     monkeypatch.setattr(
         store_module,
         "bridge_store",
@@ -118,3 +121,43 @@ def test_setup_on_a_served_install_asks_the_server_nothing(tmp_path, monkeypatch
     )
 
     assert code_setup.code_store_upgrade_notes(tmp_path / "omnigraph", "witan") == []
+
+
+def test_setup_checks_every_targets_graphs_not_only_the_current_ones(
+    tmp_path, monkeypatch
+):
+    """`setup` runs from wherever the user is, which routes to one target. The
+    local graphs of every other target are just as stale after an upgrade."""
+    for name in ("a.omni", "c.omni", "bridge.omni"):
+        (tmp_path / name).mkdir()
+    graphs = {
+        "local-a": [str(tmp_path / "a.omni")],
+        "served": ["https://graph.example"],
+        "local-c": [str(tmp_path / "c.omni")],
+    }
+    monkeypatch.setattr(cfg_module, "every_target_config", lambda: list(graphs))
+    monkeypatch.setattr(
+        store_module,
+        "bridge_store",
+        lambda cfg: _ref(
+            "https://graph.example"
+            if cfg == "served"
+            else str(tmp_path / "bridge.omni"),
+            remote=cfg == "served",
+        ),
+    )
+    monkeypatch.setattr(
+        store_module, "per_repo_stores", lambda cfg: [_ref(u) for u in graphs[cfg]]
+    )
+    asked: list[str] = []
+    monkeypatch.setattr(
+        store_indexes, "upgrade_note", lambda _b, store, _r: asked.append(store)
+    )
+
+    code_setup.code_store_upgrade_notes(tmp_path / "omnigraph", "witan code")
+
+    assert asked == [
+        str(tmp_path / "a.omni"),
+        str(tmp_path / "bridge.omni"),
+        str(tmp_path / "c.omni"),
+    ]

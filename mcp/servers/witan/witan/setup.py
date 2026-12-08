@@ -221,22 +221,27 @@ def install_default_config(dry_run: bool) -> None:
     console.print(f"  [green]config.toml[/green] → {dest}")
 
 
-def council_store_upgrade_note(binary: Path) -> str | None:
-    """What the configured local memory store needs from ``binary``, if anything.
+def council_store_upgrade_notes(binary: Path) -> list[str]:
+    """What each local memory store needs from ``binary``, one line per store
+    that needs anything.
 
-    Read-only, so ``witan setup`` can run it over a store a ``witan serve``
-    has open; ``witan migrate storage`` makes the change. ``None`` for a remote
-    store or one not created yet.
+    Every target's store and the untargeted one, not only the store the
+    current directory routes to. Read-only, so ``witan setup`` can run it over
+    a store a ``witan serve`` has open; ``witan migrate storage`` makes the
+    change. Remote stores and ones not created yet are skipped.
 
     :param binary: the omnigraph binary ``witan setup`` just installed.
-    :rtype: str | None
+    :rtype: list[str]
     """
     from witan_core.omnigraph import SubstrateProfile
     from witan_core.store_indexes import upgrade_note
 
     from . import config as cfg_module
 
-    store = cfg_module.load().graph_uri
-    if SubstrateProfile.for_uri(store).backend != "local" or not Path(store).is_dir():
-        return None
-    return upgrade_note(str(binary), store, "Run `witan migrate storage`.")
+    stores = dict.fromkeys(c.graph_uri for c in cfg_module.every_target_config())
+    notes = (
+        upgrade_note(str(binary), store, "Run `witan migrate storage`.")
+        for store in stores
+        if SubstrateProfile.for_uri(store).backend == "local" and Path(store).is_dir()
+    )
+    return [note for note in notes if note]
