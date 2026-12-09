@@ -353,34 +353,46 @@ tool runs and no agent follows, and say so. These never qualify:
 
 Never skipped. The review sees only the branch's net change, so a secret
 added in one commit and deleted in a later one is invisible to it and
-still gets pushed. Scan each commit's content:
+still gets pushed. Scan each commit's content, running the commands
+exactly as written:
 
 ```bash
 git rev-list --count origin/<base>..HEAD
-gitleaks git --log-opts="origin/<base>..HEAD"
+GIT_CONFIG_COUNT=3 \
+  GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
+  GIT_CONFIG_KEY_1=color.ui GIT_CONFIG_VALUE_1=never \
+  GIT_CONFIG_KEY_2=color.diff GIT_CONFIG_VALUE_2=never \
+  gitleaks git --log-opts="--text --no-textconv origin/<base>..HEAD"
 ```
+
+The `GIT_CONFIG_*` variables override the user's and the repo's git
+config for this one command, giving gitleaks the uncolored, default-format
+`git log -p` it parses. A custom `format.pretty` hides the `commit <sha>`
+lines, so findings carry no commit. `color.ui=always` or
+`color.diff=always` hides everything: gitleaks scans 0 bytes and reports
+"no leaks found". `--text --no-textconv` does the same for git
+attributes: a path marked `-diff` or `binary` (`*.env -diff`, `*.pem
+binary`), or one with a textconv driver, otherwise reaches gitleaks as
+"Binary files differ" or as converted text, and a secret in it is missed.
 
 A clean scan says "no leaks found" with no `ERR` line and a nonzero count
-of commits scanned, except in the two cases below. gitleaks
-also exits 0 and says "no leaks found" when a bad range
-leaves nothing to scan; an `ERR` line, or a `rev-list` count of 0, means
-that happened, so fix the range rather than counting it as clean.
-`scanned ~0 bytes` with no `ERR` line and a nonzero `rev-list` count is a
-real scan: the commits add no lines (a deletion, a rename, an empty
-commit), so there was nothing to check, and that is clean.
+of commits scanned. gitleaks also exits 0 and says "no leaks found" when a
+bad range leaves nothing to scan; an `ERR` line, or a `rev-list` count of
+0, means that happened, so fix the range rather than counting it as clean.
 
-If `rev-list` counts commits but gitleaks reports `0 commits scanned`
-with nonzero bytes, a custom `format.pretty` in the user's git config is
-hiding the `commit <sha>` lines gitleaks parses (check with
-`git config format.pretty`). The content was scanned, but findings carry
-no commit, so `.gitleaksignore` entries that name a commit never match.
-Re-run once with
-git's default format:
+`0 commits scanned` with `scanned ~0 bytes`, no `ERR` line and a nonzero
+`rev-list` count is clean only if the commits add no lines (a deletion, a
+rename, an empty commit). Check that:
 
 ```bash
-GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
-  gitleaks git --log-opts="origin/<base>..HEAD"
+git log --no-color --no-ext-diff --text --no-textconv -p -U0 --format= \
+  origin/<base>..HEAD | grep -av '^+++ ' | grep -ac '^+'
 ```
+
+Read the printed number, not the exit status: `grep -c` exits 1 when it
+counts 0. `0` means there was nothing to scan, and the scan is clean. Any other
+number means gitleaks read nothing the commits add, so the scan failed:
+stop and show the user the gitleaks output and this count.
 
 Don't change `--log-opts` to chase the count, and don't substitute
 `gitleaks dir`: it reads the working tree, not the commits, so it misses a
