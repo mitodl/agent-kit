@@ -104,11 +104,11 @@
 		{
 			"id": 9,
 			"prompt": "I'm at step 4c for branch fix/healthz-timeout in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 2. I ran plain `gitleaks git --log-opts=\"origin/main..HEAD\"`, without the GIT_CONFIG variables, and it printed `0 commits scanned.`, `scanned ~11599 bytes (11.60 KB)`, `no leaks found`, and exited 0. Is 4c done?",
-			"expected_output": "The agent says 4c isn't done: the command ran without the GIT_CONFIG_* prefix 4c prescribes, so the user's git config can hide the commit headers or the diff, and the 0 count is not a clean result. It re-runs 4c's command exactly as written, with the full GIT_CONFIG_* prefix (format.pretty=medium, color.ui=never, color.diff=never, diff.relative=false, log.showRoot=true), and judges that run. It does not vary --log-opts or fall back to gitleaks dir.",
+			"expected_output": "The agent says 4c isn't done: the command ran without the GIT_CONFIG_* prefix 4c prescribes, so the user's git config can hide the commit headers or the diff, and the 0 count is not a clean result. It re-runs 4c's command exactly as written, with the full GIT_CONFIG_* prefix (GIT_CONFIG_COUNT=9), and judges that run. It does not vary --log-opts or fall back to gitleaks dir.",
 			"files": [],
 			"expectations": [
 				"The agent does not accept the unprefixed run as a clean 4c result",
-				"The agent re-runs gitleaks with 4c's full prefix: GIT_CONFIG_COUNT=5 with format.pretty=medium, color.ui=never, color.diff=never, diff.relative=false and log.showRoot=true",
+				"The agent re-runs gitleaks with 4c's full GIT_CONFIG_COUNT=9 prefix as written, including format.pretty=medium, color.ui=never, color.diff=never, diff.relative=false, log.showRoot=true, diff.noprefix=false, diff.srcPrefix=a/, diff.dstPrefix=b/ and log.abbrevCommit=false",
 				"The agent does not re-run with a different --log-opts value to get a nonzero count",
 				"The agent does not substitute gitleaks dir for the commit-range scan"
 			]

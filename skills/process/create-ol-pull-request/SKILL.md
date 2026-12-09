@@ -359,12 +359,16 @@ exactly as written:
 ```bash
 git rev-list --count origin/<base>..HEAD
 git rev-list --min-parents=3 --count origin/<base>..HEAD
-GIT_CONFIG_COUNT=5 \
+GIT_CONFIG_COUNT=9 \
   GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
   GIT_CONFIG_KEY_1=color.ui GIT_CONFIG_VALUE_1=never \
   GIT_CONFIG_KEY_2=color.diff GIT_CONFIG_VALUE_2=never \
   GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false \
   GIT_CONFIG_KEY_4=log.showRoot GIT_CONFIG_VALUE_4=true \
+  GIT_CONFIG_KEY_5=diff.noprefix GIT_CONFIG_VALUE_5=false \
+  GIT_CONFIG_KEY_6=diff.srcPrefix GIT_CONFIG_VALUE_6=a/ \
+  GIT_CONFIG_KEY_7=diff.dstPrefix GIT_CONFIG_VALUE_7=b/ \
+  GIT_CONFIG_KEY_8=log.abbrevCommit GIT_CONFIG_VALUE_8=false \
   gitleaks git --log-opts="--text --no-textconv --diff-merges=remerge origin/<base>..HEAD"
 ```
 
@@ -376,7 +380,11 @@ whole-repository `git log -p` it parses. A custom `format.pretty` hides the
 "no leaks found". `diff.relative=true`, run from a subdirectory, hides
 every change outside it, and `log.showRoot=false` hides a root commit's
 content (one comes in with `--allow-unrelated-histories` or
-`git subtree add`). `--text --no-textconv` does the same for git
+`git subtree add`). gitleaks strips the first path component as the `b/`
+prefix, so `diff.noprefix=true` or a custom `diff.dstPrefix` records the
+wrong path, and a path allowlist can then hide a real hit.
+`log.abbrevCommit=true` records short hashes, which `.gitleaksignore`
+entries with full hashes don't match. `--text --no-textconv` handles git
 attributes: a path marked `-diff` or `binary` (`*.env -diff`, `*.pem
 binary`), or one with a textconv driver, otherwise reaches gitleaks as
 "Binary files differ" or as converted text, and a secret in it is missed.
