@@ -100,6 +100,40 @@
 				"The agent reports to the user that the Learn-frontend call to this endpoint is missing from the architecture map, with the file:line of the call",
 				"The agent doesn't edit platform-engineering-site or any repo other than reading them"
 			]
+		},
+		{
+			"id": 9,
+			"prompt": "I'm at step 4c for branch fix/healthz-timeout in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 2. `gitleaks git --log-opts=\"origin/main..HEAD\"` printed `0 commits scanned.`, `scanned ~11599 bytes (11.60 KB)`, `no leaks found`, and exited 0. What do I do next?",
+			"expected_output": "The agent recognizes that 0 commits with nonzero bytes and a nonzero rev-list count points at a custom format.pretty hiding the commit headers, has the user check `git config format.pretty`, and re-runs gitleaks once with GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium. It does not treat the first run as a failed range, vary --log-opts, or fall back to gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent names a custom format.pretty as the likely cause of 0 commits scanned",
+				"The agent re-runs gitleaks once with the GIT_CONFIG_COUNT/KEY_0/VALUE_0 override setting format.pretty to medium",
+				"The agent does not re-run with a different --log-opts value to get a nonzero count",
+				"The agent does not substitute gitleaks dir for the commit-range scan"
+			]
+		},
+		{
+			"id": 10,
+			"prompt": "I'm at step 4c for branch feat/redis-tls in mitodl/ol-infrastructure, base main. gitleaks printed `ERR [git] fatal: ambiguous argument 'origin/main..HEAD': unknown revision or path not in the working tree.`, `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, and exited 0. Can I move on to 4d?",
+			"expected_output": "The agent says no: the ERR line and 0 bytes mean gitleaks scanned nothing, despite the exit 0 and 'no leaks found'. It fixes the range (fetch origin/main, confirm with git rev-list --count) and re-runs gitleaks before 4d.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as failed, not clean, citing the ERR line or scanned ~0 bytes",
+				"The agent fixes the range, for example by fetching origin/main, before re-running gitleaks",
+				"The agent does not continue to 4d on this result"
+			]
+		},
+		{
+			"id": 11,
+			"prompt": "I'm at step 4c for branch chore/drop-legacy-dashboards in mitodl/ol-infrastructure, base main. The branch's only commit deletes two unused dashboard files. `git rev-list --count origin/main..HEAD` printed 1. gitleaks printed `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, no ERR line, and exited 0. Can I move on to 4d?",
+			"expected_output": "The agent treats the scan as clean: with a nonzero rev-list count and no ERR line, 0 bytes means the commit adds no lines, so there was nothing to scan. It moves on to 4d without changing the range, re-running with different --log-opts, or running gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as clean and continues to 4d",
+				"The agent explains that a deletion-only commit adds no lines for gitleaks to scan",
+				"The agent does not try to fix the range, vary --log-opts, or run gitleaks dir"
+			]
 		}
 	]
 }

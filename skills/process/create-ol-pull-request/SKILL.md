@@ -356,11 +356,33 @@ added in one commit and deleted in a later one is invisible to it and
 still gets pushed. Scan each commit's content:
 
 ```bash
+git rev-list --count origin/<base>..HEAD
 gitleaks git --log-opts="origin/<base>..HEAD"
 ```
 
 A clean scan says "no leaks found" with a nonzero count of commits
-scanned; gitleaks also exits 0 when a bad range leaves nothing to scan.
+scanned. gitleaks also exits 0 and says "no leaks found" when a bad range
+leaves nothing to scan; an `ERR` line, or a `rev-list` count of 0, means
+that happened, so fix the range rather than counting it as clean.
+`scanned ~0 bytes` with no `ERR` line and a nonzero `rev-list` count is a
+real scan: the commits add no lines (a deletion, a rename, an empty
+commit), so there was nothing to check, and that is clean.
+
+If `rev-list` counts commits but gitleaks reports `0 commits scanned`
+with nonzero bytes, a custom `format.pretty` in the user's git config is
+hiding the `commit <sha>` lines gitleaks parses (check with
+`git config format.pretty`). The content was scanned, but findings carry
+no commit, so `.gitleaksignore` entries never match. Re-run once with
+git's default format:
+
+```bash
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
+  gitleaks git --log-opts="origin/<base>..HEAD"
+```
+
+Don't change `--log-opts` to chase the count, and don't substitute
+`gitleaks dir`: it reads the working tree, not the commits, so it misses a
+secret a later commit deleted.
 
 If `gitleaks` is missing or errors, stop, ask the user to install it, and
 wait: `brew install gitleaks` on macOS, `scoop install gitleaks` or
@@ -382,7 +404,8 @@ is leaked; tell the user it needs rotating before anything else.
 ### 4d — Get approval to publish
 
 If 4a–4c changed anything, left a finding the user hasn't decided on, ran
-4b inline, or ran 4c by reading the log instead of gitleaks, show the user
+4b inline, or ran 4c by reading the log or with `gitleaks dir` instead of
+`gitleaks git`, show the user
 before Step 5: the new commits (`git show`), the final title and body, any
 open findings, and which changes landed after the last review run. Label
 those as not independently reviewed; don't present them as reviewed.
