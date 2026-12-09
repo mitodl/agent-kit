@@ -343,6 +343,7 @@ and `project tasks` exit 1 on a missing slug.
 | `tasks [--ready] [--status …] [--project wp-…] [--all-repos]` | Tasks for the current repo (closed elided by default — pass `--status closed` to see them); `--ready` = open with no open blockers |
 | `task [show] <tk-slug>` | One task's details, blockers, and sub-tasks |
 | `task create <title>` | Create a task from the CLI |
+| `task new` / `task edit <tk-slug>` | Compose or edit a task in a terminal editor: metadata fields above a large description pane (`Ctrl-S` save, `F2` `$EDITOR`, `Esc` cancel). Needs a terminal and `pip install 'witan-council[tui]'` |
 | `task close\|claim\|release\|update\|link <tk-slug> …` | Drive task state transitions from the CLI |
 | `run <tk-slug> [--agent claude\|pi] [--dry-run]` | Claim a task and launch an agent to execute it |
 | `projects [--status …] [--all-repos]` | Workflow projects (default: active in this repo) |
