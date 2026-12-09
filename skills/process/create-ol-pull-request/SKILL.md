@@ -358,19 +358,25 @@ exactly as written:
 
 ```bash
 git rev-list --count origin/<base>..HEAD
-GIT_CONFIG_COUNT=3 \
+git rev-list --min-parents=3 --count origin/<base>..HEAD
+GIT_CONFIG_COUNT=5 \
   GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
   GIT_CONFIG_KEY_1=color.ui GIT_CONFIG_VALUE_1=never \
   GIT_CONFIG_KEY_2=color.diff GIT_CONFIG_VALUE_2=never \
+  GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false \
+  GIT_CONFIG_KEY_4=log.showRoot GIT_CONFIG_VALUE_4=true \
   gitleaks git --log-opts="--text --no-textconv --diff-merges=remerge origin/<base>..HEAD"
 ```
 
 The `GIT_CONFIG_*` variables override the user's and the repo's git
-config for this one command, giving gitleaks the uncolored, default-format
-`git log -p` it parses. A custom `format.pretty` hides the `commit <sha>`
-lines, so findings carry no commit. `color.ui=always` or
+config for this one command, giving gitleaks the uncolored, default-format,
+whole-repository `git log -p` it parses. A custom `format.pretty` hides the
+`commit <sha>` lines, so findings carry no commit. `color.ui=always` or
 `color.diff=always` hides everything: gitleaks scans 0 bytes and reports
-"no leaks found". `--text --no-textconv` does the same for git
+"no leaks found". `diff.relative=true`, run from a subdirectory, hides
+every change outside it, and `log.showRoot=false` hides a root commit's
+content (one comes in with `--allow-unrelated-histories` or
+`git subtree add`). `--text --no-textconv` does the same for git
 attributes: a path marked `-diff` or `binary` (`*.env -diff`, `*.pem
 binary`), or one with a textconv driver, otherwise reaches gitleaks as
 "Binary files differ" or as converted text, and a secret in it is missed.
@@ -378,6 +384,12 @@ binary`), or one with a textconv driver, otherwise reaches gitleaks as
 resolving a conflict is missed too; `--diff-merges=remerge` shows what the
 resolution changed, without re-scanning what the merge brought in from the
 base. It needs git 2.36 or later; an older git prints an `ERR` line.
+`remerge` shows nothing for an octopus merge (three or more parents), so
+anything added to one is never scanned. An octopus merge can't have
+conflicts, so this takes a deliberately amended one, but the scan can't
+tell. If the `--min-parents=3` count isn't 0, stop and show the user
+those commits (`git log --min-parents=3 origin/<base>..HEAD`) rather than
+counting the scan as clean.
 
 A clean scan says "no leaks found" with no `ERR` line and a nonzero count
 of commits scanned. gitleaks also exits 0 and says "no leaks found" when a
@@ -395,8 +407,9 @@ does.
 rename, an empty commit). Check that:
 
 ```bash
-git log --no-color --no-ext-diff --text --no-textconv --diff-merges=remerge \
-  -p -U0 --format= origin/<base>..HEAD | grep -av '^+++ ' | grep -ac '^+'
+git log --no-color --no-ext-diff --no-relative --root --text --no-textconv \
+  --diff-merges=remerge -p -U0 --format= origin/<base>..HEAD \
+  | grep -av '^+++ ' | grep -ac '^+'
 ```
 
 Read the printed number, not the exit status: `grep -c` exits 1 when it
