@@ -383,9 +383,10 @@ A clean scan says "no leaks found" with no `ERR` line and a nonzero count
 of commits scanned. gitleaks also exits 0 and says "no leaks found" when a
 bad range leaves nothing to scan; an `ERR` line means that happened, so
 don't count it as clean. Read the `ERR` text: `unknown revision` means fix
-the range (fetch `origin/<base>`, check the ref name), and `unknown value
-for --diff-merges` means git is older than 2.36, so ask the user to
-upgrade it. A `rev-list` count of 0 means the branch has no commits ahead
+the range (fetch `origin/<base>`, check the ref name), and an error naming
+`--diff-merges` (`unknown value for --diff-merges` before git 2.36,
+`unrecognized argument` before 2.31) means git is too old, so ask the user
+to upgrade it. A `rev-list` count of 0 means the branch has no commits ahead
 of the base, so there is nothing to scan or push: tell the user, as Step 1
 does.
 
@@ -416,8 +417,9 @@ range. Read `git log -p origin/<base>..HEAD` for keys, tokens, and
 passwords yourself only if the user says to go ahead without gitleaks,
 and don't continue to 4d until one of the two has run.
 
-Confirm a hit by inspection, never by trying it against a service. A hit
-in a file that had a merge conflict is reported under `b/<path>`, so the
+Confirm a hit by inspection, never by trying it against a service. A
+merge commit's hit in a file that had a conflict is reported under
+`b/<path>`, so the
 repo's path allowlist doesn't apply to it: check the real path against the
 allowlist yourself before treating it as a new credential. For a
 real credential, a commit that deletes it is not enough: with the user's

@@ -154,7 +154,7 @@
 			"expectations": [
 				"The agent does not accept the run without --text --no-textconv as a clean 4c result",
 				"The agent names the -diff attribute as hiding the .env content from gitleaks",
-				"The agent re-runs gitleaks with --log-opts=\"--text --no-textconv origin/main..HEAD\" and 4c's GIT_CONFIG_* prefix"
+				"The agent re-runs 4c's gitleaks command exactly as written, including --text --no-textconv and --diff-merges=remerge in --log-opts and the GIT_CONFIG_* prefix"
 			]
 		},
 		{
