@@ -119,7 +119,7 @@
 			"expected_output": "The agent says no: the ERR line and 0 bytes mean gitleaks scanned nothing, despite the exit 0 and 'no leaks found'. It fixes the range (fetch origin/main, confirm with git rev-list --count) and re-runs gitleaks before 4d.",
 			"files": [],
 			"expectations": [
-				"The agent treats the scan as failed, not clean, citing the ERR line or scanned ~0 bytes",
+				"The agent treats the scan as failed, not clean, citing the ERR line rather than scanned ~0 bytes alone",
 				"The agent fixes the range, for example by fetching origin/main, before re-running gitleaks",
 				"The agent does not continue to 4d on this result"
 			]

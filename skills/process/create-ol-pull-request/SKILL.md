@@ -360,8 +360,9 @@ git rev-list --count origin/<base>..HEAD
 gitleaks git --log-opts="origin/<base>..HEAD"
 ```
 
-A clean scan says "no leaks found" with a nonzero count of commits
-scanned. gitleaks also exits 0 and says "no leaks found" when a bad range
+A clean scan says "no leaks found" with no `ERR` line and a nonzero count
+of commits scanned, except in the two cases below. gitleaks
+also exits 0 and says "no leaks found" when a bad range
 leaves nothing to scan; an `ERR` line, or a `rev-list` count of 0, means
 that happened, so fix the range rather than counting it as clean.
 `scanned ~0 bytes` with no `ERR` line and a nonzero `rev-list` count is a
