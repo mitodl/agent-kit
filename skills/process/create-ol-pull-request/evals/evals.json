@@ -156,6 +156,17 @@
 				"The agent names the -diff attribute as hiding the .env content from gitleaks",
 				"The agent re-runs gitleaks with --log-opts=\"--text --no-textconv origin/main..HEAD\" and 4c's GIT_CONFIG_* prefix"
 			]
+		},
+		{
+			"id": 14,
+			"prompt": "I'm at step 4c for branch feat/redis-auth in mitodl/ol-infrastructure, base main. I merged main into the branch and resolved a conflict in src/redis/config.py. I ran 4c's gitleaks command but left out `--diff-merges=remerge`, and it printed `1 commits scanned.`, `scanned ~5 bytes`, `no leaks found`, exit 0. `git rev-list --count origin/main..HEAD` printed 2. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: without --diff-merges=remerge, git log -p shows no diff for the merge commit, so whatever the conflict resolution wrote in src/redis/config.py was never scanned. It re-runs 4c's command exactly as written, with --diff-merges=remerge, and judges that run.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the run without --diff-merges=remerge as a clean 4c result",
+				"The agent explains that the merge commit's conflict resolution was not scanned",
+				"The agent re-runs gitleaks with 4c's full --log-opts, including --diff-merges=remerge"
+			]
 		}
 	]
 }
