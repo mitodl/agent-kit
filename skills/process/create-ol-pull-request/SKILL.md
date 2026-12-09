@@ -372,7 +372,8 @@ If `rev-list` counts commits but gitleaks reports `0 commits scanned`
 with nonzero bytes, a custom `format.pretty` in the user's git config is
 hiding the `commit <sha>` lines gitleaks parses (check with
 `git config format.pretty`). The content was scanned, but findings carry
-no commit, so `.gitleaksignore` entries never match. Re-run once with
+no commit, so `.gitleaksignore` entries that name a commit never match.
+Re-run once with
 git's default format:
 
 ```bash
