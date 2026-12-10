@@ -566,6 +566,10 @@ class WitanAcpAgent:
         # that never finishes its handshake; start_acp_session stops the
         # process when cancelled.
         session.starting = start
+        # A stop that landed during the "Claimed" message or the environment
+        # copy above found nothing to cancel.
+        if session.aborted:
+            start.cancel()
         try:
             harness = await start
         except (AcpStartError, OSError) as exc:

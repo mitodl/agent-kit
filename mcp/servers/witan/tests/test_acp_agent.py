@@ -651,6 +651,69 @@ def test_a_harness_stuck_in_its_handshake_is_stopped(folder, tmp_path, stop):
         os.kill(harness["pid"], 0)
 
 
+@pytest.mark.parametrize("stop", ["close", "cancel", "disconnect"])
+def test_a_stop_just_before_the_harness_starts_is_not_missed(
+    folder, tmp_path, monkeypatch, stop
+):
+    """A close, cancel or disconnect that lands after the launch's last check
+    but before its starting harness is held on the session still stops the
+    launch and gives the claim back, even against a harness that would never
+    finish its handshake."""
+    tools = _Tools()
+    copying, stopped = threading.Event(), threading.Event()
+    real_copy = os._Environ.copy
+
+    def held_copy(self):
+        # The launch copies the environment on the graph worker just before
+        # it starts the harness; hold it there until the stop has landed.
+        if (
+            threading.current_thread() is not threading.main_thread()
+            and not copying.is_set()
+        ):
+            copying.set()
+            assert stopped.wait(10)
+        return real_copy(self)
+
+    real_stop = WitanAcpAgent._stop
+
+    async def stop_then_go_on(self, *args, **kwargs):
+        await real_stop(self, *args, **kwargs)
+        stopped.set()
+
+    monkeypatch.setattr(os._Environ, "copy", held_copy)
+    monkeypatch.setattr(WitanAcpAgent, "_stop", stop_then_go_on)
+
+    async def script(conn, sid, editor):
+        launching = asyncio.create_task(_prompt(conn, sid, "/task tk-a"))
+        assert await asyncio.to_thread(copying.wait, 10)
+        if stop == "disconnect":
+            launching.cancel()
+            return None
+        if stop == "close":
+            await conn.send_request("session/close", {"sessionId": sid})
+        else:
+            await conn.send_notification("session/cancel", {"sessionId": sid})
+            await asyncio.sleep(0.1)
+            stopped.set()
+        return await asyncio.wait_for(launching, 10)
+
+    result, _, harness = _run(
+        tools,
+        folder,
+        tmp_path,
+        harness_env={"FAKE_ACP_HANG_ON_NEW": "1"},
+        script=script,
+    )
+
+    if stop != "disconnect":
+        assert result == {"stopReason": "cancelled"}
+    assert harness is None
+    assert tools.named("task_release") == [
+        {"slug": "tk-a", "if_claimed_at": CLAIMED_AT}
+    ]
+    assert tools.named("workflow_session_start") == []
+
+
 def test_an_error_after_the_harness_started_working_keeps_the_claim(folder, tmp_path):
     """A first turn that fails partway (a rate limit, a full context) may
     have done part of the task, so the claim and the harness stay and the
