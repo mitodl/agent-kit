@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -238,16 +239,24 @@ def _stop():
     raise _Stop
 
 
+def _snapshot(store: Path) -> dict[str, int]:
+    return {
+        str(path.relative_to(store)): path.stat().st_mtime_ns
+        for path in store.rglob("*")
+        if path.is_file()
+    }
+
+
 @requires_omnigraph
 def test_a_local_command_acts_on_the_named_targets_store(tmp_path):
     """`witan.server` builds its client from `config.load()` at import, before
     any command runs, so the launcher's `--target` has to reach it through the
-    environment. Without that, `witan --target b migrate storage` migrated the
+    environment. Without that, `witan --target b migrate storage` acted on the
     untargeted store. A fresh process, because this test session imported
     `witan.server` long ago.
 
-    Importing the server creates a missing local store, so which stores exist
-    afterwards shows which one the command opened."""
+    The other two stores exist beforehand and must come through untouched, and
+    the confirmation prompt names the store `migrate storage` resolved."""
     untargeted, a, b = (tmp_path / f"{name}.omni" for name in ("default", "a", "b"))
     config = tmp_path / "config.toml"
     config.write_text(
@@ -255,22 +264,33 @@ def test_a_local_command_acts_on_the_named_targets_store(tmp_path):
         f"[targets.a]\nserver = {json.dumps(str(a))}\n"
         f"[targets.b]\nserver = {json.dumps(str(b))}\n"
     )
-    env = {**os.environ, "WITAN_CONFIG": str(config)}
+    env = {**os.environ, "WITAN_CONFIG": str(config), "COLUMNS": "1000"}
     # hermetic.py points both servers' stores here; that would outrank a target.
     env.pop("WITAN_MEMORY_URI", None)
     env.pop("WITAN_TARGET", None)
 
-    run = subprocess.run(
-        [sys.executable, "-m", "witan", "--target", "b", "migrate", "storage", "--yes"],
-        check=False,
-        env=env,
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    def witan(*args: str, **extra_env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "witan", *args],
+            check=False,
+            env={**env, **extra_env},
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
 
-    assert run.returncode == 0, run.stderr
+    # Created through WITAN_MEMORY_URI, a route that does not depend on the fix.
+    for store in (untargeted, a):
+        made = witan("migrate", "storage", "--yes", WITAN_MEMORY_URI=str(store))
+        assert made.returncode == 0, made.stderr
+    before = {store: _snapshot(store) for store in (untargeted, a)}
+    assert all(before.values())
+
+    # No --yes, so it stops at the prompt, which names the store it would move.
+    run = witan("--target", "b", "migrate", "storage")
+
+    assert f"About to move {b} " in run.stdout + run.stderr
     assert b.is_dir()
-    assert not a.exists()
-    assert not untargeted.exists()
+    assert {store: _snapshot(store) for store in (untargeted, a)} == before
