@@ -38,6 +38,10 @@ class OmnigraphClient(_BaseOmnigraphClient):
         "Run `witan migrate storage` to move this store to the "
         "currently installed omnigraph version's format."
     )
+    _FULL_TEXT_REBUILD_HINT = (
+        "Run `witan migrate storage`, which copies this store aside and "
+        "rebuilds its full-text indexes for the installed omnigraph."
+    )
 
     def apply_schema(self, schema_path) -> str:
         """Apply a schema file to the store (idempotent). Returns CLI stdout.

@@ -143,6 +143,23 @@ known_provider_package confidence heuristic.
 | `declared` | `String?` | "1" when read from witan-code.toml (vs fallback) |
 | `indexed_at` | `DateTime` |  |
 
+### `ViewComplete`
+
+One row per branch view, keyed by the view's name, to be written last in the
+load that carries a branch write's bindings. Bridge main never holds one, so
+a view forked from main again starts without it and gains it only once a
+write on it has landed whole. A view without its row is to be treated as
+lost: on a served graph a user cannot delete a view whose write failed, and
+this row is how the next run tells it from a finished one. Only
+`view_complete` in bridge.gq reads it. Nothing writes it yet: like
+ExternalUse, the schema ships a release ahead of its writer, because a load
+carrying a type the code-bridge graph lacks fails the whole bridge write.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `slug` | `String @key` | the bridge view's name |
+| `indexed_at` | `DateTime` |  |
+
 ## Edges
 
 Edges are directional and typed. A traversal names the edge in lowercase (`supersedes`, `blocks`), while the schema declares it in PascalCase.

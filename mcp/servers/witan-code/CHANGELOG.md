@@ -8,6 +8,32 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.38.0] - 2026-12-08
+
+### Added
+
+- A `ViewComplete` node in the bridge schema, one row per branch view keyed by the view's name, and a `view_complete` query in `bridge.gq` that reads it. Nothing writes it yet. It ships a release ahead of the writer that ends a branch write's load with it, as `ExternalUse` did, because a load carrying a type the `code-bridge` graph lacks fails the whole bridge write. The omnigraph-server image (the schema) and the witan image (the query) built from this release have to be deployed before that writer is released.
+
+### Fixed
+
+- The first branch run after a local bridge takes a schema change no longer leaves main's bindings on the branch's bridge view for the files the branch changed. The migration drops the bridge's views (or recreates the bridge, when the change cannot be applied in place), and it ran inside the bridge write, after the run had already skipped those files by the repo view's hashes. It now runs before that hash read (`bridge.migrate_local`), so the run finds its bridge view missing and re-parses the whole checkout (`bridge.view_lost`), an edit-hook batch included. When that early migration fails, the run re-parses the whole checkout too, since the migration in the bridge write may still drop the view.
+- A bridge schema change no longer drops every local code store's views along with the bridge's. A branch whose code view was dropped too came back as a new branch, so an edit-hook batch, often the first run after an upgrade, indexed only its own files and left both views on `main`'s data for the rest of the branch's changes until the next full index.
+
+## [0.37.0] - 2026-12-08
+
+### Changed
+
+- Requires witan-core 0.63, for `OmnigraphError`.
+
+- `witan-code reindex --rebuild` also rebuilds a local code graph that omnigraph 0.18 opens but cannot search (a full-text index an older release built) or whose branch view it cannot open (one 0.17 created). It rebuilt only a graph that failed to open.
+- `witan-code setup` reports each local code graph that needs that rebuild under the omnigraph it just installed. It changes nothing itself.
+
+### Fixed
+
+- A branch view that an interrupted `branch create` or `branch delete` left half made no longer stops the reaper. On a format-18 graph (omnigraph 0.17) such a view is still listed, but every read, write and `commit list` on it answers 409 `branch_not_ready` or `branch_deleted` until a `branch delete` ends it. The reaper's survey raised on the first one and abandoned the whole graph's sweep. It now selects these views for deletion whatever their age, and the report says why.
+- Indexing into a half-made view on a local store deletes the view, creates it again from `main` and carries on. On a shared graph the user cannot delete it, so the index fails as before and the reaper removes the view on its next sweep. A bridge view that is missing (reaped) or half made (deleted on a local store) under a repo view that already existed makes the run re-parse the whole checkout, because the bridge view forked from `main` again would otherwise keep `main`'s bindings for every file the content-hash skip passes over. The reaper ages a local half-made view again under the store's write lock before deleting it, and spares one an indexer has created again since the survey.
+- `ensure_branch` tells a duplicate `branch create` apart by omnigraph's `branch_exists` code on a format-18 graph, and stops retrying a name that overlaps a live branch in the `/` hierarchy. The message match stays for the CLI, whose writes carry no code, and format-17 graphs still answer both 409s with `conflict`, which the existing re-list handles.
+
 ## [0.36.0] - 2026-12-07
 
 ### Added

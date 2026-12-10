@@ -212,7 +212,10 @@ def env(tmp_path, dialect) -> dict[str, str]:  # noqa: F811
 def test_a_window_stops_the_server_maintains_every_graph_and_restores(kube, cli, env):
     assert maintenance.main(env) == 0
     assert kube.scaled == [0, 1]
-    assert cli.maintained == [["optimize", "council"], ["optimize", "code-bridge"]]
+    assert cli.maintained == [
+        ["optimize", "council", "--claim"],
+        ["optimize", "code-bridge", "--claim"],
+    ]
     assert cli.unlocked == ["01SERVE", "01GRAPHOP1", "01GRAPHOP2"]
     assert cli.lock is None
     assert kube.spec["holderIdentity"] == ""
@@ -227,8 +230,11 @@ def test_the_recorded_replica_count_is_what_is_restored(kube, cli, env):
 def test_cleanup_follows_optimize_on_its_day(kube, cli, env):
     today = str(datetime.now(UTC).isoweekday())
     assert maintenance.main({**env, "OMNIGRAPH_CLEANUP_ISO_WEEKDAY": today}) == 0
-    retention = ["--older-than", "30d", "--confirm", "--yes"]
-    assert cli.maintained[:2] == [["optimize", "council"], ["optimize", "code-bridge"]]
+    retention = ["--older-than", "30d", "--confirm", "--yes", "--claim"]
+    assert cli.maintained[:2] == [
+        ["optimize", "council", "--claim"],
+        ["optimize", "code-bridge", "--claim"],
+    ]
     assert sorted(cli.maintained[2:]) == [
         ["cleanup", "code-bridge", *retention],
         ["cleanup", "council", *retention],
@@ -242,8 +248,8 @@ def test_cleanup_keeps_a_count_instead_of_an_age(kube, cli, env):
     keep_one = {**env, "OMNIGRAPH_CLEANUP_KEEP": "1"}
     assert maintenance.main({**keep_one, "OMNIGRAPH_CLEANUP_ISO_WEEKDAY": today}) == 0
     assert sorted(cli.maintained[2:]) == [
-        ["cleanup", "code-bridge", "--keep", "1", "--confirm", "--yes"],
-        ["cleanup", "council", "--keep", "1", "--confirm", "--yes"],
+        ["cleanup", "code-bridge", "--keep", "1", "--confirm", "--yes", "--claim"],
+        ["cleanup", "council", "--keep", "1", "--confirm", "--yes", "--claim"],
     ]
 
 
@@ -507,7 +513,7 @@ def test_a_window_past_its_deadline_starts_nothing_and_restores(kube, cli, env):
 def test_sigterm_mid_command_releases_that_commands_lock_and_restores(kube, cli, env):
     cli.during["council"] = lambda: os.kill(os.getpid(), signal.SIGTERM)
     assert maintenance.main(env) == 1
-    assert cli.maintained == [["optimize", "council"]]
+    assert cli.maintained == [["optimize", "council", "--claim"]]
     assert cli.unlocked == ["01SERVE", "01GRAPHOP1"]
     assert cli.lock is None
     assert kube.scaled == [0, 1]

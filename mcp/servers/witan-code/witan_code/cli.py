@@ -248,7 +248,9 @@ def reindex(
     rebuild:
         Delete this repo's code graph, and the shared bridge graph if it is
         also unreadable, before indexing — the recovery for a store the
-        installed omnigraph cannot open (`witan-code doctor`). A code graph is
+        installed omnigraph cannot open (`witan-code doctor`), or a local one
+        it opens but cannot search or branch (a full-text index built before
+        omnigraph 0.18, or a branch 0.17 created). A code graph is
         derived from the checkout, so this rebuilds it from source and needs no
         pre-upgrade binary; the deleted store is not backed up, because a copy
         nothing installed can read is just disk. Dropping the bridge costs
@@ -281,8 +283,24 @@ def _repo_key(path: Path, repo: str | None) -> str:
         raise SystemExit(1) from exc
 
 
+def _needs_rebuild(store_module, ref, cfg, *, bridge: bool) -> bool:
+    """Whether ``reindex --rebuild`` should delete ``ref`` before indexing."""
+    from witan_core.store_indexes import check_store_indexes
+
+    if not store_module.store_health(ref, cfg, bridge=bridge).ok:
+        return True
+    if ref.is_remote:
+        return False
+    return not check_store_indexes(store_module._binary(), ref.uri).ok
+
+
 def _rebuild_stores(path: Path, *, yes: bool, slug: str) -> None:
     """Delete the unreadable stores this reindex would otherwise write into.
+
+    A local store counts as unreadable too when the installed omnigraph opens
+    it but reports a full-text index it cannot search or a branch it cannot
+    open (:func:`witan_core.store_indexes.check_store_indexes`), because
+    reindexing is what rebuilds a code graph for a new omnigraph.
 
     Only the unreadable ones. ``--rebuild`` on a healthy store would throw away
     a working index and re-derive an identical one, and the bridge in
@@ -329,13 +347,10 @@ def _rebuild_stores(path: Path, *, yes: bool, slug: str) -> None:
     # about to be written, which is the whole hazard `--rebuild` carries.
     ref = store_module.store_for_repo(slug, cfg)
     candidates = []
-    if ref.exists(cfg) and not store_module.store_health(ref, cfg).ok:
+    if ref.exists(cfg) and _needs_rebuild(store_module, ref, cfg, bridge=False):
         candidates.append(("this repo's code graph", ref))
     bridge = store_module.bridge_store(cfg)
-    if (
-        bridge.exists(cfg)
-        and not store_module.store_health(bridge, cfg, bridge=True).ok
-    ):
+    if bridge.exists(cfg) and _needs_rebuild(store_module, bridge, cfg, bridge=True):
         candidates.append(("the shared cross-repo bridge graph", bridge))
 
     if not candidates:
@@ -1474,8 +1489,9 @@ def setup(
     )
     from agent_config_kit.installers import ConflictingPathError
     from witan_core import install_omnigraph
+    from witan_core.omnigraph_install import default_install_path
 
-    from .setup import witan_code_bundle
+    from .setup import code_store_upgrade_notes, witan_code_bundle
 
     pkg_dir = Path(__file__).parent
 
@@ -1495,6 +1511,11 @@ def setup(
     # cost the user the agent bundles this command also installs. The installer
     # prints the refusal regardless.
     install_omnigraph(dry_run, strict=False)
+    # Only reported, as `witan setup` does: a rebuild is a write, and an
+    # agent's MCP server may have the store open.
+    if not dry_run and default_install_path().exists():
+        for note in code_store_upgrade_notes(default_install_path(), "witan-code"):
+            print(f"Store needs a rebuild: {note}")
 
     bundle = witan_code_bundle(pkg_dir, author)
 

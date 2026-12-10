@@ -155,6 +155,33 @@ FULL_TEXT_REBUILD_REQUIRED = "full_text_rebuild_required"
 #: there would be a confident wrong answer.
 RECOVERY_REQUIRED = "recovery_required"
 
+#: A fork, merge or branch start named a graph commit that a completed
+#: ``cleanup`` released: omnigraph 0.18's HTTP 410 ``snapshot_released``
+#: ("cleanup released graph commit <id>; select a retained snapshot"),
+#: disposition ``effects: none, action: fix``. Measured on the 0.18.0 binary
+#: with ``POST /graphs/<id>/branches`` naming ``from_commit`` after
+#: ``cleanup --keep 1``.
+#:
+#: Its own kind rather than :data:`FATAL` so the client can say what to do
+#: instead: the commit is gone for good, so only a retained commit or a branch
+#: head will serve. Terminal on the first attempt, and nothing was written.
+#: witan forks every view from a branch head, so only an explicit old commit
+#: or a merge whose base was released can meet it.
+SNAPSHOT_RELEASED = "snapshot_released"
+
+#: The error code of :data:`SNAPSHOT_RELEASED`.
+SNAPSHOT_RELEASED_CODE = "snapshot_released"
+
+#: omnigraph 0.18's HTTP 409 for a write whose staged files a ``cleanup``
+#: collected (or could collect) before it published. Disposition ``effects:
+#: none, action: retry``: the write was refused, nothing was published, and
+#: sending it again stages fresh files (``ErrorCode::action`` and the
+#: ``StagedObjectExpired`` doc comment, crates/omnigraph-api-types/src/lib.rs
+#: at v0.18.0). :func:`classify_disposition` reads it as :data:`RETRYABLE`,
+#: not as the admission cap its ``retry`` action would otherwise select,
+#: because nothing is busy: the remedy is the resend itself.
+STAGED_OBJECT_EXPIRED_CODE = "staged_object_expired"
+
 #: The response did not carry the server's HTTP contract stamp, or carried
 #: another contract's (see :func:`contract_violation`). Never retried. Its own
 #: kind, not FATAL, so the policy loop can raise ``WriteIndeterminate`` for a
@@ -430,6 +457,8 @@ def classify_disposition(disposition: Disposition, message: str) -> str:
             if code == "recovery_required"
             else FULL_TEXT_REBUILD_REQUIRED
         )
+    if code == SNAPSHOT_RELEASED_CODE:
+        return SNAPSHOT_RELEASED
     # The code, not the action, names the failing step from here on: the
     # server replaces the step's action with `reconcile` when effects are
     # unknown, and the step is what decides whether this would be replayed.
@@ -437,6 +466,8 @@ def classify_disposition(disposition: Disposition, message: str) -> str:
         kind = PRECONDITION_FAILED
     elif code in _UNSERVED_CODES:
         kind = FATAL if is_graph_blocked(message) else UNAVAILABLE
+    elif code == STAGED_OBJECT_EXPIRED_CODE:
+        kind = RETRYABLE
     elif code == "too_many_requests" or action == "retry":
         # A busy actor (429) or a request the server dropped before starting
         # it (a request timeout): the admission cap's short budget, honouring

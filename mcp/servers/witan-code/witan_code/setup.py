@@ -142,3 +142,42 @@ def witan_code_bundle(
         skills=skills,
         hooks=hooks,
     )
+
+
+def code_store_upgrade_notes(binary: Path, command: str) -> list[str]:
+    """What each local code graph needs from ``binary``, one line per graph
+    that needs anything.
+
+    Every target's code graphs and the untargeted ones, not only those the
+    current directory routes to. Read-only, like
+    ``witan.setup.council_store_upgrade_notes``. Every finding is fixed by
+    reindexing from the graph's checkout, which re-derives it, and the bridge
+    graph is rebuilt along with the first one.
+
+    :param binary: the omnigraph binary setup just installed.
+    :param command: how this install invokes witan-code (``witan-code`` or
+        ``witan code``).
+    :rtype: list[str]
+    """
+    from witan_core.store_indexes import upgrade_note
+
+    from . import config as cfg_module
+    from . import store as store_module
+
+    checkouts: dict[str, str] = {}
+    for cfg in cfg_module.every_target_config():
+        # A cluster config holds no local graph. Skipped before anything is
+        # resolved: its stores are the server's, listing them is a call to it,
+        # and an `mcp` config with no endpoint raises on the first lookup.
+        if cfg.is_cluster:
+            continue
+        bridge = store_module.bridge_store(cfg)
+        for ref in store_module.per_repo_stores(cfg):
+            checkouts.setdefault(ref.uri, "its checkout")
+        checkouts.setdefault(bridge.uri, "any indexed checkout")
+    notes = (
+        upgrade_note(str(binary), uri, f"Run `{command} reindex --rebuild` in {where}.")
+        for uri, where in checkouts.items()
+        if Path(uri).is_dir()
+    )
+    return [note for note in notes if note]

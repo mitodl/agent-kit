@@ -521,6 +521,10 @@ class CodePlugin(Plugin):
             if b["line"] != line + 1 or contract in seen:
                 continue
             seen.add(contract)
+            # A generated-client call's ``key`` is the call as written, which
+            # normalizes to nothing the other side carries; its ``op:`` join
+            # key is what both sides share (docs/SYMBOL_FORMAT.md).
+            lookup = b["key_norm"] if b["key_norm"].startswith("op:") else b["key"]
             sides = []
             for heading, tool in (
                 ("Providers", ctx.tools.code_interface_providers),
@@ -528,7 +532,7 @@ class CodePlugin(Plugin):
             ):
                 rows = [
                     (r["repo"], r["file"], r["line"], "")
-                    for r in tool(kind=b["kind"], key=b["key"])
+                    for r in tool(kind=b["kind"], key=lookup)
                 ]
                 sides.append(f"{heading}:\n\n" + "\n".join(self._listed(ctx, rows)))
             yield "\n\n".join([f"**{b['kind']}** {escape_markdown(b['key'])}", *sides])

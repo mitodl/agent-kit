@@ -35,15 +35,15 @@
 # 0.15 on (upstream #1189, docs/user/operations/s3-cluster-roots.md); 0.14
 # needed a patched build, which this file carried until the 0.15 pin.
 
-ARG OMNIGRAPH_VERSION=0.17.1
+ARG OMNIGRAPH_VERSION=0.18.0
 # Upstream tag to fetch from. A real release is `v${OMNIGRAPH_VERSION}`; `edge`
 # is the rolling build of upstream main, republished on every push there.
 # Kept separate because on a moving tag the two differ — see
 # witan_core/omnigraph_install.py :: _OMNIGRAPH_RELEASE_TAG, which also records
 # why this is a release tag again and what Lance 11 asks of an existing graph.
-ARG OMNIGRAPH_RELEASE_TAG=v0.17.1
-ARG OMNIGRAPH_SHA256_X86_64=758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807
-ARG OMNIGRAPH_SHA256_ARM64=428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335
+ARG OMNIGRAPH_RELEASE_TAG=v0.18.0
+ARG OMNIGRAPH_SHA256_X86_64=5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997
+ARG OMNIGRAPH_SHA256_ARM64=ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615
 # The on-disk storage format the pinned binary reads, mirrored from witan_core's
 # declaration (packages/witan-core/witan_core/omnigraph_install.py ::
 # _OMNIGRAPH_INTERNAL_SCHEMA) and stamped onto the image below as
@@ -64,14 +64,23 @@ ARG OMNIGRAPH_SHA256_ARM64=428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf23
 # runtime stage's re-declaration of it, and the LABEL line that emits it — an
 # ARG not re-declared in the stage expands to empty, which builds a clean image
 # advertising no format at all.
-ARG OMNIGRAPH_INTERNAL_SCHEMA=18
-# The oldest format the binary opens in place (0.17 serves 14 to 18, 0.16
-# served 14 to 17, 0.14 and 0.15 14 to 16), mirrored from
+ARG OMNIGRAPH_INTERNAL_SCHEMA=20
+# The oldest format the binary opens in place (0.18 serves 14 to 20, 0.17
+# served 14 to 18, 0.16 14 to 17, 0.14 and 0.15 14 to 16), mirrored from
 # _OMNIGRAPH_MIN_INTERNAL_SCHEMA and stamped as
 # `edu.mit.ol.omnigraph.min-internal-schema`. ol-infrastructure's preview
 # accepts this image against any served root from this number up to the one
 # above, so an in-place upgrade isn't refused as if it needed a rebuild.
 ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA=14
+# The oldest format this binary serves as a CLUSTER, mirrored from
+# _OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA and stamped as
+# `edu.mit.ol.omnigraph.min-cluster-internal-schema`. From 0.18 a cluster needs
+# a v5 ledger and a `main` at format 19 or later, which `version --json` does
+# not report, so without this label ol-infrastructure's preview would accept a
+# 0.18 image against a format-14 v2-ledger root (14 <= 14 <= 20) and the pod
+# would crashloop. ol-infrastructure requires the stack's
+# `internal_schema_version` to be at least this number.
+ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA=19
 # The HTTP contract the server speaks (witan_core.omnigraph_http ::
 # HTTP_API_CONTRACT), stamped as `edu.mit.ol.omnigraph.http-api-contract`.
 # ol-infrastructure's preview refuses this image while the deployed witan image
@@ -129,6 +138,7 @@ ARG OMNIGRAPH_VERSION
 ARG OMNIGRAPH_RELEASE_TAG
 ARG OMNIGRAPH_INTERNAL_SCHEMA
 ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA
+ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA
 ARG OMNIGRAPH_HTTP_API_CONTRACT
 LABEL org.opencontainers.image.title="omnigraph-server" \
       org.opencontainers.image.description="witan data tier — S3-backed omnigraph graph server" \
@@ -136,6 +146,7 @@ LABEL org.opencontainers.image.title="omnigraph-server" \
       org.opencontainers.image.version="${OMNIGRAPH_VERSION}" \
       edu.mit.ol.omnigraph.internal-schema="${OMNIGRAPH_INTERNAL_SCHEMA}" \
       edu.mit.ol.omnigraph.min-internal-schema="${OMNIGRAPH_MIN_INTERNAL_SCHEMA}" \
+      edu.mit.ol.omnigraph.min-cluster-internal-schema="${OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA}" \
       edu.mit.ol.omnigraph.http-api-contract="${OMNIGRAPH_HTTP_API_CONTRACT}"
 
 # ca-certificates: the omnigraph binaries talk to S3 over TLS.

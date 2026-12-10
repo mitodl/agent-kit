@@ -37,6 +37,21 @@ class PackageIdentity:
         return frozenset(names)
 
 
+def client_packages(identity: PackageIdentity) -> tuple[str, ...]:
+    """The generated OpenAPI client packages built from this repo's specs.
+
+    The convention ``@mitodl/<name>-api-axios`` (``@mitodl/mitxonline-api-axios``
+    for mitxonline), plus every ``npm:`` entry in ``provides`` for a package
+    named some other way. In order, without repeats.
+    """
+    names = [f"@mitodl/{identity.name}-api-axios"]
+    for entry in identity.provides:
+        manager, _, name = entry.partition(":")
+        if manager == "npm" and name:
+            names.append(name)
+    return tuple(dict.fromkeys(names))
+
+
 def fallback_identity(repo: str) -> PackageIdentity:
     """Identity derived from the canonical repo URI when no TOML exists."""
     name = repo.rstrip("/").rsplit("/", 1)[-1] or repo

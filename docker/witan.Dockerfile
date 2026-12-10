@@ -27,26 +27,30 @@ ARG NODE_VERSION=26
 # and docker/omnigraph-server.Dockerfile's — see that file for why a split
 # version is an outage. Renovate covers all three; `just check-omnigraph-pins`
 # is the CI backstop.
-ARG OMNIGRAPH_VERSION=0.17.1
+ARG OMNIGRAPH_VERSION=0.18.0
 # Upstream tag to fetch from. A real release is `v${OMNIGRAPH_VERSION}`; `edge`
 # is the rolling build of upstream main, republished on every push there.
 # Kept separate because on a moving tag the two differ — see
 # witan_core/omnigraph_install.py :: _OMNIGRAPH_RELEASE_TAG, which also records
 # why this is a release tag again and what Lance 11 asks of an existing graph.
-ARG OMNIGRAPH_RELEASE_TAG=v0.17.1
-ARG OMNIGRAPH_SHA256_X86_64=758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807
-ARG OMNIGRAPH_SHA256_ARM64=428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335
+ARG OMNIGRAPH_RELEASE_TAG=v0.18.0
+ARG OMNIGRAPH_SHA256_X86_64=5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997
+ARG OMNIGRAPH_SHA256_ARM64=ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615
 # The storage format the pinned binary reads, stamped onto the image as
 # `edu.mit.ol.omnigraph.internal-schema` for ol-infrastructure's preview check.
 # See docker/omnigraph-server.Dockerfile for why the image has to carry it and
 # what `just check-omnigraph-pins` covers; mirrored from
 # packages/witan-core/witan_core/omnigraph_install.py ::
 # _OMNIGRAPH_INTERNAL_SCHEMA.
-ARG OMNIGRAPH_INTERNAL_SCHEMA=18
+ARG OMNIGRAPH_INTERNAL_SCHEMA=20
 # The oldest format the binary opens in place, stamped as
 # `edu.mit.ol.omnigraph.min-internal-schema`. See
 # docker/omnigraph-server.Dockerfile.
 ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA=14
+# The oldest format the binary serves as a cluster, stamped as
+# `edu.mit.ol.omnigraph.min-cluster-internal-schema`. See
+# docker/omnigraph-server.Dockerfile.
+ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA=19
 # Every HTTP contract witan-core speaks, comma-separated
 # (witan_core.omnigraph_http :: SUPPORTED_HTTP_API_CONTRACTS), stamped as
 # `edu.mit.ol.omnigraph.http-api-contracts`. ol-infrastructure's witan stack
@@ -58,7 +62,7 @@ ARG WITAN_HTTP_API_CONTRACTS=0.14,0.13
 # label. `just bump witan-council` rewrites it (a [[tool.bumpversion.files]]
 # entry in mcp/servers/witan/pyproject.toml) and `just check-versions` fails
 # when it disagrees, so don't edit it by hand.
-ARG WITAN_VERSION=0.56.0
+ARG WITAN_VERSION=0.57.0
 
 # ── Fetch the pinned omnigraph CLI binary (checksum-verified) ─────────────────
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS omnigraph-fetch
@@ -162,6 +166,7 @@ FROM python:${PYTHON_VERSION}-slim-trixie AS runtime
 ARG WITAN_VERSION
 ARG OMNIGRAPH_INTERNAL_SCHEMA
 ARG OMNIGRAPH_MIN_INTERNAL_SCHEMA
+ARG OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA
 ARG WITAN_HTTP_API_CONTRACTS
 LABEL org.opencontainers.image.title="witan" \
       org.opencontainers.image.description="witan MCP server — agent memory, task, and code graph" \
@@ -169,6 +174,7 @@ LABEL org.opencontainers.image.title="witan" \
       org.opencontainers.image.version="${WITAN_VERSION}" \
       edu.mit.ol.omnigraph.internal-schema="${OMNIGRAPH_INTERNAL_SCHEMA}" \
       edu.mit.ol.omnigraph.min-internal-schema="${OMNIGRAPH_MIN_INTERNAL_SCHEMA}" \
+      edu.mit.ol.omnigraph.min-cluster-internal-schema="${OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA}" \
       edu.mit.ol.omnigraph.http-api-contracts="${WITAN_HTTP_API_CONTRACTS}"
 
 RUN useradd --uid 1000 --user-group --create-home witan

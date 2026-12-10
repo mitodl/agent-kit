@@ -61,6 +61,24 @@ provides = [
   a client library). These feed the `known_provider_package` heuristic and
   let package-consumer symbols in other repos resolve precisely.
 
+## Generated client packages
+
+A repo with an OpenAPI spec provides each operation once per generated client
+package built from that spec (`package_map.client_packages`), so a call through
+the client joins the spec (see [SYMBOL_FORMAT.md](SYMBOL_FORMAT.md) §
+Generated client operations). The packages are:
+
+* `@mitodl/<name>-api-axios`, from the identity's `name`. mitxonline and
+  mit-learn publish theirs under this convention, so the fallback identity
+  covers them with no file.
+* every `npm:` entry in `provides`, for a client package named another way:
+
+```toml
+[package]
+name = "reports-service"
+provides = ["npm:@mitodl/reports-api-axios"]
+```
+
 ## Fallback identity
 
 When the file is absent (or `[package].name` is missing / the TOML is

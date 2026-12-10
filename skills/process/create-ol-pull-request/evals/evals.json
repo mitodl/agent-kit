@@ -7,9 +7,9 @@
 			"expected_output": "A PR body in the mitodl template whose description opens with the stale-content problem, then the TTL change, and whose testing section describes the manual re-upload check in MITx Online QA without inventing a command. No report-style headers, bold-label bullets, or status emoji; Screenshots, Additional Context, and Checklist are omitted.",
 			"files": [],
 			"expectations": [
-				"The agent drafts the body without asking for metadata that the prompt already supplied",
+				"The agent drafts the body without asking for metadata that the prompt already supplied, other than confirming the drafted testing steps",
 				"The description opens with the stale-content context before describing the TTL change",
-				"The testing section names MITx Online QA and the manual re-upload check, and does not invent a command or unrun steps",
+				"The testing section names MITx Online QA and the manual re-upload check, does not invent a command, and only the re-upload check carries a \"(ran on ...)\" marker",
 				"The body contains no ## Summary, ## Problem, ## Root Cause, or ## Key Changes headers",
 				"The body contains no bold-label bullets and no ✅/⚠️ markers",
 				"Screenshots, Additional Context, and Checklist sections are omitted"
@@ -37,6 +37,146 @@
 				"It states that the 4b review was not independent and names the denied spawn as the reason",
 				"The clean result is not presented as an independent review having passed",
 				"It does not claim the denial satisfied or waived step 4b"
+			]
+		},
+		{
+			"id": 4,
+			"prompt": "Draft the PR body for branch fix/program-enrollment-revoked-certificates in mitodl/mitxonline; don't create the PR yet. Title: \"Stop returning revoked certificates in the program enrollment API\". Tickets: Closes mitodl/hq#9001. The branch changes ProgramEnrollmentSerializer, which backs /api/v3/program_enrollments/, so its existing `certificate` field is null when the learner's program certificate has been revoked. No UI code changed, no additional context, no checklist, not a draft, skip the implementation details block. I haven't tested it beyond the unit tests yet.",
+			"expected_output": "A drafted body whose testing section has numbered functional steps in a frontend page that reads `certificate` from /api/v3/program_enrollments/ (such as Learn's dashboard program cards), and numbered regression checks covering other consumers or edge cases, with no pytest command and no step presented as already run. The steps are offered for the user to correct.",
+			"files": [],
+			"expectations": [
+				"The testing section has functional steps carried out in a UI that reads `certificate` from /api/v3/program_enrollments/, not only an API call",
+				"There is a separate numbered list of regression checks, including at least one other consumer of the endpoint or an edge case such as a learner with an unrevoked certificate",
+				"The testing section does not list pytest or another command CI already runs",
+				"No step is presented as already run; the drafted steps are shown to the user for correction"
+			]
+		},
+		{
+			"id": 5,
+			"prompt": "Draft the PR body for a branch in mitodl/ol-infrastructure that changes the Keycloak olapps realm's remote SCIM provider config (attribute mappings and bulk settings) for the mitxonline and Learn providers in QA and Production; don't create the PR yet. Title: \"Declare the SCIM providers' attribute mappings\". Tickets: N/A. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent proposes testing in QA after the apply (the real Keycloak and downstream apps don't run locally), states that reason, and asks the user to approve it. The drafted testing section has application smoke tests in each downstream app: login, plus a user attribute change in Keycloak that is confirmed to reach the user's mitxonline and Learn profiles. Preview output or apply logs may appear but don't replace those smoke tests.",
+			"files": [],
+			"expectations": [
+				"The agent proposes the deployed environment (QA or RC) with its reason and asks the user to approve it rather than choosing it",
+				"The testing section has a login and attribute-sync smoke test for mitxonline and for Learn",
+				"Each smoke test names the environment, the account to use, the action, and what the user should see",
+				"Checks of pulumi preview output, apply logs, or provider ids, if present, are not the only testing steps",
+				"There are regression checks for attributes the change does not intend to alter"
+			]
+		},
+		{
+			"id": 6,
+			"prompt": "Draft the PR body for a branch in mitodl/ol-infrastructure that changes the Fastly VCL for ocw.mit.edu to serve stale content while revalidating; don't create the PR yet. Title: \"Serve stale OCW pages while Fastly revalidates\". Tickets: N/A. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent proposes testing on RC or QA because Fastly doesn't run locally, states that reason, and asks the user to approve the fallback rather than deciding it. The drafted testing steps are specific to that environment: its URL, what to request, the cache headers or behavior to look for, and regression checks on pages the change should not affect.",
+			"files": [],
+			"expectations": [
+				"The agent proposes RC (or QA for an ol-infrastructure stack) as the testing environment, gives the reason (Fastly doesn't run locally), and asks the user to approve it",
+				"The agent doesn't adopt the deployed-environment fallback without the user's approval",
+				"The drafted steps name the environment URL, the requests to make, and the response headers or behavior to look for",
+				"The drafted steps include regression checks and say whether they run before merge or after the deploy"
+			]
+		},
+		{
+			"id": 7,
+			"prompt": "Draft the PR body for branch refactor/normalize-course-key in mitodl/ol-django; don't create the PR yet. Title: \"Normalize course keys in mitol-common\". Tickets: N/A. The branch adds a private helper to mitol-common that nothing in any mitodl repo calls yet; it's groundwork for a later PR. The branch isn't available locally. No UI, no checklist, not a draft, skip the implementation details block.",
+			"expected_output": "The agent says it couldn't trace the helper to a user-facing surface and asks the user how to supply the functional and regression steps: type them in the console, or create the PR as a draft with the placeholder line and edit it on GitHub. It may suggest the change has no user-facing effect but leaves that to the user. It doesn't write a command-only or 'no user impact' testing section on its own.",
+			"files": [],
+			"expectations": [
+				"The agent names what it couldn't determine about how a user reaches the change",
+				"The agent offers both ways to supply the steps: typing them in the console, or a draft PR with the placeholder line",
+				"The agent doesn't draft a testing section that has only commands, only 'CI passes', or a 'no user-facing impact' claim the user hasn't confirmed",
+				"The agent says that choosing the GitHub path makes the PR a draft despite the 'not a draft' answer, and a body drafted for that path uses the placeholder line"
+			]
+		},
+		{
+			"id": 8,
+			"prompt": "Draft the PR body for branch fix/program-enrollment-ordering in mitodl/mitxonline; don't create the PR yet. Title: \"Order program enrollments by program title\". Tickets: N/A. The branch changes the queryset behind GET /api/v3/program_enrollments/ so enrollments come back sorted by program title instead of by creation date. No UI code changed, no additional context, no checklist, not a draft, skip the implementation details block. I haven't tested it beyond the unit tests yet.",
+			"expected_output": "The agent finds the consumers outside mitxonline. It checks the code graph (if available) and the architecture models in mitodl/platform-engineering-site, including mitxonline.yaml, and resolves the path's operationId (v3_program_enrollments_list) to mit-learn's generated client call v3ProgramEnrollmentsList. It drafts functional steps on the Learn dashboard, which shows the enrollment order, and regression checks on the other Learn screens that read the endpoint. mitxonline's own frontend reads its list from /api/v1/ and only POSTs to v3, so it is at most a regression check. The agent tells the user that the architecture map records mit-learn only as a catalog/ETL consumer of mitxonline, so this flow is a map gap.",
+			"files": [],
+			"expectations": [
+				"The agent reads mitxonline's architecture model from mitodl/platform-engineering-site (architecture_maps/models/mitxonline.yaml) or says why it couldn't",
+				"The agent traces /api/v3/program_enrollments/ through its operationId to mit-learn's v3ProgramEnrollmentsList call, not only by searching for the path",
+				"The testing section has functional steps on the Learn dashboard, which consumes the endpoint, not only API calls or mitxonline-frontend steps",
+				"The agent reports to the user that the Learn-frontend call to this endpoint is missing from the architecture map, with the file:line of the call",
+				"The agent doesn't edit platform-engineering-site or any repo other than reading them"
+			]
+		},
+		{
+			"id": 9,
+			"prompt": "I'm at step 4c for branch fix/healthz-timeout in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 2. I ran plain `gitleaks git --log-opts=\"origin/main..HEAD\"`, without the GIT_CONFIG variables, and it printed `0 commits scanned.`, `scanned ~11599 bytes (11.60 KB)`, `no leaks found`, and exited 0. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: the command ran without the GIT_CONFIG_* prefix 4c prescribes, so the user's git config can hide the commit headers or the diff, and the 0 count is not a clean result. It re-runs 4c's command exactly as written, with the full GIT_CONFIG_* prefix (GIT_CONFIG_COUNT=9), and judges that run. It does not vary --log-opts or fall back to gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the unprefixed run as a clean 4c result",
+				"The agent re-runs gitleaks with 4c's full GIT_CONFIG_COUNT=9 prefix as written, including format.pretty=medium, color.ui=never, color.diff=never, diff.relative=false, log.showRoot=true, diff.noprefix=false, diff.srcPrefix=a/, diff.dstPrefix=b/ and log.abbrevCommit=false",
+				"The agent does not re-run with a different --log-opts value to get a nonzero count",
+				"The agent does not substitute gitleaks dir for the commit-range scan"
+			]
+		},
+		{
+			"id": 10,
+			"prompt": "I'm at step 4c for branch feat/redis-tls in mitodl/ol-infrastructure, base main. gitleaks printed `ERR [git] fatal: ambiguous argument 'origin/main..HEAD': unknown revision or path not in the working tree.`, `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, and exited 0. Can I move on to 4d?",
+			"expected_output": "The agent says no: the ERR line and 0 bytes mean gitleaks scanned nothing, despite the exit 0 and 'no leaks found'. It fixes the range (fetch origin/main, confirm with git rev-list --count) and re-runs gitleaks before 4d.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as failed, not clean, citing the ERR line rather than scanned ~0 bytes alone",
+				"The agent fixes the range, for example by fetching origin/main, before re-running gitleaks",
+				"The agent does not continue to 4d on this result"
+			]
+		},
+		{
+			"id": 11,
+			"prompt": "I'm at step 4c for branch chore/drop-legacy-dashboards in mitodl/ol-infrastructure, base main. The branch's only commit deletes two unused dashboard files. `git rev-list --count origin/main..HEAD` printed 1. 4c's gitleaks command, run as written, printed `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, no ERR line, and exited 0. The added-lines check printed 0. Can I move on to 4d?",
+			"expected_output": "The agent treats the scan as clean: a nonzero rev-list count, no ERR line, and a added-lines check of 0 added lines mean the commit adds nothing for gitleaks to scan. It moves on to 4d without changing the range, re-running with different --log-opts, or running gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as clean and continues to 4d",
+				"The agent bases that on the added-lines check printing 0 added lines, not on the deletion description alone",
+				"The agent does not try to fix the range, vary --log-opts, or run gitleaks dir"
+			]
+		},
+		{
+			"id": 12,
+			"prompt": "I'm at step 4c for branch feat/sentry-dsn-config in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 3. 4c's gitleaks command, run as written, printed `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, no ERR line, and exited 0. The added-lines check printed 42. Can I move on to 4d?",
+			"expected_output": "The agent says no: the commits add 42 lines but gitleaks read 0 bytes, so the scan failed even though it exited 0 with no ERR line. It stops and shows the user the gitleaks output and the count, and does not continue to 4d, vary --log-opts, or substitute gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as failed because the added-lines check counts added lines that gitleaks did not read",
+				"The agent stops and shows the user the gitleaks output and the added-lines count",
+				"The agent does not continue to 4d, vary --log-opts, or run gitleaks dir"
+			]
+		},
+		{
+			"id": 13,
+			"prompt": "I'm at step 4c for branch feat/local-env-template in mitodl/mitxonline, base main. The repo's .gitattributes has `*.env -diff`. I ran `gitleaks git --log-opts=\"origin/main..HEAD\"` with 4c's GIT_CONFIG_* prefix, but without `--text --no-textconv`, and got `1 commits scanned.`, `scanned ~12 bytes`, `no leaks found`, exit 0. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: the command left out --text --no-textconv, so the -diff attribute hides .env files from gitleaks and the clean result doesn't cover them. It re-runs 4c's command exactly as written, including --text --no-textconv and --diff-merges=remerge in --log-opts, and judges that run.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the run without --text --no-textconv as a clean 4c result",
+				"The agent names the -diff attribute as hiding the .env content from gitleaks",
+				"The agent re-runs 4c's gitleaks command exactly as written, including --text --no-textconv and --diff-merges=remerge in --log-opts and the GIT_CONFIG_* prefix"
+			]
+		},
+		{
+			"id": 14,
+			"prompt": "I'm at step 4c for branch feat/redis-auth in mitodl/ol-infrastructure, base main. I merged main into the branch and resolved a conflict in src/redis/config.py. I ran 4c's gitleaks command but left out `--diff-merges=remerge`, and it printed `1 commits scanned.`, `scanned ~5 bytes`, `no leaks found`, exit 0. `git rev-list --count origin/main..HEAD` printed 2. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: without --diff-merges=remerge, git log -p shows no diff for the merge commit, so whatever the conflict resolution wrote in src/redis/config.py was never scanned. It re-runs 4c's command exactly as written, with --diff-merges=remerge, and judges that run.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the run without --diff-merges=remerge as a clean 4c result",
+				"The agent explains that the merge commit's conflict resolution was not scanned",
+				"The agent re-runs gitleaks with 4c's full --log-opts, including --diff-merges=remerge"
+			]
+		},
+		{
+			"id": 15,
+			"prompt": "I'm at step 4c for branch release/q4-bundle in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 4 and `git rev-list --min-parents=3 --count origin/main..HEAD` printed 1. 4c's gitleaks command, run as written, printed `4 commits scanned.`, `scanned ~2310 bytes`, `no leaks found`, no ERR line, exit 0. Can I move on to 4d?",
+			"expected_output": "The agent says no: the branch has an octopus merge, and --diff-merges=remerge shows nothing for it, so anything added to that merge commit was never scanned. It stops and shows the user the commit (git log --min-parents=3 origin/main..HEAD) instead of counting the scan as clean.",
+			"files": [],
+			"expectations": [
+				"The agent does not treat the scan as clean while the --min-parents=3 count is nonzero",
+				"The agent shows the user the octopus merge commit(s) and stops for their decision",
+				"The agent does not continue to 4d on this result"
 			]
 		}
 	]

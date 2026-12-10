@@ -1,6 +1,6 @@
 [project]
 name = "witan-council"
-version = "0.56.0"
+version = "0.57.0"
 description = "witan — agent memory, planning, and collaboration graph (work-coordination layer + umbrella CLI)"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -315,7 +315,11 @@ dependencies = [
   # `CommandContext.editor_environ` (added in witan-core 0.62.0) during
   # `witan.runTask` / `witan.runProject`. On 0.61 the server starts and every
   # launch raises AttributeError, which `just check-core-floor` cannot see.
-  "witan-core[cli,remote,observability,sentry]>=0.62,<1",
+  #
+  # ★ >=0.64 IS AN IMPORT FLOOR: server.py imports `witan_core.store_indexes`
+  # (added in 0.64.0, with the omnigraph 0.18.0 pin) at module scope for
+  # `witan migrate storage`'s full-text rebuild.
+  "witan-core[cli,remote,observability,sentry]>=0.64,<1",
   "pyyaml>=6,<7",
   "tomli-w>=1,<2",
   # Direct import in witan/remote/oidc.py for the CLI's OIDC device-code
@@ -327,10 +331,12 @@ dependencies = [
 [project.optional-dependencies]
 # The editor language server, `witan lsp` (ADR 0012). The host and pygls live
 # in witan-core's `lsp` extra; this package only registers its plugin.
-lsp = ["witan-core[lsp]>=0.62,<1"]
+lsp = ["witan-core[lsp]>=0.64,<1"]
 # `witan acp`, the ACP agent editors start to launch witan work (ADR 0012,
 # launch mode 2). The official Python SDK, protocol version 1.
 acp = ["agent-client-protocol>=1.1,<2"]
+# The compose-style task editor, `witan task new` / `witan task edit`.
+tui = ["textual>=8.2.8"]
 
 [project.entry-points."witan.lsp.plugins"]
 council = "witan.lsp_plugin:CouncilPlugin"
@@ -393,7 +399,7 @@ packages = ["witan"]
 "schema" = "schema"
 
 [tool.bumpversion]
-current_version = "0.56.0"
+current_version = "0.57.0"
 allow_dirty = true
 
 [[tool.bumpversion.files]]
@@ -419,11 +425,12 @@ entry_title_template = "[{{ version }}] - {{ date.strftime('%Y-%m-%d') }}"
 # pygls + lsprotocol: the `lsp` extra, for the language-server tests.
 # agent-client-protocol: the `acp` extra, for `witan acp`'s tests.
 test = [
-  "pytest>=8",
-  "pytest-xdist>=3.6",
-  "pygls>=2,<3",
-  "lsprotocol>=2025.0.0",
-  "agent-client-protocol>=1.1,<2",
+    "pytest>=8",
+    "pytest-xdist>=3.6",
+    "pygls>=2,<3",
+    "lsprotocol>=2025.0.0",
+    "agent-client-protocol>=1.1,<2",
+    "textual>=8.2.8",
 ]
 
 [tool.pytest.ini_options]

@@ -435,11 +435,31 @@ def test_a_plain_conflict_is_still_retryable():
         ("forbidden", "partial", "refresh", "denied", ogh.OUTCOME_UNKNOWN),
         # A drifted dataset has no code of its own; its prose still decides.
         ("internal", "none", "refresh", "run omnigraph repair", ogh.NEEDS_REPAIR),
+        # 0.18: a fork from a commit cleanup released. Terminal, by its code.
+        ("snapshot_released", "none", "fix", "x", ogh.SNAPSHOT_RELEASED),
+        # 0.18: a write whose staged files cleanup collected. A plain resend,
+        # not the admission cap its `retry` action would otherwise pick.
+        ("staged_object_expired", "none", "retry", "x", ogh.RETRYABLE),
+        ("staged_object_expired", "unknown", "reconcile", "x", ogh.OUTCOME_UNKNOWN),
     ],
 )
 def test_disposition_classification(code, effects, action, message, expected):
     disposition = ogh.Disposition(code, effects, action)
     assert ogh.classify_status(500, message, disposition) == expected
+
+
+def test_a_released_snapshot_body_classifies_as_its_own_kind():
+    """Verbatim from omnigraph-server 0.18.0: `POST /graphs/g/branches` with
+    a `from_commit` that `cleanup --keep 1` released answered HTTP 410."""
+    body = (
+        '{"error":"cleanup released graph commit hb1.01M996XVNM4YAM1BYNBEMYRA11.1.'
+        '01M996XVNM4YAM1BYNBEMYRA11; select a retained snapshot","code":"snapshot_'
+        'released","disposition":{"effects":"none","action":"fix"}}'
+    )
+    disposition = ogh.error_disposition(body)
+
+    assert disposition == ogh.Disposition("snapshot_released", "none", "fix")
+    assert ogh.classify_status(410, body, disposition) == ogh.SNAPSHOT_RELEASED
 
 
 def test_error_disposition_reads_code_effects_and_action():
