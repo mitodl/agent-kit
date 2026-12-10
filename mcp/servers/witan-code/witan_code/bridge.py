@@ -331,6 +331,11 @@ def view_lost(
     so such a view lacks it and the next run is full too. That is the only
     sign on a served graph, where users cannot delete a view.
 
+    The row says that some write on the view finished, not that the last one
+    did: nothing deletes it. So a view that already holds it and then has a
+    run whose purge commits and whose load fails still reads as complete, and
+    the next run skips the purged files. That case is not covered yet.
+
     The answer comes from the view's state, not from this run, so a run that
     dies before :func:`write_bindings` leaves the next one the same answer.
     That is why a half-made view is only deleted here, under the store's

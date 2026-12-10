@@ -5,3 +5,7 @@
 ### Fixed
 
 - A served graph's bridge view that a run forked from `main` again and then failed to load makes the next run re-parse the whole checkout. A user cannot delete the view there, so before this the next run found it present and ran incrementally, and every file it skipped as unchanged kept whatever the failed run left on the view (`main`'s bindings and uses, less what its purge removed) until the file changed again. `bridge.view_lost` now treats a view without its `ViewComplete` row as lost, on a local store as well, so a forced run whose bridge write fails no longer deletes the view to force the next one (`bridge.drop_view` is gone).
+
+### Notes
+
+- This covers a view forked again from `main`, which starts without the row. Nothing deletes the row yet, so a view that finished one write and then has a run whose purge commits and whose load fails still reads as complete, and the next run leaves the purged bindings missing until those files change.
