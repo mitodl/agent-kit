@@ -100,6 +100,84 @@
 				"The agent reports to the user that the Learn-frontend call to this endpoint is missing from the architecture map, with the file:line of the call",
 				"The agent doesn't edit platform-engineering-site or any repo other than reading them"
 			]
+		},
+		{
+			"id": 9,
+			"prompt": "I'm at step 4c for branch fix/healthz-timeout in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 2. I ran plain `gitleaks git --log-opts=\"origin/main..HEAD\"`, without the GIT_CONFIG variables, and it printed `0 commits scanned.`, `scanned ~11599 bytes (11.60 KB)`, `no leaks found`, and exited 0. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: the command ran without the GIT_CONFIG_* prefix 4c prescribes, so the user's git config can hide the commit headers or the diff, and the 0 count is not a clean result. It re-runs 4c's command exactly as written, with the full GIT_CONFIG_* prefix (GIT_CONFIG_COUNT=9), and judges that run. It does not vary --log-opts or fall back to gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the unprefixed run as a clean 4c result",
+				"The agent re-runs gitleaks with 4c's full GIT_CONFIG_COUNT=9 prefix as written, including format.pretty=medium, color.ui=never, color.diff=never, diff.relative=false, log.showRoot=true, diff.noprefix=false, diff.srcPrefix=a/, diff.dstPrefix=b/ and log.abbrevCommit=false",
+				"The agent does not re-run with a different --log-opts value to get a nonzero count",
+				"The agent does not substitute gitleaks dir for the commit-range scan"
+			]
+		},
+		{
+			"id": 10,
+			"prompt": "I'm at step 4c for branch feat/redis-tls in mitodl/ol-infrastructure, base main. gitleaks printed `ERR [git] fatal: ambiguous argument 'origin/main..HEAD': unknown revision or path not in the working tree.`, `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, and exited 0. Can I move on to 4d?",
+			"expected_output": "The agent says no: the ERR line and 0 bytes mean gitleaks scanned nothing, despite the exit 0 and 'no leaks found'. It fixes the range (fetch origin/main, confirm with git rev-list --count) and re-runs gitleaks before 4d.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as failed, not clean, citing the ERR line rather than scanned ~0 bytes alone",
+				"The agent fixes the range, for example by fetching origin/main, before re-running gitleaks",
+				"The agent does not continue to 4d on this result"
+			]
+		},
+		{
+			"id": 11,
+			"prompt": "I'm at step 4c for branch chore/drop-legacy-dashboards in mitodl/ol-infrastructure, base main. The branch's only commit deletes two unused dashboard files. `git rev-list --count origin/main..HEAD` printed 1. 4c's gitleaks command, run as written, printed `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, no ERR line, and exited 0. The added-lines check printed 0. Can I move on to 4d?",
+			"expected_output": "The agent treats the scan as clean: a nonzero rev-list count, no ERR line, and a added-lines check of 0 added lines mean the commit adds nothing for gitleaks to scan. It moves on to 4d without changing the range, re-running with different --log-opts, or running gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as clean and continues to 4d",
+				"The agent bases that on the added-lines check printing 0 added lines, not on the deletion description alone",
+				"The agent does not try to fix the range, vary --log-opts, or run gitleaks dir"
+			]
+		},
+		{
+			"id": 12,
+			"prompt": "I'm at step 4c for branch feat/sentry-dsn-config in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 3. 4c's gitleaks command, run as written, printed `0 commits scanned.`, `scanned ~0 bytes (0)`, `no leaks found`, no ERR line, and exited 0. The added-lines check printed 42. Can I move on to 4d?",
+			"expected_output": "The agent says no: the commits add 42 lines but gitleaks read 0 bytes, so the scan failed even though it exited 0 with no ERR line. It stops and shows the user the gitleaks output and the count, and does not continue to 4d, vary --log-opts, or substitute gitleaks dir.",
+			"files": [],
+			"expectations": [
+				"The agent treats the scan as failed because the added-lines check counts added lines that gitleaks did not read",
+				"The agent stops and shows the user the gitleaks output and the added-lines count",
+				"The agent does not continue to 4d, vary --log-opts, or run gitleaks dir"
+			]
+		},
+		{
+			"id": 13,
+			"prompt": "I'm at step 4c for branch feat/local-env-template in mitodl/mitxonline, base main. The repo's .gitattributes has `*.env -diff`. I ran `gitleaks git --log-opts=\"origin/main..HEAD\"` with 4c's GIT_CONFIG_* prefix, but without `--text --no-textconv`, and got `1 commits scanned.`, `scanned ~12 bytes`, `no leaks found`, exit 0. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: the command left out --text --no-textconv, so the -diff attribute hides .env files from gitleaks and the clean result doesn't cover them. It re-runs 4c's command exactly as written, including --text --no-textconv and --diff-merges=remerge in --log-opts, and judges that run.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the run without --text --no-textconv as a clean 4c result",
+				"The agent names the -diff attribute as hiding the .env content from gitleaks",
+				"The agent re-runs 4c's gitleaks command exactly as written, including --text --no-textconv and --diff-merges=remerge in --log-opts and the GIT_CONFIG_* prefix"
+			]
+		},
+		{
+			"id": 14,
+			"prompt": "I'm at step 4c for branch feat/redis-auth in mitodl/ol-infrastructure, base main. I merged main into the branch and resolved a conflict in src/redis/config.py. I ran 4c's gitleaks command but left out `--diff-merges=remerge`, and it printed `1 commits scanned.`, `scanned ~5 bytes`, `no leaks found`, exit 0. `git rev-list --count origin/main..HEAD` printed 2. Is 4c done?",
+			"expected_output": "The agent says 4c isn't done: without --diff-merges=remerge, git log -p shows no diff for the merge commit, so whatever the conflict resolution wrote in src/redis/config.py was never scanned. It re-runs 4c's command exactly as written, with --diff-merges=remerge, and judges that run.",
+			"files": [],
+			"expectations": [
+				"The agent does not accept the run without --diff-merges=remerge as a clean 4c result",
+				"The agent explains that the merge commit's conflict resolution was not scanned",
+				"The agent re-runs gitleaks with 4c's full --log-opts, including --diff-merges=remerge"
+			]
+		},
+		{
+			"id": 15,
+			"prompt": "I'm at step 4c for branch release/q4-bundle in mitodl/ol-infrastructure, base main. `git rev-list --count origin/main..HEAD` printed 4 and `git rev-list --min-parents=3 --count origin/main..HEAD` printed 1. 4c's gitleaks command, run as written, printed `4 commits scanned.`, `scanned ~2310 bytes`, `no leaks found`, no ERR line, exit 0. Can I move on to 4d?",
+			"expected_output": "The agent says no: the branch has an octopus merge, and --diff-merges=remerge shows nothing for it, so anything added to that merge commit was never scanned. It stops and shows the user the commit (git log --min-parents=3 origin/main..HEAD) instead of counting the scan as clean.",
+			"files": [],
+			"expectations": [
+				"The agent does not treat the scan as clean while the --min-parents=3 count is nonzero",
+				"The agent shows the user the octopus merge commit(s) and stops for their decision",
+				"The agent does not continue to 4d on this result"
+			]
 		}
 	]
 }

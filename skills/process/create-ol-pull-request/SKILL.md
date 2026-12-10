@@ -353,14 +353,81 @@ tool runs and no agent follows, and say so. These never qualify:
 
 Never skipped. The review sees only the branch's net change, so a secret
 added in one commit and deleted in a later one is invisible to it and
-still gets pushed. Scan each commit's content:
+still gets pushed. Scan each commit's content, running the commands
+exactly as written:
 
 ```bash
-gitleaks git --log-opts="origin/<base>..HEAD"
+git rev-list --count origin/<base>..HEAD
+git rev-list --min-parents=3 --count origin/<base>..HEAD
+GIT_CONFIG_COUNT=9 \
+  GIT_CONFIG_KEY_0=format.pretty GIT_CONFIG_VALUE_0=medium \
+  GIT_CONFIG_KEY_1=color.ui GIT_CONFIG_VALUE_1=never \
+  GIT_CONFIG_KEY_2=color.diff GIT_CONFIG_VALUE_2=never \
+  GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false \
+  GIT_CONFIG_KEY_4=log.showRoot GIT_CONFIG_VALUE_4=true \
+  GIT_CONFIG_KEY_5=diff.noprefix GIT_CONFIG_VALUE_5=false \
+  GIT_CONFIG_KEY_6=diff.srcPrefix GIT_CONFIG_VALUE_6=a/ \
+  GIT_CONFIG_KEY_7=diff.dstPrefix GIT_CONFIG_VALUE_7=b/ \
+  GIT_CONFIG_KEY_8=log.abbrevCommit GIT_CONFIG_VALUE_8=false \
+  gitleaks git --log-opts="--text --no-textconv --diff-merges=remerge origin/<base>..HEAD"
 ```
 
-A clean scan says "no leaks found" with a nonzero count of commits
-scanned; gitleaks also exits 0 when a bad range leaves nothing to scan.
+The `GIT_CONFIG_*` variables override the user's and the repo's git
+config for this one command, giving gitleaks the uncolored, default-format,
+whole-repository `git log -p` it parses. A custom `format.pretty` hides the
+`commit <sha>` lines, so findings carry no commit. `color.ui=always` or
+`color.diff=always` hides everything: gitleaks scans 0 bytes and reports
+"no leaks found". `diff.relative=true`, run from a subdirectory, hides
+every change outside it, and `log.showRoot=false` hides a root commit's
+content (one comes in with `--allow-unrelated-histories` or
+`git subtree add`). gitleaks strips the first path component as the `b/`
+prefix, so `diff.noprefix=true` or a custom `diff.dstPrefix` records the
+wrong path, and a path allowlist can then hide a real hit.
+`log.abbrevCommit=true` records short hashes, which `.gitleaksignore`
+entries with full hashes don't match. `--text --no-textconv` handles git
+attributes: a path marked `-diff` or `binary` (`*.env -diff`, `*.pem
+binary`), or one with a textconv driver, otherwise reaches gitleaks as
+"Binary files differ" or as converted text, and a secret in it is missed.
+`git log -p` shows no diff for a merge commit, so a secret written while
+resolving a conflict is missed too; `--diff-merges=remerge` shows what the
+resolution changed, without re-scanning what the merge brought in from the
+base. It needs git 2.36 or later; an older git prints an `ERR` line.
+`remerge` shows nothing for an octopus merge (three or more parents), so
+anything added to one is never scanned. An octopus merge can't have
+conflicts, so this takes a deliberately amended one, but the scan can't
+tell. If the `--min-parents=3` count isn't 0, stop and show the user
+those commits (`git log --min-parents=3 origin/<base>..HEAD`) rather than
+counting the scan as clean.
+
+A clean scan says "no leaks found" with no `ERR` line and a nonzero count
+of commits scanned. gitleaks also exits 0 and says "no leaks found" when a
+bad range leaves nothing to scan; an `ERR` line means that happened, so
+don't count it as clean. Read the `ERR` text: `unknown revision` means fix
+the range (fetch `origin/<base>`, check the ref name), and an error naming
+`--diff-merges` (`unknown value for --diff-merges` before git 2.36,
+`unrecognized argument` before 2.31) means git is too old, so ask the user
+to upgrade it. A `rev-list` count of 0 means the branch has no commits ahead
+of the base, so there is nothing to scan or push: tell the user, as Step 1
+does.
+
+`0 commits scanned` with `scanned ~0 bytes`, no `ERR` line and a nonzero
+`rev-list` count is clean only if the commits add no lines (a deletion, a
+rename, an empty commit). Check that:
+
+```bash
+git log --no-color --no-ext-diff --no-relative --root --text --no-textconv \
+  --diff-merges=remerge -p -U0 --format= origin/<base>..HEAD \
+  | grep -av '^+++ ' | grep -ac '^+'
+```
+
+Read the printed number, not the exit status: `grep -c` exits 1 when it
+counts 0. `0` means there was nothing to scan, and the scan is clean. Any other
+number means gitleaks read nothing the commits add, so the scan failed:
+stop and show the user the gitleaks output and this count.
+
+Don't change `--log-opts` to chase the count, and don't substitute
+`gitleaks dir`: it reads the working tree, not the commits, so it misses a
+secret a later commit deleted.
 
 If `gitleaks` is missing or errors, stop, ask the user to install it, and
 wait: `brew install gitleaks` on macOS, `scoop install gitleaks` or
@@ -371,7 +438,11 @@ range. Read `git log -p origin/<base>..HEAD` for keys, tokens, and
 passwords yourself only if the user says to go ahead without gitleaks,
 and don't continue to 4d until one of the two has run.
 
-Confirm a hit by inspection, never by trying it against a service. For a
+Confirm a hit by inspection, never by trying it against a service. A
+merge commit's hit in a file that had a conflict is reported under
+`b/<path>`, so the
+repo's path allowlist doesn't apply to it: check the real path against the
+allowlist yourself before treating it as a new credential. For a
 real credential, a commit that deletes it is not enough: with the user's
 OK, rewrite the unpushed branch so no commit contains it.
 This is a hard stop: don't continue to Step 5 while any unpushed commit
@@ -382,7 +453,8 @@ is leaked; tell the user it needs rotating before anything else.
 ### 4d — Get approval to publish
 
 If 4a–4c changed anything, left a finding the user hasn't decided on, ran
-4b inline, or ran 4c by reading the log instead of gitleaks, show the user
+4b inline, or ran 4c by reading the log or with `gitleaks dir` instead of
+`gitleaks git`, show the user
 before Step 5: the new commits (`git show`), the final title and body, any
 open findings, and which changes landed after the last review run. Label
 those as not independently reviewed; don't present them as reviewed.
