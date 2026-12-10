@@ -264,10 +264,17 @@ def test_a_local_command_acts_on_the_named_targets_store(tmp_path):
         f"[targets.a]\nserver = {json.dumps(str(a))}\n"
         f"[targets.b]\nserver = {json.dumps(str(b))}\n"
     )
-    env = {**os.environ, "WITAN_CONFIG": str(config), "COLUMNS": "1000"}
+    # Wide and colourless, so the prompt's path is one plain substring.
+    env = {
+        **os.environ,
+        "WITAN_CONFIG": str(config),
+        "COLUMNS": "1000",
+        "NO_COLOR": "1",
+    }
     # hermetic.py points both servers' stores here; that would outrank a target.
     env.pop("WITAN_MEMORY_URI", None)
     env.pop("WITAN_TARGET", None)
+    env.pop("FORCE_COLOR", None)
 
     def witan(*args: str, **extra_env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -291,6 +298,7 @@ def test_a_local_command_acts_on_the_named_targets_store(tmp_path):
     # No --yes, so it stops at the prompt, which names the store it would move.
     run = witan("--target", "b", "migrate", "storage")
 
-    assert f"About to move {b} " in run.stdout + run.stderr
+    output = run.stdout + run.stderr
+    assert f"About to move {b} " in output, output
     assert b.is_dir()
     assert {store: _snapshot(store) for store in (untargeted, a)} == before
