@@ -17,7 +17,7 @@ import importlib
 import os
 import posixpath
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -110,7 +110,9 @@ _PENDING_CONTENT_HASH = "pending"
 # 2: cross-file Calls edges through imports (#654, #674).
 # 3: uses of another repo's package names (ExternalUse rows in the bridge), and
 #    a Python package's re-exports as Imports edges.
-INDEX_VERSION = 3
+# 4: calls through a generated OpenAPI client as endpoint consumers keyed on
+#    the operation (`_client_call_bindings`).
+INDEX_VERSION = 4
 
 
 class _StoredFile(NamedTuple):
@@ -327,6 +329,9 @@ class ParsedFile:
     import_bindings: dict[str, xref.ImportBinding] = field(default_factory=dict)
     # (enclosing_qualified_name, callee name chain), for the same languages
     call_chains: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    # (line, (receiver, method)) for each `receiver.method()` call
+    # (TypeScript/JavaScript only), for `_client_call_bindings`
+    member_calls: list[tuple[int, tuple[str, str]]] = field(default_factory=list)
     # (line, name chain) for each load of a name imported from a shared
     # package namespace (Python only); `_cross_file_records` keeps the ones
     # whose module is not a file of this repo
@@ -821,6 +826,7 @@ def index_paths(
         stats=stats,
     )
     records += cross_file
+    relinked_ids = {p.file_id for p in relinked}
     deduped = _dedupe(records)
 
     prune_steps: list[tuple[str, str, dict]] = []
@@ -829,7 +835,7 @@ def index_paths(
             "read of rows to replace", stats, reindexed_files=len(reindexed_file_ids)
         ):
             prune_steps = _stale_row_steps(
-                client, reindexed_file_ids, relinked, deduped
+                client, reindexed_file_ids, relinked_ids, deduped
             )
     # Purged files go before the load, as a branch view's reindexed files do:
     # nothing reads a file the repo no longer has, and a run that dies after
@@ -879,9 +885,15 @@ def index_paths(
     # (docs/BRANCH_INDEXING.md § Bridge store) rather than skipping the bridge
     # entirely: the shared main view still never sees in-flight bindings, but
     # they're no longer dropped on the floor either.
+    client_bindings, rebound_paths = _client_bindings_for_run(
+        relinked, parsed_files, base, slug, existing, purged_ids
+    )
+    bindings.extend(client_bindings)
+    touched_files.extend(rebound_paths)
+    identity = package_map.load(base, slug)
     if full_repo:
         repo_bindings, repo_sources = bridge_extractors.extract_repo_bindings(
-            base, slug
+            base, slug, package_map.client_packages(identity)
         )
         bindings.extend(repo_bindings)
         touched_files.extend(sorted(repo_sources))
@@ -893,7 +905,7 @@ def index_paths(
             external_uses=external_uses,
             full_repo=full_repo,
             touched_files=tuple(touched_files),
-            identity=package_map.load(base, slug),
+            identity=identity,
             base=base,
             branch=git_branch,
             actor=actor,
@@ -1543,6 +1555,214 @@ def _resolve_local(
     return matches[0] if matches else None
 
 
+def _module_index(
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+    parsed_paths: Iterable[str],
+) -> xref.ModuleIndex:
+    """Every file the store holds once this run lands: the stored ones it
+    does not drop, plus the ones it parsed."""
+    prefix = f"{slug}#"
+    return xref.ModuleIndex(
+        {fid.removeprefix(prefix) for fid in existing if fid not in dropped}
+        | set(parsed_paths)
+    )
+
+
+def _client_importers(
+    relinked: list[ParsedFile],
+    parsed_files: list[ParsedFile],
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+) -> list[ParsedFile]:
+    """The re-linked TypeScript/JavaScript files whose client calls may
+    resolve differently after this run, for their bridge rows to be rebuilt.
+
+    A file counts when a ``receiver.method()`` call's receiver is imported
+    from a TypeScript/JavaScript file this run parsed or dropped: changing
+    which package ``clients.ts`` builds an instance from, or deleting it,
+    changes the operation an unchanged hook's call hits. The import relink
+    (``_cross_file_records``) has already found and parsed these files.
+
+    The bridge purges a touched file's bindings whole, so the caller writes
+    each one's ``bindings`` back along with its client calls. Its stored
+    external uses go too, which loses nothing: only a Python file has any.
+    """
+    changed = _client_module_paths(parsed_files, dropped, slug)
+    if not changed:
+        return []
+    # The dropped files stay in this index, so an import of one still resolves.
+    modules = _module_index(slug, existing, set(), (p.path for p in parsed_files))
+    return [
+        parsed
+        for parsed in relinked
+        if parsed.language in _CLIENT_LANGUAGES
+        and _calls_into(parsed, changed, modules)
+    ]
+
+
+def _client_bindings_for_run(
+    relinked: list[ParsedFile],
+    parsed_files: list[ParsedFile],
+    base: Path,
+    slug: str,
+    existing: dict[str, _StoredFile],
+    dropped: set[str],
+) -> tuple[list[ParsedBinding], list[str]]:
+    """The client-call bindings this run writes, and the paths of the
+    unchanged files it rewrites to get them.
+
+    The parsed files' calls, plus those of the re-linked files whose client
+    module this run changed or dropped (:func:`_client_importers`), each
+    written back with its own bindings.
+    """
+    rebound = _client_importers(relinked, parsed_files, slug, existing, dropped)
+    bindings = [b for parsed in rebound for b in parsed.bindings]
+    bindings += _client_call_bindings(
+        [*parsed_files, *rebound],
+        base,
+        _module_index(slug, existing, dropped, (p.path for p in parsed_files)),
+    )
+    return bindings, [p.path for p in rebound]
+
+
+def _client_module_paths(
+    parsed_files: list[ParsedFile], dropped: set[str], slug: str
+) -> set[str]:
+    """The TypeScript/JavaScript files this run parsed or dropped."""
+    prefix = f"{slug}#"
+    return {p.path for p in parsed_files if p.language in _CLIENT_LANGUAGES} | {
+        fid.removeprefix(prefix)
+        for fid in dropped
+        if Path(fid).suffix in _CLIENT_EXTENSIONS
+    }
+
+
+def _imported_file(
+    parsed: ParsedFile, name: str, modules: xref.ModuleIndex
+) -> tuple[str, str] | None:
+    """The repo file ``name`` is imported from by name, and its name there."""
+    binding = parsed.import_bindings.get(name)
+    if binding is None or binding.member is None:
+        return None
+    target = modules.find(parsed.language, binding.module, parsed.path)
+    return None if target is None else (target, binding.member)
+
+
+def _calls_into(parsed: ParsedFile, paths: set[str], modules: xref.ModuleIndex) -> bool:
+    """Whether a ``receiver.method()`` call's receiver is imported from one of
+    ``paths``."""
+    for _, (receiver, _) in parsed.member_calls:
+        found = _imported_file(parsed, receiver, modules)
+        if found is not None and found[0] in paths:
+            return True
+    return False
+
+
+class _ClientInstances:
+    """The generated-client instances files build, each file read once."""
+
+    def __init__(self, base: Path, modules: xref.ModuleIndex) -> None:
+        self._base = base
+        self._modules = modules
+        self._texts: dict[str, str | None] = {}
+        self._instances: dict[str, dict[str, str]] = {}
+
+    def text(self, rel: str) -> str | None:
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = (self._base / rel).read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                self._texts[rel] = None
+        return self._texts[rel]
+
+    def calls(self, parsed: ParsedFile) -> list[tuple[int, str, str, str]]:
+        """``(line, receiver, method, package)`` for each of the file's calls
+        through a client instance."""
+        # A file builds an instance only after importing its class from an
+        # `@mitodl/` package, which its package consumer rows already show,
+        # so most files are never read again here.
+        builds_own = any(
+            b.kind == "package" and b.role == "consumer" for b in parsed.bindings
+        )
+        out = []
+        for line, (receiver, method) in parsed.member_calls:
+            package = self._package_of(parsed, receiver, builds_own=builds_own)
+            if package is not None:
+                out.append((line, receiver, method, package))
+        return out
+
+    def _package_of(
+        self, parsed: ParsedFile, receiver: str, *, builds_own: bool
+    ) -> str | None:
+        if builds_own:
+            package = self._built_in(parsed.path).get(receiver)
+            if package is not None:
+                return package
+        found = _imported_file(parsed, receiver, self._modules)
+        if found is None or found[0] == parsed.path:
+            return None
+        target, member = found
+        return self._built_in(target).get(member)
+
+    def _built_in(self, rel: str) -> dict[str, str]:
+        if rel not in self._instances:
+            text = self.text(rel)
+            self._instances[rel] = (
+                bridge_extractors.client_instances(text) if text else {}
+            )
+        return self._instances[rel]
+
+
+def _client_call_bindings(
+    parsed_files: list[ParsedFile], base: Path, modules: xref.ModuleIndex
+) -> list[ParsedBinding]:
+    """Endpoint consumers for the parsed files' calls through generated
+    OpenAPI clients, keyed on the operation (``bridge_extractors.operation_key``).
+
+    A ``receiver.method()`` call counts when ``receiver`` is a client instance
+    (``bridge_extractors.client_instances``) made in the same file, or imported
+    by name through a relative import from the file that makes it, which is
+    how mit-learn's hooks reach the instances its ``clients.ts`` builds. The
+    instance's file is read from disk, whether this run parsed it or not. A
+    call whose receiver resolves to no client package gives no row, so a plain
+    ``foo.bar()`` costs nothing.
+
+    The confidence is the file's endpoint-consumer score plus 0.3: a call
+    through a generated client names its operation exactly. The load-test and
+    same-origin-helper penalties still apply, as ``adjust_confidence``'s
+    self-provided penalty does later, which keeps a repo's calls to its own
+    client under the edge cutoff.
+    """
+    clients = _ClientInstances(base, modules)
+    out: list[ParsedBinding] = []
+    for parsed in parsed_files:
+        calls = clients.calls(parsed)
+        if not calls:
+            continue
+        score = bridge_extractors._compute_file_confidence(
+            parsed.path, clients.text(parsed.path) or ""
+        )
+        confidence = min(1.0, score + 0.3)
+        for line, receiver, method, package in calls:
+            consumer = bridge_extractors.operation_consumer(
+                package,
+                f"{receiver}.{method}",
+                method,
+                parsed.path,
+                line=line,
+                language=parsed.language,
+                confidence=confidence,
+            )
+            consumer.symbol_id = _symbol_at_line(parsed, line)
+            out.append(consumer)
+    return out
+
+
 def _cross_file_records(
     client: OmnigraphClient,
     parsed_files: list[ParsedFile],
@@ -1553,10 +1773,10 @@ def _cross_file_records(
     dropped: set[str],
     relink: Path | None,
     stats: IndexStats,
-) -> tuple[list[dict], list[bridge_module.ExternalUse], set[str]]:
+) -> tuple[list[dict], list[bridge_module.ExternalUse], list[ParsedFile]]:
     """Calls/References edges from these files into other files of the repo,
-    the uses these files make of another repo's names, and the ids of the
-    stored files re-linked to them.
+    the uses these files make of another repo's names, and the stored files
+    re-linked to them, as parsed again.
 
     Resolved through each file's imports (:mod:`witan_code.xref`) against
     every file the store holds once this run lands: the ones parsed here, plus
@@ -1576,7 +1796,9 @@ def _cross_file_records(
     file's module name as a word are parsed again and their edges into the
     parsed files written back, which covers both. A package entrypoint is
     reachable without its name (``from . import f``, ``from './index'``), so
-    for one the names it defines count too (see :func:`_relink_words`). Their own rows are left as
+    for one the names it defines count too (see :func:`_relink_words`). So
+    does the name of each dropped TypeScript/JavaScript file, whose importers'
+    client calls ``_client_importers`` rebuilds. Their own rows are left as
     stored. One
     that changed on disk since it was indexed is skipped: its stored symbols no
     longer match a fresh parse, and its own reindex links it. A forced
@@ -1598,6 +1820,11 @@ def _cross_file_records(
             for p in parsed_files
             if p.language in xref.LANGUAGES
             for word in _relink_words(p)
+        } | {
+            word
+            for fid in dropped
+            if fid.startswith(prefix) and Path(fid).suffix in _CLIENT_EXTENSIONS
+            for word in _module_path_words(fid.removeprefix(prefix))
         }
         for rel in repo_module.files_mentioning(relink, sorted(words), _XREF_GLOBS):
             file_id = prefix + rel
@@ -1609,10 +1836,7 @@ def _cross_file_records(
             ):
                 linking.append(result[0])
 
-    modules = xref.ModuleIndex(
-        {fid.removeprefix(prefix) for fid in existing if fid not in dropped}
-        | batch.keys()
-    )
+    modules = _module_index(slug, existing, dropped, batch.keys())
     batch_ids = {s.id for p in parsed_files for s in p.symbols}
     stored_ids: dict[str, set[str]] = {}
 
@@ -1676,7 +1900,7 @@ def _cross_file_records(
                 )
                 for target in xref.external_names(chain, binding, modules)
             )
-    relinked = {p.file_id for p in linking if p.path not in batch}
+    relinked = [p for p in linking if p.path not in batch]
     return records, uses, relinked
 
 
@@ -1771,6 +1995,16 @@ _XREF_GLOBS = tuple(
 )
 
 
+# The languages whose `receiver.method()` calls `_client_call_bindings` reads.
+_CLIENT_LANGUAGES = ("typescript", "javascript")
+_CLIENT_EXTENSIONS = frozenset(
+    ext
+    for spec in _LANGUAGES
+    if spec.name in _CLIENT_LANGUAGES
+    for ext in spec.extensions
+)
+
+
 def _relink_words(parsed: ParsedFile) -> set[str]:
     """Words one of a file's callers has to contain, for the relink's search.
 
@@ -1780,13 +2014,21 @@ def _relink_words(parsed: ParsedFile) -> set[str]:
     ``from '.'``), and then the call names what it defines instead. The
     resolver drops the candidates these words over-select.
     """
-    path = Path(parsed.path)
+    words = _module_path_words(parsed.path)
+    if Path(parsed.path).stem in ("__init__", "index"):
+        words |= _top_level_names(parsed)
+    return words
+
+
+def _module_path_words(rel: str) -> set[str]:
+    """The words a module's path gives an importer: its name, or for an
+    entrypoint its directory's name (and ``index``, which a TypeScript import
+    may spell out). Not ``__init__``, which every class's constructor would
+    match. This is all a dropped file has, since its defined names are gone."""
+    path = Path(rel)
     if path.stem not in ("__init__", "index"):
         return {path.stem}
-    words = _top_level_names(parsed)
-    # Not `__init__`, which every class's constructor would match.
-    if path.stem == "index":
-        words.add("index")
+    words = {"index"} if path.stem == "index" else set()
     if path.parent.name:
         words.add(path.parent.name)
     return words
@@ -2034,6 +2276,10 @@ def _walk_defs(
             chain = xref.callee_chain(node, raw)
             if chain is not None:
                 parsed.call_chains.append((origin_qn, chain))
+                if len(chain) == 2 and spec.name in ("typescript", "javascript"):
+                    parsed.member_calls.append(
+                        (_start_line(node), (chain[0], chain[1]))
+                    )
 
 
 def _class_bases(def_node, raw: bytes, captures) -> list[str]:

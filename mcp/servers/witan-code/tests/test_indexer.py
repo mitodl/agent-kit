@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from .conftest import requires_stack
 
 
@@ -198,3 +200,159 @@ def test_the_summary_line_says_when_the_bridge_failed():
 
     assert "bridge=FAILED" not in printed[0], "a clean run must not cry wolf"
     assert "bridge=FAILED" in printed[1]
+
+
+# ── Calls through a generated client instance ────────────────────────────────
+
+_CLIENTS_TS = """\
+import { ProgramEnrollmentsApi } from "@mitodl/mitxonline-api-axios/v3"
+
+export const programEnrollmentsApi = new ProgramEnrollmentsApi(undefined, "")
+"""
+
+_HOOK_TS = """\
+import { programEnrollmentsApi as enrollments } from "./clients"
+
+export function listProgramEnrollments() {
+  return enrollments.v3ProgramEnrollmentsList()
+}
+
+export function notAClient(other) {
+  return other.v3ProgramEnrollmentsList()
+}
+"""
+
+
+@requires_stack
+def test_a_reindexed_hook_resolves_its_client_through_an_unparsed_sibling(
+    tmp_path, monkeypatch
+):
+    """Only the hook is parsed on the second run: the instance it calls is
+    found in `clients.ts` on disk, through the hook's relative import."""
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+    from witan_code.graph import OmnigraphClient
+
+    from .conftest import git_checkout
+
+    repo = "https://github.com/test/frontend"
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_mod.load()
+    base = git_checkout(
+        tmp_path / "frontend",
+        files={"src/clients.ts": _CLIENTS_TS, "src/hook.ts": "export {}\n"},
+    )
+    indexer.index_path(base, repo_override=repo, config=cfg)
+
+    (base / "src" / "hook.ts").write_text(_HOOK_TS)
+    stats = indexer.index_path(base / "src" / "hook.ts", repo_override=repo, config=cfg)
+    assert stats.indexed == 1
+
+    bridge = OmnigraphClient(
+        str(cfg_mod.bridge_store_path(cfg.code_dir)), cfg.queries_dir
+    )
+    rows = bridge.read(
+        "bridge.gq", "bindings_in_file", {"repo": repo, "file": "src/hook.ts"}
+    )
+    assert [(r["key"], r["key_norm"], r["line"], r["symbol_id"]) for r in rows] == [
+        (
+            "enrollments.v3ProgramEnrollmentsList",
+            "op:@mitodl/mitxonline-api-axios:v3programenrollmentslist",
+            4,
+            f"{repo}#src/hook.ts::listProgramEnrollments",
+        )
+    ]
+
+
+_CLIENTS_A_TS = """\
+import { ProgramEnrollmentsApi } from "@mitodl/a-api-axios"
+
+export const programEnrollmentsApi = new ProgramEnrollmentsApi(undefined, "")
+"""
+
+
+def _hook_keys(cfg, repo: str) -> list[str]:
+    from witan_code import config as cfg_mod
+    from witan_code.graph import OmnigraphClient
+
+    bridge = OmnigraphClient(
+        str(cfg_mod.bridge_store_path(cfg.code_dir)), cfg.queries_dir
+    )
+    rows = bridge.read(
+        "bridge.gq", "bindings_in_file", {"repo": repo, "file": "src/hook.ts"}
+    )
+    return sorted(r["key_norm"] for r in rows)
+
+
+# The hook also fetches a path literal, a row its rebuild must keep.
+_REBOUND_HOOK_TS = _HOOK_TS + 'export const me = () => fetch("/api/v0/users/me/")\n'
+
+
+def _indexed_client_and_hook(tmp_path, monkeypatch, client="src/clients.ts"):
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+
+    from .conftest import git_checkout
+
+    repo = "https://github.com/test/frontend"
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_mod.load()
+    base = git_checkout(
+        tmp_path / "frontend",
+        files={client: _CLIENTS_A_TS, "src/hook.ts": _REBOUND_HOOK_TS},
+    )
+    indexer.index_path(base, repo_override=repo, config=cfg)
+    assert _hook_keys(cfg, repo) == [
+        "/api/v0/users/me",
+        "op:@mitodl/a-api-axios:v3programenrollmentslist",
+    ]
+    return base, repo, cfg
+
+
+# The scheduled index of the whole repo, and the edit hook's of one file.
+_REINDEX_TARGETS = pytest.mark.parametrize("target", [".", "src/clients.ts"])
+
+
+@requires_stack
+@_REINDEX_TARGETS
+def test_an_unchanged_hook_follows_its_client_to_another_package(
+    tmp_path, monkeypatch, target
+):
+    """Only `clients.ts` changes: the hook is skipped as unchanged, so its
+    operation rows are rebuilt by the import relink, not by its own parse."""
+    from witan_code import indexer
+
+    base, repo, cfg = _indexed_client_and_hook(tmp_path, monkeypatch)
+    (base / "src" / "clients.ts").write_text(
+        _CLIENTS_A_TS.replace("@mitodl/a-api-axios", "@mitodl/b-api-axios")
+    )
+    stats = indexer.index_path(base / target, repo_override=repo, config=cfg)
+    assert stats.indexed == 1
+
+    assert _hook_keys(cfg, repo) == [
+        "/api/v0/users/me",
+        "op:@mitodl/b-api-axios:v3programenrollmentslist",
+    ]
+
+
+@requires_stack
+@pytest.mark.parametrize(
+    ("client", "target"),
+    [
+        ("src/clients.ts", "."),
+        ("src/clients.ts", "src/clients.ts"),
+        ("src/clients/index.ts", "."),
+        ("src/clients/index.ts", "src/clients/index.ts"),
+    ],
+)
+def test_an_unchanged_hook_loses_its_operations_with_its_client_module(
+    tmp_path, monkeypatch, client, target
+):
+    from witan_code import indexer
+
+    base, repo, cfg = _indexed_client_and_hook(tmp_path, monkeypatch, client)
+    (base / client).unlink()
+    stats = indexer.index_path(base / target, repo_override=repo, config=cfg)
+    assert stats.purged == 1
+
+    assert _hook_keys(cfg, repo) == ["/api/v0/users/me"]

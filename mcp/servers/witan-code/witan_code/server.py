@@ -1101,6 +1101,11 @@ async def code_interface_consumers(
     The mirror of ``code_interface_providers`` — e.g. which repos read an env var
     or call an API endpoint. Spans every indexed repo.
 
+    An ``endpoint`` path also returns the calls made through a generated OpenAPI
+    client to the operations a spec serves at that path. Each such row carries
+    ``operation_providers``: the repos whose spec serves its operation, which
+    tells apart two repos that serve the same path.
+
     Parameters
     ----------
     kind:
@@ -1136,19 +1141,88 @@ async def _bindings_by_role(
         if client is None:
             return []
     key_norm = bridge_extractors.normalize_key(kind, key)
-    if in_repo:
-        rows = client.read(
+    # A path's consumers include the calls through a generated client, which
+    # are keyed on the operation the spec serves at that path. Its providers
+    # are the spec's own path rows already.
+    operations = (
+        _operation_providers(client, key_norm)
+        if kind == "endpoint" and role == "consumer"
+        else {}
+    )
+    query, scope = (
+        ("bindings_by_key_role_repo", {"repo": in_repo})
+        if in_repo
+        else ("bindings_by_key_role", {})
+    )
+    rows: list[dict] = []
+    for norm in [key_norm, *operations]:
+        found = client.read(
             "bridge.gq",
-            "bindings_by_key_role_repo",
-            {"kind": kind, "key_norm": key_norm, "role": role, "repo": in_repo},
+            query,
+            {"kind": kind, "key_norm": norm, "role": role, **scope},
         )
-    else:
-        rows = client.read(
-            "bridge.gq",
-            "bindings_by_key_role",
-            {"kind": kind, "key_norm": key_norm, "role": role},
-        )
+        # Two repos' specs can serve the same path, so a path query can reach
+        # client calls to either; each call names the provider it is through.
+        if norm in operations:
+            for row in found:
+                row["operation_providers"] = operations[norm]
+        rows += found
     return _filter_by_precision(rows, min_precision)
+
+
+def _operation_providers(
+    client: OmnigraphClient, key_norm: str
+) -> dict[str, list[str]]:
+    """The ``op:`` keys of the operations specs serve at the path ``key_norm``,
+    each with the repos whose spec serves it, in the order first read
+    (docs/SYMBOL_FORMAT.md § Generated client operations).
+
+    A generated client's call holds no path, so it is stored under the
+    operation's key; this is what lets a path query reach it. Empty for an
+    ``op:`` key, and through a deployed witan whose ``bridge.gq`` predates
+    ``operation_bindings_for_path``, where the query answers for the path
+    alone.
+    """
+    providers: dict[str, list[str]] = {}
+    for row in _operation_rows_for_path(client, key_norm):
+        if not row.get("key_norm"):
+            continue
+        repos = providers.setdefault(row["key_norm"], [])
+        if row.get("repo") and row["repo"] not in repos:
+            repos.append(row["repo"])
+    return providers
+
+
+def _operation_rows_for_path(client: OmnigraphClient, key_norm: str) -> list[dict]:
+    """The operation provider rows at the path ``key_norm``; none for an
+    ``op:`` key or from an older tier without the query."""
+    if key_norm.startswith("op:"):
+        return []
+    try:
+        return client.read(
+            "bridge.gq",
+            "operation_bindings_for_path",
+            {
+                "kind": "endpoint",
+                "sub_kind": "operation",
+                "role": "provider",
+                "key": key_norm,
+            },
+        )
+    except (RuntimeError, KeyError) as exc:
+        # A deployed witan-code tier older than the query looks the name up in
+        # its own bundled bridge.gq and refuses it (RemoteToolFailed, a
+        # RuntimeError carrying extract_query's message). Anything else, an
+        # outage or an auth failure, is not this and propagates.
+        if "'operation_bindings_for_path' not found in source" not in str(exc):
+            raise
+        # Warning: the answer goes on without the client calls at this path.
+        logger.warning(
+            "witan.code.bridge.operation_keys_unavailable",
+            error=str(exc),
+            recovery="roll out the witan-code tier",
+        )
+        return []
 
 
 @mcp.tool(annotations=READ)
@@ -1244,20 +1318,26 @@ async def code_cross_repo_impact(
     for b in own:
         if b.get("generic"):
             continue
-        for other in client.read(
-            "bridge.gq",
-            "bindings_by_key",
-            {"kind": b["kind"], "key_norm": b["key_norm"]},
-        ):
-            if other["repo"] == own_repo or other["slug"] in seen:
-                continue
-            if pairs is not None and not (
-                (own_repo, other["repo"], b["kind"], b["key_norm"]) in pairs
-                or (other["repo"], own_repo, b["kind"], b["key_norm"]) in pairs
+        # An endpoint path also reaches the generated-client calls of the
+        # operation a spec serves there.
+        key_norms = [b["key_norm"]]
+        if b["kind"] == "endpoint":
+            key_norms += _operation_providers(client, b["key_norm"])
+        for key_norm in key_norms:
+            for other in client.read(
+                "bridge.gq",
+                "bindings_by_key",
+                {"kind": b["kind"], "key_norm": key_norm},
             ):
-                continue
-            seen.add(other["slug"])
-            cross.append(other)
+                if other["repo"] == own_repo or other["slug"] in seen:
+                    continue
+                if pairs is not None and not (
+                    (own_repo, other["repo"], b["kind"], key_norm) in pairs
+                    or (other["repo"], own_repo, b["kind"], key_norm) in pairs
+                ):
+                    continue
+                seen.add(other["slug"])
+                cross.append(other)
     return {"symbol_id": symbol_id, "bindings": own, "cross_repo": cross}
 
 

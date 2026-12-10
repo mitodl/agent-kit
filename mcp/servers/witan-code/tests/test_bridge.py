@@ -847,3 +847,410 @@ def test_the_per_file_purge_is_scoped_to_its_repo(tmp_path, monkeypatch):
     indexer.index_path(repos[repo_a], repo_override=repo_a, config=cfg)
 
     assert client_ts_repos() == {"https://github.com/test/repo-b"}
+
+
+# ── Generated OpenAPI client calls keyed on the operation ─────────
+
+MITX = "https://github.com/mitodl/mitxonline"
+LEARN = "https://github.com/mitodl/mit-learn"
+MITX_CLIENT = "@mitodl/mitxonline-api-axios"
+LEARN_CLIENT = "@mitodl/mit-learn-api-axios"
+
+
+@pytest.mark.parametrize(
+    ("operation_id", "method"),
+    [
+        ("v3_program_enrollments_list", "v3ProgramEnrollmentsList"),
+        ("user_enrollments_list_v3", "userEnrollmentsListV3"),
+        ("users_me_retrieve", "usersMeRetrieve"),
+    ],
+)
+def test_an_operation_id_and_its_client_method_normalize_alike(operation_id, method):
+    from witan_code.bridge_extractors import normalize_operation
+
+    assert normalize_operation(operation_id) == normalize_operation(method)
+    assert normalize_operation(operation_id).isalnum()
+
+
+def test_an_operation_key_passes_through_key_normalization():
+    from witan_code.bridge_extractors import normalize_key, operation_key
+
+    key = operation_key(MITX_CLIENT, "v3_program_enrollments_list")
+    assert key == f"op:{MITX_CLIENT}:v3programenrollmentslist"
+    # The `:param` rule would otherwise collapse everything after the colons.
+    assert normalize_key("endpoint", key) == key
+    assert normalize_key("endpoint", "/api/v1/courses/:id/") == "/api/v1/courses/{}"
+
+
+CLIENTS_TS = """\
+import {
+  UsersApi,
+  ProgramEnrollmentsApi,
+  CoursesApi as CoursesApiV3,
+  type ProgramEnrollmentsApiV3ProgramEnrollmentsListRequest,
+} from "@mitodl/mitxonline-api-axios/v3"
+import type { PagesApi } from "@mitodl/mitxonline-api-axios/v2"
+import { LearningResourcesApi } from "@mitodl/mit-learn-api-axios/v1"
+
+const BASE_PATH = ""
+
+const usersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)
+const programEnrollmentsApi =
+  new ProgramEnrollmentsApi(
+    undefined,
+    BASE_PATH,
+    axiosInstance,
+  )
+export const coursesV3Api: CoursesApiV3 = new CoursesApiV3(undefined, BASE_PATH)
+const pagesApi = new PagesApi(undefined, BASE_PATH)
+const resourcesApi = new LearningResourcesApi(undefined, BASE_PATH)
+const unrelated = new Map()
+"""
+
+
+def test_client_instances_map_each_instance_to_its_package():
+    from witan_code.bridge_extractors import client_instances
+
+    assert client_instances(CLIENTS_TS) == {
+        "usersApi": MITX_CLIENT,
+        "programEnrollmentsApi": MITX_CLIENT,
+        "coursesV3Api": MITX_CLIENT,
+        "resourcesApi": LEARN_CLIENT,
+    }
+    assert client_instances("const x = new Thing()\n") == {}
+
+
+def test_a_typed_declaration_without_a_value_does_not_claim_the_next_client():
+    # mit-learn omits semicolons, so a type annotation must stop at the line end
+    # rather than run on into the next declaration's `= new XApi(`.
+    from witan_code.bridge_extractors import client_instances
+
+    source = (
+        'import { UsersApi } from "@mitodl/mitxonline-api-axios/v0"\n'
+        "let current: string\n"
+        "const usersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)\n"
+    )
+    assert client_instances(source) == {"usersApi": MITX_CLIENT}
+
+
+def test_a_type_annotation_wrapped_onto_the_next_line_still_names_the_client():
+    from witan_code.bridge_extractors import client_instances
+
+    source = (
+        'import { UsersApi } from "@mitodl/mitxonline-api-axios/v0"\n'
+        "const usersApi:\n"
+        "  UsersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)\n"
+    )
+    assert client_instances(source) == {"usersApi": MITX_CLIENT}
+
+
+MITX_SPEC = """\
+openapi: 3.0.3
+paths:
+  /api/v3/program_enrollments/:
+    get:
+      operationId: v3_program_enrollments_list
+  /api/v0/users/me/:
+    get:
+      operationId: users_me_retrieve
+    patch: {}
+"""
+
+
+def test_openapi_operations_are_provided_once_per_client_package(tmp_path):
+    from witan_code.bridge_extractors import _openapi_endpoints
+
+    spec = tmp_path / "openapi.yaml"
+    spec.write_text(MITX_SPEC)
+    packages = (MITX_CLIENT, "@mitodl/other-api-axios")
+    rows = _openapi_endpoints(spec, "openapi.yaml", packages)
+
+    paths = {(b.key, b.key_norm) for b in rows if b.sub_kind is None}
+    assert paths == {
+        ("GET /api/v3/program_enrollments/", "/api/v3/program_enrollments"),
+        ("GET /api/v0/users/me/", "/api/v0/users/me"),
+        ("PATCH /api/v0/users/me/", "/api/v0/users/me"),
+    }
+    operations = {(b.key, b.key_norm) for b in rows if b.sub_kind == "operation"}
+    assert operations == {
+        (path, f"op:{package}:{op}")
+        for path, op in (
+            ("/api/v3/program_enrollments", "v3programenrollmentslist"),
+            ("/api/v0/users/me", "usersmeretrieve"),
+        )
+        for package in packages
+    }
+    assert {b.role for b in rows} == {"provider"}
+    # No client package, no operation rows: only the paths.
+    assert {b.sub_kind for b in _openapi_endpoints(spec, "openapi.yaml")} == {None}
+
+
+def test_client_packages_follow_the_convention_plus_npm_provides():
+    from witan_code import package_map
+
+    assert package_map.client_packages(package_map.fallback_identity(MITX)) == (
+        MITX_CLIENT,
+    )
+    declared = package_map.PackageIdentity(
+        name="reports",
+        provides=(
+            "npm:@mitodl/reports-dashboard-api-axios",
+            "pypi:reports-client",
+            "npm:@mitodl/reports-api-axios",
+        ),
+    )
+    assert package_map.client_packages(declared) == (
+        "@mitodl/reports-api-axios",
+        "@mitodl/reports-dashboard-api-axios",
+    )
+
+
+def test_an_operation_pair_stitches_into_a_precise_edge(tmp_path):
+    """The provider's operation row and a client call of it join by canonical
+    symbol, without either side holding the other's path or method name."""
+    from witan_code import bridge as bridge_mod
+    from witan_code import package_map, stitch
+    from witan_code.bridge_extractors import (
+        _openapi_endpoints,
+        canonical_symbol,
+        operation_consumer,
+    )
+
+    spec = tmp_path / "openapi.yaml"
+    spec.write_text(MITX_SPEC)
+    provided = [
+        b
+        for b in _openapi_endpoints(spec, "openapi.yaml", (MITX_CLIENT,))
+        if b.sub_kind == "operation"
+    ]
+    for b in provided:
+        b.symbol = canonical_symbol(b, package_map.fallback_identity(MITX))
+    call = operation_consumer(
+        MITX_CLIENT,
+        "programEnrollmentsApi.v3ProgramEnrollmentsList",
+        "v3ProgramEnrollmentsList",
+        "queries.ts",
+        line=40,
+        language="typescript",
+        confidence=0.8,
+    )
+    call.symbol = canonical_symbol(call)
+
+    rows = [
+        r["data"]
+        for r in bridge_mod._symbol_table_records(MITX, [], provided)
+        + bridge_mod._symbol_table_records(LEARN, [], [call])
+    ]
+    edges, unresolved = stitch.resolve(rows)
+    assert [(e.consumer_repo, e.provider_repo, e.key_norm) for e in edges] == [
+        (LEARN, MITX, f"op:{MITX_CLIENT}:v3programenrollmentslist")
+    ]
+    assert unresolved == []
+
+
+LEARN_CLIENTS_TS = """\
+import { UsersApi } from "@mitodl/mitxonline-api-axios/v0"
+import { ProgramEnrollmentsApi } from "@mitodl/mitxonline-api-axios/v3"
+import axiosInstance from "./axios"
+
+const BASE_PATH = ""
+
+const usersApi = new UsersApi(undefined, BASE_PATH, axiosInstance)
+const programEnrollmentsApi = new ProgramEnrollmentsApi(
+  undefined,
+  BASE_PATH,
+  axiosInstance,
+)
+
+export { usersApi, programEnrollmentsApi }
+"""
+
+# Line 7 calls mitxonline's operation and line 12 its usersMeRetrieve. Neither
+# holds a path.
+LEARN_QUERIES_TS = """\
+import { RawAxiosRequestConfig } from "axios"
+
+import { programEnrollmentsApi, usersApi } from "../../clients"
+
+export function listProgramEnrollments(opts?: RawAxiosRequestConfig) {
+  return programEnrollmentsApi
+    .v3ProgramEnrollmentsList(opts)
+    .then((res) => res.data)
+}
+
+export function currentMitxUser() {
+  return usersApi.usersMeRetrieve()
+}
+"""
+
+# mit-learn calling its own API through its own client, which has an operation
+# of the same name.
+LEARN_SELF_TS = """\
+import { UsersApi } from "@mitodl/mit-learn-api-axios/v0"
+
+const learnUsersApi = new UsersApi(undefined, "")
+
+export function currentLearnUser() {
+  return learnUsersApi.usersMeRetrieve()
+}
+"""
+
+LEARN_SPEC = """\
+openapi: 3.0.3
+paths:
+  /api/v0/users/me/:
+    get:
+      operationId: users_me_retrieve
+"""
+
+_HOOK = "frontends/api/src/mitxonline/hooks/enrollment/queries.ts"
+
+
+def _make_learn_and_mitx(tmp_path):
+    learn = tmp_path / "mit-learn"
+    for rel, text in {
+        "frontends/api/src/mitxonline/clients.ts": LEARN_CLIENTS_TS,
+        _HOOK: LEARN_QUERIES_TS,
+        "frontends/api/src/learn/users.ts": LEARN_SELF_TS,
+        "openapi/specs/v0.yaml": LEARN_SPEC,
+    }.items():
+        (learn / rel).parent.mkdir(parents=True, exist_ok=True)
+        (learn / rel).write_text(text)
+    mitx = tmp_path / "mitxonline"
+    (mitx / "openapi" / "specs").mkdir(parents=True)
+    (mitx / "openapi" / "specs" / "v3.yaml").write_text(MITX_SPEC)
+    return learn, mitx
+
+
+@requires_stack
+def test_generated_client_calls_join_openapi_operations(tmp_path, monkeypatch):
+    """A hook's call through a generated client instance it imports from a
+    sibling `clients.ts` joins the provider's operationId, keyed on the client
+    package so a same-named operation of another provider stays apart."""
+    from witan_code import config as cfg_mod
+    from witan_code import indexer
+    from witan_code import server as srv
+
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    learn, mitx = _make_learn_and_mitx(tmp_path)
+
+    # The consumer first: the join must not depend on the order.
+    for repo, path in ((LEARN, learn), (MITX, mitx)):
+        monkeypatch.setenv("WITAN_REPO", repo)
+        monkeypatch.setattr(srv, "cfg", cfg_mod.load())
+        srv._clients.clear()
+        _index(srv, indexer, path)
+
+    hook_symbol = f"{LEARN}#{_HOOK}::listProgramEnrollments"
+    consumers = _fn(srv.code_interface_consumers)(
+        "endpoint", "/api/v3/program_enrollments/"
+    )
+    assert [(c["repo"], c["file"], c["line"], c["symbol_id"]) for c in consumers] == [
+        (LEARN, _HOOK, 7, hook_symbol)
+    ]
+    assert consumers[0]["key_norm"] == f"op:{MITX_CLIENT}:v3programenrollmentslist"
+
+    deps = _fn(srv.code_repo_dependencies)(kind="endpoint", min_precision="precise")
+    assert [(e["consumer"], e["provider"]) for e in deps["edges"]] == [(LEARN, MITX)]
+
+    impact = _fn(srv.code_cross_repo_impact)(hook_symbol)
+    assert {b["repo"] for b in impact["cross_repo"]} == {MITX}
+
+    # mitxonline's usersMeRetrieve joins mitxonline only, though mit-learn's
+    # spec has an operation of the same name.
+    mitx_user = _fn(srv.code_cross_repo_impact)(f"{LEARN}#{_HOOK}::currentMitxUser")
+    assert {b["repo"] for b in mitx_user["cross_repo"]} == {MITX}
+
+    # mit-learn's call of its own client makes no cross-repo edge, and its
+    # self-provided row sits under the edge cutoff.
+    own = _fn(srv.code_cross_repo_impact)(
+        f"{LEARN}#frontends/api/src/learn/users.ts::currentLearnUser"
+    )
+    assert own["bindings"]
+    assert own["cross_repo"] == []
+    own_rows = _fn(srv.code_interface_consumers)(
+        "endpoint", f"op:{LEARN_CLIENT}:usersmeretrieve"
+    )
+    assert [r["confidence"] < 0.5 for r in own_rows] == [True]
+
+
+def test_operation_keys_fall_back_to_the_path_without_the_query():
+    """A deployed witan whose bridge.gq predates operation_bindings_for_path
+    answers a path query for the path alone instead of failing it."""
+    from witan_code import server as srv
+
+    class OldServer:
+        def read(self, file, name, params):
+            if name == "operation_bindings_for_path":
+                # What RemoteToolFailed carries from an older tier's extract_query.
+                raise RuntimeError(
+                    "query 'operation_bindings_for_path' not found in source"
+                )
+            raise AssertionError(name)
+
+    class NewServer:
+        def read(self, file, name, params):
+            assert params["key"] == "/api/v3/program_enrollments"
+            return [{"key_norm": "op:a:x"}, {"key_norm": "op:a:x"}, {"key_norm": None}]
+
+    path = "/api/v3/program_enrollments"
+    assert srv._operation_providers(OldServer(), path) == {}
+    assert srv._operation_providers(NewServer(), path) == {"op:a:x": []}
+    # An operation key is already the join key.
+    assert srv._operation_providers(OldServer(), "op:a:x") == {}
+
+
+def test_a_bridge_failure_other_than_a_missing_query_is_not_swallowed():
+    """Only an older tier's refusal of the unknown query degrades to the path
+    alone; an outage or an auth failure reaches the caller."""
+    import pytest
+
+    from witan_code import server as srv
+
+    class Down:
+        def read(self, file, name, params):
+            raise RuntimeError("401 Unauthorized")
+
+    with pytest.raises(RuntimeError, match="401"):
+        srv._operation_providers(Down(), "/api/v3/program_enrollments")
+
+
+def test_a_shared_path_labels_each_client_call_with_its_provider(monkeypatch):
+    """mit-learn and mitxonline both serve /api/v0/users/me as users_me_retrieve.
+    A path query returns the client calls of both operations, each naming the
+    provider repo its operation comes from, so a caller can tell them apart."""
+    import asyncio
+
+    from witan_code import server as srv
+
+    learn, mitx = (
+        "https://github.com/test/mit-learn",
+        "https://github.com/test/mitxonline",
+    )
+    learn_op = f"op:{LEARN_CLIENT}:usersmeretrieve"
+    mitx_op = f"op:{MITX_CLIENT}:usersmeretrieve"
+    path = "/api/v0/users/me"
+    consumers = {
+        path: [],
+        learn_op: [{"repo": learn, "key_norm": learn_op, "confidence": 0.3}],
+        mitx_op: [{"repo": learn, "key_norm": mitx_op, "confidence": 0.8}],
+    }
+
+    class Bridge:
+        def read(self, file, name, params):
+            if name == "operation_bindings_for_path":
+                assert params["key"] == path
+                return [
+                    {"key_norm": learn_op, "repo": learn},
+                    {"key_norm": mitx_op, "repo": mitx},
+                    {"key_norm": mitx_op, "repo": mitx},
+                ]
+            assert name == "bindings_by_key_role"
+            return [dict(r) for r in consumers[params["key_norm"]]]
+
+    monkeypatch.setattr(srv, "_bridge_client", lambda: Bridge())
+    rows = asyncio.run(srv._bindings_by_role("endpoint", path + "/", "consumer"))
+    assert [(r["key_norm"], r["operation_providers"]) for r in rows] == [
+        (learn_op, [learn]),
+        (mitx_op, [mitx]),
+    ]
