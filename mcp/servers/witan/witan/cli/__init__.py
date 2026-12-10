@@ -389,8 +389,7 @@ def _launcher(
     # And into the environment, for every reader that resolves the target
     # without asking `selected_target()`: `witan.server` builds its client from
     # `config.load()` at import, so a local command (`witan --target personal
-    # migrate storage`) otherwise acts on the untargeted store. Child processes
-    # (`witan run`'s agent, the background optimize) inherit the same target.
+    # migrate storage`) otherwise acts on the untargeted store.
     if target is not None:
         os.environ["WITAN_TARGET"] = target
     # ★ HERE TOO, AND THIS IS THE PATH THAT MATTERS. `witan code …` mounts
