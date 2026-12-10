@@ -151,8 +151,10 @@ never holds one, so a view forked from main again starts without it and
 gains it only once a write on it has landed whole. The indexer treats a view
 without its row as lost and re-parses the whole checkout (bridge.view_lost):
 on a served graph a user cannot delete a view whose write failed, and this
-row is how the next run tells it from a finished one. Only `view_complete`
-in bridge.gq reads it.
+row is how the next run tells it from a finished one. Nothing deletes it, so
+it says that some write on the view finished, not that the last one did: a
+later failed load on a view that already holds it is not detected. Only
+`view_complete` in bridge.gq reads it.
 
 | Field | Type | Notes |
 | --- | --- | --- |
