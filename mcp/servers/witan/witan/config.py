@@ -910,10 +910,11 @@ def every_target_config() -> list[tuple[str | None, Config]]:
     directory no target matches resolves to (named ``None``), for a caller that
     must see every store (``setup``).
 
-    The untargeted one routes by ``/``, a path no ``match_*`` rule names.
+    The untargeted one selects no target at all: neither ``WITAN_TARGET``,
+    which ``witan --target <name>`` exports, nor a ``match_*`` rule.
     """
     return [
-        (None, load(project_path=Path("/"))),
+        (None, load(untargeted=True)),
         *((name, load(name)) for name in target_names()),
     ]
 
@@ -1063,12 +1064,18 @@ def _first(*values: str | None, default: str | None = None) -> str | None:
     return default
 
 
-def load(target: str | None = None, *, project_path: Path | None = None) -> Config:
+def load(
+    target: str | None = None,
+    *,
+    project_path: Path | None = None,
+    untargeted: bool = False,
+) -> Config:
     """Load config from file + environment, selecting a named target if applicable.
 
     Resolution order (highest → lowest precedence):
     1. Environment variables (WITAN_MEMORY_URI, WITAN_AGENT, WITAN_MODEL, …)
-    2. Named target: ``target`` arg > WITAN_TARGET env var > auto-detect by repo
+    2. Named target: ``target`` arg > WITAN_TARGET env var > auto-detect by
+       repo, skipped entirely when ``untargeted``
     3. Global values in config.toml
     4. Hardcoded defaults
 
@@ -1115,8 +1122,12 @@ def load(target: str | None = None, *, project_path: Path | None = None) -> Conf
     """
     file_cfg = _load_toml()
     targets = _parse_targets(file_cfg)
-    selected = _select_target(
-        targets, target or os.environ.get("WITAN_TARGET"), project_path
+    selected = (
+        None
+        if untargeted
+        else _select_target(
+            targets, target or os.environ.get("WITAN_TARGET"), project_path
+        )
     )
 
     raw_server = _first(

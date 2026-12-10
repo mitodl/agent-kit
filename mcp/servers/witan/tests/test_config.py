@@ -1307,3 +1307,38 @@ def test_load_remote_config_target_without_remote_fields_is_none(
     monkeypatch.delenv("WITAN_REMOTE_URL", raising=False)
 
     assert load_remote_config() is None
+
+
+def test_every_target_config_keeps_the_untargeted_store_under_a_pinned_target(
+    monkeypatch, toml_file, tmp_path
+):
+    """`witan --target personal setup` exports WITAN_TARGET=personal. The
+    untargeted entry must still be the top-level store, or setup folds it into
+    `personal`'s and never reports it."""
+    from witan.config import every_target_config
+
+    checkout = tmp_path / "code" / "personal"
+    checkout.mkdir(parents=True)
+    monkeypatch.setenv(
+        "WITAN_CONFIG",
+        toml_file(
+            f"""
+            server = "/stores/default.omni"
+
+            [targets.personal]
+            server = "/stores/personal.omni"
+            match_paths = [{str(checkout)!r}]
+            """
+        ),
+    )
+    monkeypatch.setenv("WITAN_TARGET", "personal")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(checkout))
+    monkeypatch.setenv("WITAN_REPO", "")
+    monkeypatch.delenv("WITAN_MEMORY_URI", raising=False)
+
+    assert [
+        (name, cfg.graph_uri, cfg.target_name) for name, cfg in every_target_config()
+    ] == [
+        (None, "/stores/default.omni", None),
+        ("personal", "/stores/personal.omni", "personal"),
+    ]

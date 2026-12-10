@@ -8,3 +8,7 @@
   later config read in the process sees. `witan setup`'s store-upgrade notes
   print `witan --target <name> migrate storage` instead of the
   `WITAN_TARGET=<name>` form.
+- `witan setup` run with `WITAN_TARGET` set (or `--target`) reports the
+  untargeted store's upgrade note again. The untargeted entry it checks
+  resolved through `WITAN_TARGET` to the named target's store, so setup
+  listed that store twice, kept one, and never named the untargeted one.
