@@ -344,5 +344,5 @@ def test_the_store_notes_cover_every_target_once_with_its_own_command(
 
     assert setup.council_store_upgrade_notes(tmp_path / "omnigraph") == [
         f"{default}: Run `WITAN_MEMORY_URI={default} witan migrate storage`.",
-        f"{personal}: Run `WITAN_TARGET=personal witan migrate storage`.",
+        f"{personal}: Run `witan --target personal migrate storage`.",
     ]

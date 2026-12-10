@@ -8,6 +8,7 @@ is not on PATH.
 
 import asyncio
 import inspect
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -324,7 +325,15 @@ def launcher_state():
     drives the launcher leaks them into every later test. One test leaking a
     target once took out nine elsewhere. Request this fixture (or mark a module
     with it) rather than resetting a subset of that state locally.
+
+    The launcher also exports ``--target`` as ``WITAN_TARGET``, so that is put
+    back as it was too.
     """
+    prior_target = os.environ.get("WITAN_TARGET")
     _reset_launcher_state()
     yield
     _reset_launcher_state()
+    if prior_target is None:
+        os.environ.pop("WITAN_TARGET", None)
+    else:
+        os.environ["WITAN_TARGET"] = prior_target

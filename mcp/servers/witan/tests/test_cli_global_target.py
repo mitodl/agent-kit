@@ -11,10 +11,17 @@ about, and stamped THAT target's throttle file.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
 import pytest
 
 from witan.cli import _launcher, _warn_about_routing
 from witan.cli.selected_target import selected_target, set_selected_target
+
+from .conftest import requires_omnigraph
 
 pytestmark = pytest.mark.usefixtures("launcher_state")
 
@@ -229,3 +236,41 @@ class _Stop(Exception):
 
 def _stop():
     raise _Stop
+
+
+@requires_omnigraph
+def test_a_local_command_acts_on_the_named_targets_store(tmp_path):
+    """`witan.server` builds its client from `config.load()` at import, before
+    any command runs, so the launcher's `--target` has to reach it through the
+    environment. Without that, `witan --target b migrate storage` migrated the
+    untargeted store. A fresh process, because this test session imported
+    `witan.server` long ago.
+
+    Importing the server creates a missing local store, so which stores exist
+    afterwards shows which one the command opened."""
+    untargeted, a, b = (tmp_path / f"{name}.omni" for name in ("default", "a", "b"))
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f"server = {json.dumps(str(untargeted))}\n"
+        f"[targets.a]\nserver = {json.dumps(str(a))}\n"
+        f"[targets.b]\nserver = {json.dumps(str(b))}\n"
+    )
+    env = {**os.environ, "WITAN_CONFIG": str(config)}
+    # hermetic.py points both servers' stores here; that would outrank a target.
+    env.pop("WITAN_MEMORY_URI", None)
+    env.pop("WITAN_TARGET", None)
+
+    run = subprocess.run(
+        [sys.executable, "-m", "witan", "--target", "b", "migrate", "storage", "--yes"],
+        check=False,
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert b.is_dir()
+    assert not a.exists()
+    assert not untargeted.exists()
