@@ -62,7 +62,7 @@ ARG WITAN_HTTP_API_CONTRACTS=0.14,0.13
 # label. `just bump witan-council` rewrites it (a [[tool.bumpversion.files]]
 # entry in mcp/servers/witan/pyproject.toml) and `just check-versions` fails
 # when it disagrees, so don't edit it by hand.
-ARG WITAN_VERSION=0.57.0
+ARG WITAN_VERSION=0.58.0
 
 # ── Fetch the pinned omnigraph CLI binary (checksum-verified) ─────────────────
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS omnigraph-fetch

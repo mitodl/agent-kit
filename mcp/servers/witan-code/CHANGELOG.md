@@ -8,6 +8,29 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.39.0] - 2026-12-11
+
+### Added
+
+- Calls through a generated OpenAPI client are endpoint consumers. A TypeScript/JavaScript `receiver.method()` call counts when `receiver` is an instance built with `new` from a class imported out of an `@mitodl/` package (any `/vN` subpath), either in the same file or in the file a relative named import brings it from (mit-learn's hooks importing `programEnrollmentsApi` from `clients.ts`). Such a call holds no path, so both sides are keyed on the operation: `key_norm` is `op:<client package>:<operation>`, with the operation lowercased and stripped of non-alphanumerics so the spec's `v3_program_enrollments_list` and the client's `v3ProgramEnrollmentsList` match, and `sub_kind` is `operation`. Each OpenAPI spec provides every operation with an `operationId` once per client package of its repo: `@mitodl/<package name>-api-axios`, plus each `npm:` entry in `witan-code.toml`'s `provides`. The client package is part of the key because operationIds repeat across providers (`users_me_retrieve` is in both mit-learn's and mitxonline's specs). The rows join on exact `key_norm`, so they form precise Stage-2 edges whichever repo is indexed first. A call's confidence is the file's endpoint-consumer score plus 0.3, and a repo's calls to its own client stay under the edge cutoff through the self-provided penalty.
+- `code_interface_consumers("endpoint", <path>)` and `code_cross_repo_impact` also return the client calls of the operations a spec serves at that path, read through the new `operation_bindings_for_path` query in `bridge.gq`. Two repos' specs can serve the same path (mit-learn and mitxonline both serve `/api/v0/users/me` as `users_me_retrieve`), so each `code_interface_consumers` row found this way carries `operation_providers`, the repos whose spec serves its operation. A deployed witan older than this release lacks the query, so through one these answer for the path alone and log a warning.
+
+- `bridge.gq` gains `delete_view_complete`, which deletes a branch view's `ViewComplete` row. Nothing calls it yet. A later release runs it first in a branch write's purge, so a view whose load fails after that purge commits reads as lost and the next run re-parses the whole checkout, instead of skipping the purged files with their bindings missing. A served client runs the server's copy of `bridge.gq`, so the witan image from this release (which bundles the query; the omnigraph-server image carries only schemas) has to reach QA and Production before the release that calls it.
+
+### Changed
+
+- A branch write ends its bridge load with the view's `ViewComplete` row, so it lands in the load's last batch, after every binding, symbol and use row. Bridge `main` never holds one. The `code-bridge` graph has to carry the `ViewComplete` schema, and a deployed witan the `view_complete` query, before this release indexes a branch through them: a load carrying a type the graph lacks fails the whole bridge write, and an older witan answers that the view is not lost, so a retry after a failed bridge load runs incrementally. Both shipped a release earlier. A default-branch index writes bridge `main`, carries no row and is unaffected. A branch view written before this release has no row, so the next index of each such branch re-parses the whole checkout once.
+
+- `INDEX_VERSION` is 4, so each repo's next index of its default branch re-parses every file and writes its generated-client calls.
+
+### Fixed
+
+- A served graph's bridge view that a run forked from `main` again and then failed to load makes the next run re-parse the whole checkout. A user cannot delete the view there, so before this the next run found it present and ran incrementally, and every file it skipped as unchanged kept whatever the failed run left on the view (`main`'s bindings and uses, less what its purge removed) until the file changed again. `bridge.view_lost` now treats a view without its `ViewComplete` row as lost, on a local store as well, so a forced run whose bridge write fails no longer deletes the view to force the next one (`bridge.drop_view` is gone).
+
+### Notes
+
+- This covers a view forked again from `main`, which starts without the row. Nothing deletes the row yet, so a view that finished one write and then has a run whose purge commits and whose load fails still reads as complete, and the next run leaves the purged bindings missing until those files change.
+
 ## [0.38.0] - 2026-12-08
 
 ### Added

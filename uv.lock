@@ -2393,7 +2393,7 @@ wheels = [
 
 [[package]]
 name = "witan-code"
-version = "0.38.0"
+version = "0.39.0"
 source = { editable = "mcp/servers/witan-code" }
 dependencies = [
     { name = "agent-config-kit" },
@@ -2553,7 +2553,7 @@ test = [
 
 [[package]]
 name = "witan-council"
-version = "0.57.0"
+version = "0.58.0"
 source = { editable = "mcp/servers/witan" }
 dependencies = [
     { name = "agent-config-kit" },
