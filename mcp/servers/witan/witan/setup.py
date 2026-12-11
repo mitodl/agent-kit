@@ -233,11 +233,8 @@ def council_store_upgrade_notes(binary: Path) -> list[str]:
 
     Each note names the command for its own store, because a bare ``witan
     migrate storage`` acts on whatever store the current directory routes to:
-    ``WITAN_TARGET=<name>`` for a target's store, and ``WITAN_MEMORY_URI`` for
-    the untargeted one, which has no name to select it by. Not the launcher's
-    ``--target``: the local server builds its client from the config at import,
-    before that flag is applied, so ``witan --target <name> migrate storage``
-    acts on the untargeted store.
+    ``--target <name>`` for a target's store, and ``WITAN_MEMORY_URI`` for the
+    untargeted one, which has no name to select it by.
 
     :param binary: the omnigraph binary ``witan setup`` just installed.
     :rtype: list[str]
@@ -261,5 +258,5 @@ def council_store_upgrade_notes(binary: Path) -> list[str]:
 def _migrate_storage_for(store: str, target: str | None) -> str:
     """The ``witan migrate storage`` command line that acts on ``store``."""
     if target is not None:
-        return f"WITAN_TARGET={shlex.quote(target)} witan migrate storage"
+        return f"witan --target {shlex.quote(target)} migrate storage"
     return f"WITAN_MEMORY_URI={shlex.quote(store)} witan migrate storage"

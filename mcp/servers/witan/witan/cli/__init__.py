@@ -12,6 +12,7 @@ It is a thin presentation layer: every query goes through the same
 
 from __future__ import annotations
 
+import os
 from typing import Annotated, Literal
 
 import cyclopts
@@ -440,6 +441,12 @@ def _launcher(
     # check below runs before a command's own arguments are bound, so a
     # per-command flag was invisible to it. See witan/cli/selected_target.py.
     set_selected_target(target)
+    # And into the environment, for every reader that resolves the target
+    # without asking `selected_target()`: `witan.server` builds its client from
+    # `config.load()` at import, so a local command (`witan --target personal
+    # migrate storage`) otherwise acts on the untargeted store.
+    if target is not None:
+        os.environ["WITAN_TARGET"] = target
     # ★ HERE TOO, AND THIS IS THE PATH THAT MATTERS. `witan code …` mounts
     # witan_code's cyclopts App (`app.command(_code_app, name="code")`) but NOT
     # its meta launcher, so dispatch runs through THIS function and witan-code's
