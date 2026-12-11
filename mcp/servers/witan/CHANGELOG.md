@@ -8,6 +8,60 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.58.0] - 2026-12-11
+
+### Added
+
+- `witan task new` and `witan task edit <tk-slug>` open a compose-style terminal
+  editor for tasks: type, priority, status, repo, assignee, tags, link, parent
+  and blocked-by fields above a large description pane. `Ctrl-S` saves, `F2`
+  edits the description in `$EDITOR`, `Esc` cancels. An edit writes only the
+  fields you changed, re-links the parent and blockers through `task_link`, and
+  asks whether to reload or overwrite when the task changed since you opened it.
+  A server refusal keeps your text on screen, and unsaved work is autosaved as a
+  draft under `$XDG_STATE_HOME/witan/drafts`. It goes through the same dispatch
+  as the rest of the CLI, so it works against a deployed witan, including the
+  offline write journal. It needs a terminal and the new `tui` extra
+  (`pip install 'witan-council[tui]'`); `task create` and `task update` are
+  unchanged for scripts and agents.
+
+- `witan acp`, an ACP agent an editor's agent panel starts (Zed, JetBrains AI
+  Assistant, CodeCompanion, agent-shell). In a session, `/task tk-…` claims
+  the task through the launch contract and starts the harness on it,
+  `/project wp-…` starts it on a project's ready tasks, and `/ready` lists the
+  folder's ready work. The harness is its own ACP server (`opencode acp`,
+  `kilo acp`, `copilot --acp`, `claude-agent-acp`, or any command given with
+  `--agent-command`); its updates, permission requests and file and terminal
+  requests are relayed to the editor, so the person answers every permission
+  prompt. The session is recorded in the project with `runner="witan acp"`
+  and ended when the harness exits or the editor closes it. Needs the new
+  `acp` extra: `uv tool install 'witan-council[acp]'`.
+- `witan.harness.acp_client`, which drives a harness's ACP server as its
+  client: protocol version 1, one session per worktree, multi-turn input, and
+  the session's updates in the same JSONL event log the native adapters write.
+
+### Fixed
+
+- `witan --target <name>` now selects the store for local commands too. The
+  in-process server builds its client from the config when it is first
+  imported, which happens after the launcher reads `--target`, so a command
+  such as `witan --target personal migrate storage` acted on the untargeted
+  store. The launcher now exports the flag as `WITAN_TARGET`, which every
+  later config read in the process sees. `witan setup`'s store-upgrade notes
+  print `witan --target <name> migrate storage` instead of the
+  `WITAN_TARGET=<name>` form.
+- `witan setup` run with `WITAN_TARGET` set (or `--target`) reports the
+  untargeted store's upgrade note again. The untargeted entry it checks
+  resolved through `WITAN_TARGET` to the named target's store, so setup
+  listed that store twice, kept one, and never named the untargeted one.
+
+### Notes
+
+- Clearing an assignee or a repo is not possible from the editor, because
+  `task_update` reads a blank value as "leave alone". The staleness check
+  re-reads the task just before writing, so a write landing in between still
+  wins; closing that gap needs an `if_updated_at` guard on `task_update`.
+
 ## [0.57.0] - 2026-12-08
 
 ### Changed
