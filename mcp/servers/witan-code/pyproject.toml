@@ -338,7 +338,7 @@ test = [
     "pytest>=8",
     "fastmcp-tasks>=4,<5",
     "cryptography",
-    "pygls>=2,<3",
+    "pygls>=3,<4",
     "lsprotocol>=2025.0.0",
 ]
 

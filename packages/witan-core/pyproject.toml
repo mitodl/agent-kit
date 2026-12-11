@@ -57,7 +57,7 @@ sentry = ["sentry-sdk>=3,<4"]
 # witan-code import it without this extra; each has its own `lsp` extra that
 # pulls this one in. lsprotocol is imported directly for the LSP 3.17 types,
 # and pygls 2.x pins the matching release.
-lsp = ["pygls>=2,<3", "lsprotocol>=2025.0.0"]
+lsp = ["pygls>=3,<4", "lsprotocol>=2025.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/mitodl/agent-kit/tree/main/packages/witan-core"
@@ -112,7 +112,7 @@ test = [
     "opentelemetry-sdk>=1.31",
     "opentelemetry-exporter-otlp-proto-http>=1.31",
     "sentry-sdk>=3,<4",
-    "pygls>=2,<3",
+    "pygls>=3,<4",
     "lsprotocol>=2025.0.0",
     "markdown-it-py>=3",
 ]
