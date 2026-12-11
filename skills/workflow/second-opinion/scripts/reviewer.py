@@ -4,7 +4,8 @@
 The second-opinion skill calls this for its plan and code reviews. The reviewer
 comes from ``SECOND_OPINION_REVIEWER`` or ``$XDG_CONFIG_HOME/second-opinion/reviewers``
 (``<caller family> <backend:model>`` per line, ``*`` as the catch-all); nothing
-is shipped as a default.
+is shipped as a default. ``diff`` writes the change to review to a patch file,
+leaving out files whose names suggest secrets.
 
 Exit codes: 0 ok, 1 failure, 2 config or usage error, 3 reviewer session not
 found, 4 an earlier call on the session is still running.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -31,6 +33,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import IO
 
 DEFAULT_TIMEOUT_SECONDS = 30 * 60
 BACKENDS = ("codex", "claude", "pi")
@@ -51,9 +54,21 @@ GONE_MESSAGES = {
     "pi": "No session found matching",
 }
 CLAUDE_TOOLS = ["Read", "Grep", "Glob"]
+# Matched against a file's base name, case-insensitively.
+SECRET_NAMES = (
+    ".env*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*",
+    "id_ed25519*", "credentials*", ".git-credentials", "secrets*", ".netrc",
+    ".npmrc", ".pypirc", ".pgpass", "kubeconfig", "*.tfstate", "*.tfvars",
+)  # fmt: skip
+# Fixed so the repo's config cannot change the patch: paths from the root,
+# renames and copies found, no color, external tool, textconv or submodule
+# contents.
+GIT_DIFF = [
+    "git", "-c", "core.quotePath=false", "diff", "--no-relative", "--no-color",
+    "--no-ext-diff", "--no-textconv", "--submodule=short", "--find-copies",
+]  # fmt: skip
 
 _child: list[subprocess.Popen] = []
-_partial: list[Path] = []
 
 
 class Fail(Exception):
@@ -96,17 +111,16 @@ def model_id(model: str) -> str:
     return re.sub(r"\[[^\]]*\]$", "", bare.strip()).lower()
 
 
-def warn_if_same_model(caller_model: str | None, model: str) -> bool:
+def warn_if_same_model(caller_model: str | None, model: str) -> None:
     """Warn when the reviewer is exactly the main session's model."""
     if not caller_model or model_id(caller_model) != model_id(model):
-        return False
+        return
     print(
         "reviewer.py: warning: the reviewer is the same model as the main "
         f"session ({model_id(model)})",
         file=sys.stderr,
         flush=True,
     )
-    return True
 
 
 def resolve(caller: str) -> tuple[str, str]:
@@ -179,7 +193,7 @@ def restriction_flags(backend: str, model: str, topic_dir: Path) -> list[str]:
             "-p",
             "--model",
             model,
-            # Without --restricted claude 2.1.327 has no Grep or Glob.
+            # Ignores the user's, project's and local settings files.
             "--restricted",
             "--tools",
             ",".join(CLAUDE_TOOLS),
@@ -262,35 +276,38 @@ def issued_session(topic_dir: Path, token: str) -> tuple[str, str]:
 # --- files and lock ----------------------------------------------------------
 
 
-def open_reply(topic_dir: Path) -> Path:
-    """Create the call's partial reply file; doubles as the sandbox check."""
+def prepare_dir(topic_dir: Path, backend: str) -> None:
+    """Make the working directory, or fail if it cannot be written."""
     try:
         (topic_dir / "locks").mkdir(parents=True, exist_ok=True)
-        # The agent may have made it first, with its own umask, and it writes
-        # its debate log here.
+        # The agent may have made it first, with its own umask.
         topic_dir.chmod(0o700)
-        pi_session_dir(topic_dir).mkdir(exist_ok=True)
-        fd, partial = tempfile.mkstemp(
-            dir=topic_dir, prefix=".reply-", suffix=".partial"
-        )
+        if backend == "pi":
+            pi_session_dir(topic_dir).mkdir(exist_ok=True)
+        # A sandbox can refuse the write even when the directory exists.
+        with tempfile.TemporaryFile(dir=topic_dir):
+            pass
     except OSError as exc:
         raise Fail(
             EXIT_FAIL,
             f"cannot write {topic_dir} ({exc.strerror}). In codex, run this call "
             "with escalated permissions; elsewhere check the directory.",
         ) from None
-    os.close(fd)
-    _partial.append(Path(partial))
-    return Path(partial)
 
 
-def finish_reply(partial: Path, reply: str) -> Path:
-    partial.write_text(reply if reply.endswith("\n") else reply + "\n")
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    unique = partial.name[len(".reply-") : -len(".partial")]
-    final = partial.with_name(f"reply-{stamp}-{unique}.md")
-    os.rename(partial, final)
-    return final
+def write_reply(topic_dir: Path, reply: str) -> Path:
+    """Write the reply, renaming it to reply-*.md only once it is whole."""
+    fd, partial = tempfile.mkstemp(dir=topic_dir, prefix=".reply-", suffix=".partial")
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(reply if reply.endswith("\n") else reply + "\n")
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        unique = Path(partial).name[len(".reply-") : -len(".partial")]
+        final = topic_dir / f"reply-{stamp}-{unique}.md"
+        os.rename(partial, final)
+        return final
+    finally:
+        Path(partial).unlink(missing_ok=True)
 
 
 def acquire_lock(path: Path) -> int:
@@ -327,9 +344,6 @@ def _kill(proc: subprocess.Popen) -> None:
 def _on_signal(signum: int, _frame: object) -> None:
     for proc in _child:
         _kill(proc)
-    # os._exit skips review()'s finally, so the partial reply goes here.
-    for partial in _partial:
-        partial.unlink(missing_ok=True)
     sys.stderr.write(f"reviewer.py: stopped by signal {signum}; killed the reviewer\n")
     os._exit(EXIT_FAIL)
 
@@ -397,6 +411,8 @@ def run_child(
         # stdout and still hang.
         proc.wait()
         timer.cancel()
+        # A helper the CLI left running would still hold the session lock.
+        _kill(proc)
         reader.join(5)
     if timed_out.is_set():
         raise Fail(
@@ -417,6 +433,15 @@ def _text_parts(content: object) -> str:
             if isinstance(p, dict) and p.get("type") == "text"
         )
     return ""
+
+
+def _reply_text(value: object) -> str:
+    """The reply field, which must be text."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError(f"the reply is a {type(value).__name__}, not text")
+    return value
 
 
 class Collector:
@@ -459,17 +484,16 @@ class Collector:
                     warn_if_same_model(self.caller_model, ev["model"])
             elif kind == "user" and ev.get("isSynthetic"):
                 # claude continues a reply cut at the output token limit in a
-                # new turn, and its result holds only the last one. Matched on
-                # claude's wording: if that changes, the last piece is
-                # accepted again.
+                # new turn, and its result holds only the last one. Its other
+                # limit notices ask for the whole answer again.
                 text = _text_parts((ev.get("message") or {}).get("content"))
-                if text.startswith("Output token limit hit"):
+                if text.startswith("Output token limit hit. Resume directly"):
                     self.error = (
                         "claude hit its output token limit, so its result holds "
                         "only the last piece of the reply; ask for a shorter reply"
                     )
             elif kind == "result":
-                self.reply = ev.get("result") or ""
+                self.reply = _reply_text(ev.get("result"))
                 if ev.get("is_error"):
                     self.error = self.reply or str(ev.get("subtype"))
         elif self.backend == "codex":
@@ -480,7 +504,7 @@ class Collector:
             elif kind == "item.completed":
                 item = ev.get("item") or {}
                 if item.get("type") == "agent_message":
-                    self.reply = item.get("text") or ""
+                    self.reply = _reply_text(item.get("text"))
             elif kind == "turn.completed":
                 # An `error` before this was a retry codex recovered from
                 # (it reports stream reconnects that way).
@@ -498,8 +522,8 @@ class Collector:
                     if isinstance(msg, dict) and msg.get("role") == "assistant":
                         self.reply = _text_parts(msg.get("content"))
                         self.error = msg.get("errorMessage") or ""
-                        # "length" or "aborted" leaves a cut-off reply.
-                        stop = msg.get("stopReason", "stop")
+                        # Anything but "stop", or no field, is a cut-off reply.
+                        stop = msg.get("stopReason")
                         if not self.error and stop != "stop":
                             self.error = f"pi stopped early (stopReason {stop!r})"
                         break
@@ -519,75 +543,69 @@ def review(
     if not shutil.which(backend):
         raise Fail(EXIT_FAIL, f"{backend} is not installed or not on PATH")
     topic_dir = topic_dir.resolve()
-    partial = open_reply(topic_dir)
-    try:
-        locks = topic_dir / "locks"
-        print(f"reviewer: {backend}:{model}", flush=True)
-        if backend != "claude":  # claude checks the model it resolved, at start
-            warn_if_same_model(caller_model, model)
-        on_session = None
-        if resume_id is not None:
-            # Lock first: a pi start still running may not have written its
-            # session file yet, and that is a busy session, not a gone one.
-            lock_fd = acquire_lock(locks / f"{resume_id}.lock")
-            pi_file = ""
-            if backend == "pi":
-                matches = sorted(pi_session_dir(topic_dir).glob(f"*_{resume_id}.jsonl"))
-                if not matches:
-                    raise Fail(
-                        EXIT_GONE,
-                        f"no pi session {resume_id} in {pi_session_dir(topic_dir)}",
-                    )
-                if len(matches) > 1:
-                    raise Fail(
-                        EXIT_FAIL,
-                        f"more than one pi session file for {resume_id}: {matches}",
-                    )
-                pi_file = str(matches[0])
-            print(f"reviewer-session: {resume_id}", flush=True)
-            argv = resume_argv(backend, model, topic_dir, resume_id, pi_file)
-        elif backend == "codex":
-            # codex names the thread itself; the lock moves to that name once known.
-            start_lock = locks / f"start-{uuid.uuid4()}.lock"
-            lock_fd = acquire_lock(start_lock)
+    prepare_dir(topic_dir, backend)
+    locks = topic_dir / "locks"
+    print(f"reviewer: {backend}:{model}", flush=True)
+    if backend != "claude":  # claude checks the model it resolved, at start
+        warn_if_same_model(caller_model, model)
+    on_session = None
+    if resume_id is not None:
+        # Lock first: a pi start still running may not have written its
+        # session file yet, and that is a busy session, not a gone one.
+        lock_fd = acquire_lock(locks / f"{resume_id}.lock")
+        pi_file = ""
+        if backend == "pi":
+            matches = sorted(pi_session_dir(topic_dir).glob(f"*_{resume_id}.jsonl"))
+            if not matches:
+                raise Fail(
+                    EXIT_GONE,
+                    f"no pi session {resume_id} in {pi_session_dir(topic_dir)}",
+                )
+            if len(matches) > 1:
+                raise Fail(
+                    EXIT_FAIL,
+                    f"more than one pi session file for {resume_id}: {matches}",
+                )
+            pi_file = str(matches[0])
+        print(f"reviewer-session: {resume_id}", flush=True)
+        argv = resume_argv(backend, model, topic_dir, resume_id, pi_file)
+    elif backend == "codex":
+        # codex names the thread itself; the lock moves to that name once known.
+        start_lock = locks / f"start-{uuid.uuid4()}.lock"
+        lock_fd = acquire_lock(start_lock)
 
-            def on_session(thread_id: str) -> None:
-                if not SAFE_ID.match(thread_id):
-                    raise Fail(
-                        EXIT_FAIL, f"codex reported an unusable thread id {thread_id!r}"
-                    )
-                os.rename(start_lock, locks / f"{thread_id}.lock")
-                announce(topic_dir, backend, model, thread_id)
+        def on_session(thread_id: str) -> None:
+            if not SAFE_ID.match(thread_id):
+                raise Fail(
+                    EXIT_FAIL, f"codex reported an unusable thread id {thread_id!r}"
+                )
+            os.rename(start_lock, locks / f"{thread_id}.lock")
+            announce(topic_dir, backend, model, thread_id)
 
-            argv = start_argv(backend, model, topic_dir, "")
-        else:
-            session_id = str(uuid.uuid4())
-            lock_fd = acquire_lock(locks / f"{session_id}.lock")
-            announce(topic_dir, backend, model, session_id)
-            argv = start_argv(backend, model, topic_dir, session_id)
+        argv = start_argv(backend, model, topic_dir, "")
+    else:
+        session_id = str(uuid.uuid4())
+        lock_fd = acquire_lock(locks / f"{session_id}.lock")
+        announce(topic_dir, backend, model, session_id)
+        argv = start_argv(backend, model, topic_dir, session_id)
 
-        collect = Collector(backend, on_session, caller_model)
-        returncode, stderr = run_child(argv, prompt_file, lock_fd, timeout, collect)
-        # `started` is also what proves claude's restriction check ran.
-        if returncode != 0 or collect.error or not collect.reply or not collect.started:
-            if (
-                resume_id is not None
-                and GONE_MESSAGES[backend] in stderr + collect.error
-            ):
-                raise Fail(EXIT_GONE, f"{backend} has no session {resume_id}")
-            lines = stderr.strip().splitlines()
-            detail = collect.error or (lines[-1] if lines else f"exit {returncode}")
-            if returncode == 0 and not collect.error and collect.started:
-                detail = "it finished without a reply"
-            if not collect.started:
-                detail += " (the reviewer never started; is the CLI logged in?)"
-            raise Fail(EXIT_FAIL, f"{backend} reviewer failed: {detail}")
-        final = finish_reply(partial, collect.reply)
-        print(collect.reply.rstrip("\n"))
-        print(f"reviewer-reply: {final}", flush=True)
-        return 0
-    finally:
-        partial.unlink(missing_ok=True)
+    collect = Collector(backend, on_session, caller_model)
+    returncode, stderr = run_child(argv, prompt_file, lock_fd, timeout, collect)
+    # `started` is also what proves claude's restriction check ran.
+    if returncode != 0 or collect.error or not collect.reply or not collect.started:
+        if resume_id is not None and GONE_MESSAGES[backend] in stderr + collect.error:
+            raise Fail(EXIT_GONE, f"{backend} has no session {resume_id}")
+        lines = stderr.strip().splitlines()
+        detail = collect.error or (lines[-1] if lines else f"exit {returncode}")
+        if returncode == 0 and not collect.error and collect.started:
+            detail = "it finished without a reply"
+        if not collect.started:
+            detail += " (the reviewer never started; is the CLI logged in?)"
+        raise Fail(EXIT_FAIL, f"{backend} reviewer failed: {detail}")
+    final = write_reply(topic_dir, collect.reply)
+    print(collect.reply.rstrip("\n"))
+    print(f"reviewer-reply: {final}", flush=True)
+    return 0
 
 
 def show(caller: str, caller_model: str | None = None) -> int:
@@ -605,8 +623,103 @@ def show(caller: str, caller_model: str | None = None) -> int:
     return 0
 
 
+# --- diff --------------------------------------------------------------------
+
+
+def secret_name(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_NAMES)
+
+
+def shown(path: str) -> str:
+    """The path on one line, with control characters escaped."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in path)
+
+
+def run_git(argv: list[str], out: int | IO[bytes] = subprocess.PIPE) -> str:
+    proc = subprocess.run(argv, stdout=out, stderr=subprocess.PIPE, check=False)
+    if proc.returncode != 0:
+        lines = os.fsdecode(proc.stderr).strip().splitlines()
+        detail = lines[-1] if lines else f"exit {proc.returncode}"
+        raise Fail(EXIT_FAIL, f"git failed: {detail}")
+    return os.fsdecode(proc.stdout or b"")
+
+
+def name_groups(limit: list[str]) -> list[list[str]]:
+    """The changed files' names; a rename or copy is one group of two."""
+    listing = run_git([*GIT_DIFF, "--name-status", "-z", *limit])
+    fields = iter(listing.split("\0")[:-1])
+    groups = []
+    for status in fields:
+        names = [next(fields)]
+        if status[0] in "RC":
+            names.append(next(fields))
+        groups.append(names)
+    return groups
+
+
+def write_diff(
+    topic_dir: Path, revs: list[str], paths: list[str], untracked: list[str]
+) -> int:
+    """Write the change to a patch in the directory, leaving out secret files."""
+    for rev in revs:
+        verify = ["git", "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"]
+        if subprocess.run(verify, capture_output=True, check=False).returncode:
+            raise Fail(EXIT_CONFIG, f"not a commit in this repository: {shown(rev)}")
+    if untracked and len(revs) == 2:
+        raise Fail(EXIT_CONFIG, "--untracked needs one revision, not two")
+    files = [os.path.abspath(path) for path in untracked]
+    for path in files:
+        # A symlink's name says nothing about the file the reviewer would open.
+        if not os.path.isfile(path) or os.path.islink(path):
+            raise Fail(EXIT_CONFIG, f"not a regular file: {shown(path)}")
+    topic_dir = topic_dir.resolve()
+    prepare_dir(topic_dir, "")
+
+    # The whole repo, whatever paths were asked for: a rename whose
+    # secret-named side is outside them would show as a plain added file.
+    groups = name_groups([*revs, "--"])
+    # Both names: leaving out one side shows the other as a whole file.
+    leave = {n for names in groups if any(map(secret_name, names)) for n in names}
+    # `:/`: the whole repo, not the current directory. `top`: the names are
+    # from the repo root. `literal`: a `*` or `[` in a name is not a pattern.
+    drop = [f":(top,literal,exclude){name}" for name in sorted(leave)]
+    spec = [*revs, "--", *(paths or [":/"]), *drop]
+    if paths:
+        groups = name_groups([*revs, "--", *paths])
+    in_scope = dict.fromkeys(name for names in groups for name in names)
+
+    patch = "none"
+    if any(name not in leave for name in in_scope):
+        fd, patch = tempfile.mkstemp(dir=topic_dir, prefix="diff-", suffix=".patch")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                run_git([*GIT_DIFF, *spec], out)
+        except BaseException:
+            os.unlink(patch)
+            raise
+    print(f"diff: {shown(patch)}")
+    for name in [*in_scope, *files]:
+        if name in leave or secret_name(name):
+            print(f"left-out: {shown(name)}")
+    for path in files:
+        if not secret_name(path):
+            print(f"untracked: {shown(path)}")
+    return 0
+
+
 def _user_path(value: str) -> Path:
     return Path(value).expanduser()
+
+
+def _timeout(value: str) -> float:
+    seconds = float(value)
+    # Past TIMEOUT_MAX the timer thread dies and nothing stops the reviewer.
+    if not 0 < seconds <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a positive number of seconds"
+        )
+    return seconds
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -617,7 +730,20 @@ def main(argv: list[str] | None = None) -> int:
     p_resume.add_argument(
         "--session", required=True, help="token from reviewer-session:"
     )
-    for p in (p_start, p_resume):
+    p_diff = sub.add_parser(
+        "diff",
+        help="write the change to a patch file in --dir, leaving out secret files",
+        usage="%(prog)s --dir DIR rev [rev] [--untracked PATH]... [-- PATH...]",
+    )
+    p_diff.add_argument("revs", nargs="+", metavar="rev")
+    p_diff.add_argument(
+        "--untracked",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a new file to hand the reviewer by path",
+    )
+    for p in (p_start, p_resume, p_diff):
         # A quoted `~` reaches us unexpanded and would make a `~` directory
         # in the caller's working directory.
         p.add_argument(
@@ -626,8 +752,15 @@ def main(argv: list[str] | None = None) -> int:
             type=_user_path,
             help="the review's working directory",
         )
+    for p in (p_start, p_resume):
         p.add_argument("--prompt-file", required=True, type=_user_path)
-        p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+        p.add_argument(
+            "--timeout",
+            type=_timeout,
+            default=DEFAULT_TIMEOUT_SECONDS,
+            help="seconds before the reviewer is killed (default: %(default)s, "
+            "30 minutes)",
+        )
     p_show = sub.add_parser(
         "show", help="print the reviewer and its argv; runs nothing"
     )
@@ -638,7 +771,15 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(
             "--caller-model", help="the main session's exact model id, for a warning"
         )
+    argv = sys.argv[1:] if argv is None else argv
+    paths: list[str] = []
+    # argparse would take the paths after `--` as more revs.
+    if argv[:1] == ["diff"] and "--" in argv:
+        paths = argv[argv.index("--") + 1 :]
+        argv = argv[: argv.index("--")]
     args = parser.parse_args(argv)
+    if args.command == "diff" and len(args.revs) > 2:
+        p_diff.error("give one or two revisions")
 
     # Replies, the session log and the CLI's own session files hold what was
     # reviewed.
@@ -649,6 +790,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "show":
             return show(args.caller, args.caller_model)
+        if args.command == "diff":
+            return write_diff(args.dir, args.revs, paths, args.untracked)
         if args.command == "start":
             backend, model = resolve(args.caller)
             return review(

@@ -42,8 +42,8 @@ sessions are in `<dir>`.
 
 - **Needs:** `python3` 3.11 or later on Linux or macOS, and the reviewer's CLI
   installed and logged in. The flags the script passes were checked against
-  codex 0.170.0, claude 2.1.327 and pi 1.5.2; an older claude may be refused
-  by the tool check.
+  codex 0.170.0 and pi 1.5.2; an older claude may be refused by the tool
+  check.
 - **Pick the reviewer** in `~/.config/second-opinion/reviewers`
   (`$XDG_CONFIG_HOME/second-opinion/reviewers` if that is set): one
   `<main session's model family> <backend:model>` per line, `*` as the
@@ -66,22 +66,25 @@ sessions are in `<dir>`.
 - **What the reviewer can read:** any file you can, not only this repo, on
   every backend: codex and pi have no switch that limits reads, so claude is
   given the same reach. Whatever it reads goes to that provider. The skill
-  asks it not to open env files or credentials and leaves such files out of
-  the diff by name (see step 1), but nothing enforces either, and a name
-  filter misses a secret pasted into an ordinary file. A codex reviewer can
+  asks it not to open env files or credentials, and `reviewer.py diff`
+  leaves files with such names out of the diff (see step 1). Nothing stops
+  the reviewer opening those files itself, and a name check misses a secret
+  pasted into an ordinary file. A codex reviewer can
   also run commands, in a sandbox with no writes and no network. Those
   commands inherit only codex's core set of environment variables, which
   narrows how many of yours they see but does not keep credentials from the
   reviewer: it can still read token files. On codex 0.170.0 the set was
   `HOME`, `PATH`, `USER`, `SHELL`, `KUBECONFIG`, locale and terminal
   settings, and codex's own.
-- **What a claude reviewer loads:** your installed Claude Code plugins, whose
-  hooks run with your privileges and may add context to the reviewer's
-  prompt. They run outside the script's tool check (see The reviewer), so
-  they can run commands, write files or use the network as you, as they do
-  in your own sessions. On claude 2.1.339 a SessionStart hook in a
-  project's `.claude/settings.json` did not run; whether hooks in your user
-  settings run was not checked.
+- **What a claude reviewer loads:** not the plugins or hooks in your user,
+  project or local settings, because `--restricted` ignores those files.
+  Two things still load. Managed settings apply (per `claude --help`). And
+  a plugin directory named in the `CLAUDE_CODE_PLUGIN_DIRS` environment
+  variable loads and its hooks run (Orca sets that variable in the sessions
+  it starts). Those hooks run with your privileges and may add context to the
+  reviewer's prompt. They run outside the script's tool check (see The
+  reviewer), so they can run commands, write files or use the network as
+  you, as they do in your own sessions.
 - **Check it:** `python3 <skill_dir>/scripts/reviewer.py show --caller <family>`
   prints the reviewer and the exact command, and runs nothing.
 
@@ -135,12 +138,19 @@ python3 <skill_dir>/scripts/reviewer.py show --caller <family> --caller-model <m
   far and the earlier `reply-*.md` files in `<dir>` (the log holds only your
   side), and note in the log that it is a fallback. On `4`, wait a few minutes
   and retry, at most 3 times, then ask the user. On `1` or `2`, stop and show
-  the user the message. Never fall back to reviewing it yourself, or to a
+  the user the message, with one exception: a `1` whose message says
+  `stopped by signal` is a killed call, covered in the next item. The
+  script's own timeout (`did not finish within`) is not: the reviewer had
+  its full time, so stop. Never fall back to reviewing it yourself, or to a
   reviewer the user did not configure, unless the user says so.
-- A call takes minutes. If your shell tool can run a command in the background,
+- A call takes minutes, and the script kills a reviewer still running after
+  30 minutes (`--timeout <seconds>` on `start` or `resume` changes that).
+  If your shell tool can run a command in the background,
   run it that way and wait for it; otherwise use the longest timeout the tool
   allows. Either way, send stdout to a file in `<dir>` so the token and the
-  reply file's name are not lost. If a call is killed anyway: after a
+  reply file's name are not lost. If a call is killed anyway (your tool's
+  timeout or a closed terminal; the script then exits `1` with
+  `stopped by signal`, or leaves no exit code at all): after a
   `resume`, send the prompt again with the same token. After a `start`, take
   the token from the stdout file or `<dir>/reviewer-sessions` if that call
   wrote one, and start a fresh reviewer if it did not (codex logs its token
@@ -180,67 +190,28 @@ python3 <skill_dir>/scripts/reviewer.py show --caller <family> --caller-model <m
 1. **Pin down what is reviewed.** Either files the user names (a plan, spec,
    ADR or notes) or a change. If the material exists only in the
    conversation, write it to a file in `<dir>` first.
-   - Run every `git` command in this step as `git -c core.quotePath=false`.
-     Below, `<diff>` stands for
-     `git -c core.quotePath=false diff --no-relative --no-color --no-ext-diff --no-textconv --submodule=short`;
-     use it for every diff.
-     `quotePath=false` prints a name with non-ASCII characters as it is, so
-     an exclude written from it matches. `--no-relative` keeps the diff on
-     the whole repo, with paths from its root, even when `diff.relative` is
-     set. `--no-color` and `--no-ext-diff`
-     keep a `color.ui=always` setting or an external diff tool (difftastic)
-     from writing something that is not a patch. `--no-textconv` keeps a
-     `diff.<driver>.textconv` setting (sops, git-crypt, ansible-vault) from
-     decrypting a file into the patch. `--submodule=short` keeps a
-     `diff.submodule=diff` setting from putting a submodule's own files,
-     which the name list below does not show, into the patch. git still prints a name in double quotes when
-     it holds a tab, newline, `"` or `\`. You cannot write a reliable exclude
-     for it: if such a file may hold secrets, or you cannot tell, send no
-     diff and tell the user which file stopped you.
-   - For a change, don't count on the reviewer running `git`: write
-     `<diff> <range>`
-     to a new file made with `mktemp "<dir>/diff-XXXXXX"`, and give the shas.
-     `<range>` is `<base>` alone for a branch: its commits plus any
-     uncommitted edits. When the user names them, it is `<commit>^ <commit>`
-     for one commit (for a merge, the parent the user means) and
-     `<left> <right>` for two revisions; when the user asks for committed
-     work only, `<base> HEAD`. With those three, if `git status` shows
-     uncommitted work, say in the report that it was not reviewed. Use the
-     same `<range>` for every command in this step.
-   - For a branch, `<base>` is the merge base, `git merge-base <target> HEAD`,
-     with the default branch as `<target>` if the user named none. Use it
-     even when the user names the target branch: a diff against that branch's
-     tip also shows, reversed, everything that landed there since. Take a
-     commit as given only when the user names one or asks to compare two
-     revisions directly. Say in the report which base you used.
-   - When `<range>` is `<base>` alone, list untracked files by absolute path. Get them with
-     `git ls-files --others --exclude-standard --full-name :/`, which prints
-     paths from the repo root: without `:/` it lists only the current
-     directory, and `git status` shows a new directory as one line.
-   - If the user named paths, the diff and the untracked list cover only
-     those.
-   - **Keep secrets out of the diff.** Asking the reviewer not to open env
-     files does nothing for content already inside the patch. Run
-     `<diff> --name-status <range>` first and pick out env files, credentials
-     and key material: a file named `.env*`, `*.pem`, `*.key`, `*.p12`,
-     `*.pfx`, `id_rsa*`, `id_ed25519*`, `credentials*`, `secrets*`, `.netrc`,
-     `.npmrc`, `.pypirc` or `*.tfstate` in any directory, and anything else
-     that plainly holds secrets. Leave each one out with its own
-     `':(top,literal,exclude)<path as printed>'` pathspec. `top` matters: the
-     paths are printed from the repo root, and without it an exclude written
-     in a subdirectory matches nothing and says nothing. `literal` keeps a
-     `*` or `[` in a file name from being read as a pattern. Don't use the
-     name patterns as pathspecs; most of them miss subdirectories.
-   - **Renames and copies.** An `R` or `C` line in that list names two
-     files, the old and the new. If either name looks secret, leave out
-     both: leaving out only one makes git show the other as a whole added
-     or deleted file. A rename with enough edits shows up as a `D` and an
-     `A` line instead; when a secret-named file is deleted, look at the files
-     added in the same change too.
-   - Check the patch before sending it: `grep '^diff --git' <patch>` must
-     not name a path you left out, and must find at least one line unless
-     you left out every changed file. If you did, send no diff and say so.
-     Leave the same paths out of the untracked list, and tell the user and the reviewer which paths were left out, by
+   - For a change, pick the revisions. A branch is the merge base alone,
+     `git merge-base <target> HEAD` (the default branch if the user named
+     none): its commits plus uncommitted edits. One named commit is
+     `<commit>^ <commit>` (for a merge, the parent the user means), two
+     named revisions are used as given, and committed work only is the merge
+     base and `HEAD`. With these three, uncommitted work is not reviewed: say
+     so in the report. Say which base you used.
+   - From inside the repo, run `python3 <skill_dir>/scripts/reviewer.py diff --dir "<dir>" <rev> [<rev>] [--untracked <path>]... [-- <path>...]`,
+     with any paths the user named after `--`. It leaves out each changed
+     file whose name suggests secrets, and both names of a rename or copy
+     that involves one.
+   - `--untracked`: each new file you created in this session for this
+     change, and no others, and only files under the paths the user named,
+     if any. Don't ask the user about other untracked files.
+   - The command checks names only. If a file it kept plainly holds
+     secrets, such as a copy of a secret-named file or one renamed and
+     heavily edited, send no diff and tell the user which file.
+   - Output: `diff: <file>` is the patch to give the reviewer, with the
+     commit ids of the revisions; on `diff: none`, send no diff and say so. `left-out: <path>` is a
+     file left out; `untracked: <path>` is a new file to name to the
+     reviewer by that path. On a non-zero exit, stop and show the user the
+     message. Tell the user and the reviewer which files were left out, by
      name only.
 2. **First review.** Start a reviewer (`reviewer.py start`). The prompt: read
    the material and the code it touches, plus the repo's `AGENTS.md` or
@@ -284,13 +255,11 @@ python3 <skill_dir>/scripts/reviewer.py show --caller <family> --caller-model <m
    `CHANGES` can never clear.
    If the user asked for the accepted findings to be applied, apply them
    during the debate and give the reviewer the updated file or a fresh diff
-   file each round, made as in step 1 with the same paths left out, so its
-   sign-off covers the result and not only your replies. A `<range>` of
-   two revisions does not show your fixes: diff against its first revision
-   alone instead, and list by absolute path the new files your fixes
-   created (the ones you made, not every untracked file), filtered as in
-   step 1. That diff holds only the review plus your fixes when the review
-   ends at `HEAD` and the tree had no uncommitted edits of its own before
+   file each round, made with `reviewer.py diff` as in step 1, so its
+   sign-off covers the result and not only your replies. Two revisions do not show your fixes: diff against the first
+   alone instead, and pass each new file your fixes created with
+   `--untracked`. That diff holds only the review plus your fixes when the
+   review ends at `HEAD` and the tree had no uncommitted edits of its own before
    you started; if either is not so, ask the user (for a clean worktree,
    say) before applying anything.
 6. **Report.** The reviewer (`backend:model`), the rounds, the findings you
