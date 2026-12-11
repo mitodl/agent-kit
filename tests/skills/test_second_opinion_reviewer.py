@@ -292,11 +292,24 @@ class ReviewerTest(unittest.TestCase):
 
     # --- config ---------------------------------------------------------
 
-    def test_no_config_exits_2_with_example_lines(self) -> None:
-        out = self.run_script("show", "--caller", "claude")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("claude    codex:", out.stderr)
-        self.assertIn("SECOND_OPINION_REVIEWER", out.stderr)
+    def test_no_config_uses_the_default(self) -> None:
+        for caller, expected, flag in [
+            ("claude", "codex", "codex exec --json -c"),
+            ("gpt", "claude:opus", "--model opus"),
+            ("glm", "claude:opus", "--model opus"),
+        ]:
+            with self.subTest(caller=caller):
+                out = self.run_script("show", "--caller", caller)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.splitlines()[0], f"reviewer: {expected}")
+                self.assertIn(flag, out.stdout)
+        # A config file replaces the default, even with no line for the caller.
+        for text in ("gpt codex:gpt-test\n", "# only a comment\n"):
+            with self.subTest(config=text):
+                self.write_config(text)
+                out = self.run_script("show", "--caller", "claude")
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("'claude'", out.stderr)
 
     def test_show_picks_the_reviewer(self) -> None:
         brackets = (
@@ -314,6 +327,9 @@ class ReviewerTest(unittest.TestCase):
                 {"SECOND_OPINION_REVIEWER": "codex:other"},
                 "codex:other",
             ),
+            # Bare codex: codex's own default model.
+            ("claude codex\n", "claude", {}, "codex"),
+            (CONFIG, "glm", {"SECOND_OPINION_REVIEWER": "codex"}, "codex"),
             # Real ids the model-id check must not reject.
             (brackets, "claude", {}, "claude:claude-opus-5-5[1m]"),
             (brackets, "gpt", {}, "pi:openrouter/~anthropic/claude-haiku-latest:high"),
@@ -379,7 +395,7 @@ class ReviewerTest(unittest.TestCase):
     def test_bad_config_lines_exit_2(self) -> None:
         for text in [
             "claude openrouter:x\n",
-            "claude codex\n",
+            "claude claude\n",
             "claude codex:\n",
             "claude pi:no-provider\n",
             "claude codex:a extra\n",
@@ -477,7 +493,7 @@ class ReviewerTest(unittest.TestCase):
     def assert_reply(self, out: subprocess.CompletedProcess, backend: str) -> Path:
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
-        self.assertTrue(lines[0].startswith(f"reviewer: {backend}:"), lines)
+        self.assertTrue(lines[0].startswith(f"reviewer: {backend}"), lines)
         self.assertTrue(lines[1].startswith("reviewer-session: "), lines)
         self.assertIn(f"LGTM from {backend}", lines)
         self.assertTrue(lines[-1].startswith("reviewer-reply: "), lines)
@@ -517,6 +533,16 @@ class ReviewerTest(unittest.TestCase):
         self.assertEqual(resume_call["argv"][:2], ["exec", "resume"])
         self.assertEqual(resume_call["argv"][-2:], [tid, "-"])
         self.assertEqual(_flag(resume_call["argv"], "-m"), "gpt-test")
+
+    def test_bare_codex_passes_no_model_and_resumes(self) -> None:
+        first = self.start(SECOND_OPINION_REVIEWER="codex")
+        self.assert_reply(first, "codex")
+        self.assertEqual(first.stdout.splitlines()[0], "reviewer: codex")
+        self.assert_reply(self.resume(self.token_of(first.stdout)), "codex")
+        calls = self.calls("codex")
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertNotIn("-m", call["argv"])
 
     def test_pi_start_then_resume_by_file(self) -> None:
         env = {"SECOND_OPINION_REVIEWER": "pi:prov/model-test"}

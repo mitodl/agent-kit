@@ -8,7 +8,8 @@ description: >
   explicitly asks for a second opinion, a cross-model or cross-provider review,
   or types `/second-opinion`, never for an ordinary "review this" request:
   whatever the reviewer reads goes to its model provider. The reviewer runs
-  through `scripts/reviewer.py` (codex, claude or pi CLI, chosen per user in
+  through `scripts/reviewer.py` (codex, claude or pi CLI; codex for a Claude
+  session and claude otherwise, unless the user picks another in
   `~/.config/second-opinion/reviewers`). Reports by default; changes the
   reviewed file or code only when asked.
 license: BSD-3-Clause
@@ -44,11 +45,16 @@ sessions are in `<dir>`.
   installed and logged in. The flags the script passes were checked against
   codex 0.170.0 and pi 1.5.2; an older claude may be refused by the tool
   check.
-- **Pick the reviewer** in `~/.config/second-opinion/reviewers`
-  (`$XDG_CONFIG_HOME/second-opinion/reviewers` if that is set): one
+- **The default reviewer**, with no config file: codex on its own default
+  model for a Claude session, and `claude:opus` (claude's latest Opus) for
+  any other.
+- **Pick another** in `~/.config/second-opinion/reviewers`
+  (`$XDG_CONFIG_HOME/second-opinion/reviewers` if that is set). The file
+  replaces the default: one
   `<main session's model family> <backend:model>` per line, `*` as the
-  catch-all, `#` for comments. The backend is `codex`, `claude` or `pi`; a pi
-  reviewer is `pi:<provider>/<model>`.
+  catch-all, `#` for comments. The backend is `codex`, `claude` or `pi`; a
+  pi reviewer is `pi:<provider>/<model>`, and a bare `codex` is codex's own
+  default model.
 
   ```text
   claude    codex:<openai model>
@@ -94,7 +100,7 @@ sessions are in `<dir>`.
 `SKILL.md` was loaded from). Below, `<skill_dir>` is that directory: write its
 literal absolute path in each command, since a shell variable does not survive
 between tool calls. Run the script with `python3`. It picks the reviewer from
-the user's config (see Setup) and runs it read-only with no MCP servers.
+the user's config, or the default (see Setup), and runs it read-only with no MCP servers.
 
 ```bash
 python3 <skill_dir>/scripts/reviewer.py start --caller <family> --caller-model <model id> --dir "<dir>" --prompt-file <file>
@@ -142,7 +148,7 @@ python3 <skill_dir>/scripts/reviewer.py show --caller <family> --caller-model <m
   `stopped by signal` is a killed call, covered in the next item. The
   script's own timeout (`did not finish within`) is not: the reviewer had
   its full time, so stop. Never fall back to reviewing it yourself, or to a
-  reviewer the user did not configure, unless the user says so.
+  reviewer other than the one the script picked, unless the user says so.
 - A call takes minutes, and the script kills a reviewer still running after
   30 minutes (`--timeout <seconds>` on `start` or `resume` changes that).
   If your shell tool can run a command in the background,

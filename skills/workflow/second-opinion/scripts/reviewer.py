@@ -3,8 +3,8 @@
 
 The second-opinion skill calls this for its plan and code reviews. The reviewer
 comes from ``SECOND_OPINION_REVIEWER`` or ``$XDG_CONFIG_HOME/second-opinion/reviewers``
-(``<caller family> <backend:model>`` per line, ``*`` as the catch-all); nothing
-is shipped as a default. ``diff`` writes the change to review to a patch file,
+(``<caller family> <backend:model>`` per line, ``*`` as the catch-all), else
+``DEFAULT_REVIEWERS``. ``diff`` writes the change to review to a patch file,
 leaving out files whose names suggest secrets.
 
 Exit codes: 0 ok, 1 failure, 2 config or usage error, 3 reviewer session not
@@ -42,11 +42,9 @@ EXIT_FAIL, EXIT_CONFIG, EXIT_GONE, EXIT_BUSY = 1, 2, 3, 4
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 # Also an argument: no leading `-`, here or after a pi provider's `/`.
 SAFE_MODEL = re.compile(r"(?!.*/-)[A-Za-z0-9][A-Za-z0-9._:/~@+\[\]-]*\Z")
-EXAMPLE_CONFIG = """\
-# main session's model family   reviewer as <backend:model>
-claude    codex:gpt-6.1-sol
-gpt       claude:claude-opus-5-5
-*         claude:claude-opus-5-5"""
+# With no config: bare `codex` is codex's own default model, `opus` claude's
+# alias for its latest Opus, so neither goes stale.
+DEFAULT_REVIEWERS = {"claude": "codex", "*": "claude:opus"}
 # What each CLI prints when asked to resume a session it does not have.
 GONE_MESSAGES = {
     "claude": "No conversation found with session ID",
@@ -86,6 +84,8 @@ def config_path() -> Path:
 
 
 def parse_value(value: str, where: str) -> tuple[str, str]:
+    if value == "codex":
+        return "codex", ""
     backend, sep, model = value.partition(":")
     if not sep or backend not in BACKENDS or not model:
         raise Fail(
@@ -111,6 +111,10 @@ def model_id(model: str) -> str:
     return re.sub(r"\[[^\]]*\]$", "", bare.strip()).lower()
 
 
+def reviewer_name(backend: str, model: str) -> str:
+    return f"{backend}:{model}" if model else backend
+
+
 def warn_if_same_model(caller_model: str | None, model: str) -> None:
     """Warn when the reviewer is exactly the main session's model."""
     if not caller_model or model_id(caller_model) != model_id(model):
@@ -128,12 +132,10 @@ def resolve(caller: str) -> tuple[str, str]:
     if env:
         return parse_value(env, "SECOND_OPINION_REVIEWER")
     path = config_path()
+    caller = caller.strip().lower()
     if not path.is_file():
-        raise Fail(
-            EXIT_CONFIG,
-            f"no reviewer configured. Create {path} with lines like:\n\n"
-            f"{EXAMPLE_CONFIG}\n\nor set SECOND_OPINION_REVIEWER=<backend:model>.",
-        )
+        value = DEFAULT_REVIEWERS.get(caller, DEFAULT_REVIEWERS["*"])
+        return parse_value(value, "DEFAULT_REVIEWERS")
     table: dict[str, str] = {}
     for n, raw in enumerate(path.read_text().splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
@@ -150,13 +152,12 @@ def resolve(caller: str) -> tuple[str, str]:
             raise Fail(EXIT_CONFIG, f"{path}:{n}: a second line for {family!r}")
         parse_value(value, f"{path}:{n}")
         table[family] = value
-    family = caller.strip().lower()
-    value = table.get(family) or table.get("*")
+    value = table.get(caller) or table.get("*")
     if not value:
         raise Fail(
             EXIT_CONFIG,
-            f"{path} has no line for model family {family!r} and no '*' line. "
-            f"Add one, for example:\n\n{family}    <backend:model>",
+            f"{path} has no line for model family {caller!r} and no '*' line. "
+            f"Add one, for example:\n\n{caller}    <backend:model>",
         )
     return parse_value(value, str(path))
 
@@ -173,8 +174,7 @@ def restriction_flags(backend: str, model: str, topic_dir: Path) -> list[str]:
     if backend == "codex":
         return [
             "--json",
-            "-m",
-            model,
+            *(["-m", model] if model else []),
             # `codex exec resume` has no -s, so the sandbox is set by config.
             "-c",
             'sandbox_mode="read-only"',
@@ -328,7 +328,7 @@ def announce(topic_dir: Path, backend: str, model: str, token: str) -> None:
     print(f"reviewer-session: {token}", flush=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(topic_dir / "reviewer-sessions", "a") as log:
-        log.write(f"{stamp} {backend}:{model} {token}\n")
+        log.write(f"{stamp} {reviewer_name(backend, model)} {token}\n")
 
 
 # --- running -----------------------------------------------------------------
@@ -541,11 +541,15 @@ def review(
     if not prompt_file.is_file():
         raise Fail(EXIT_CONFIG, f"prompt file not found: {prompt_file}")
     if not shutil.which(backend):
-        raise Fail(EXIT_FAIL, f"{backend} is not installed or not on PATH")
+        raise Fail(
+            EXIT_FAIL,
+            f"{backend} is not installed or not on PATH: install it, or pick "
+            f"another reviewer in {config_path()}",
+        )
     topic_dir = topic_dir.resolve()
     prepare_dir(topic_dir, backend)
     locks = topic_dir / "locks"
-    print(f"reviewer: {backend}:{model}", flush=True)
+    print(f"reviewer: {reviewer_name(backend, model)}", flush=True)
     if backend != "claude":  # claude checks the model it resolved, at start
         warn_if_same_model(caller_model, model)
     on_session = None
@@ -614,7 +618,7 @@ def show(caller: str, caller_model: str | None = None) -> int:
     topic = Path("<dir>")
     sid = "<thread_id>" if backend == "codex" else "<uuid>"
     pi_file = "<dir>/pi-sessions/<file for uuid>.jsonl"
-    print(f"reviewer: {backend}:{model}")
+    print(f"reviewer: {reviewer_name(backend, model)}")
     for label, argv in (
         ("start:  ", start_argv(backend, model, topic, sid)),
         ("resume: ", resume_argv(backend, model, topic, sid, pi_file)),
