@@ -674,6 +674,54 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
 
 
 @requires_stack
+def test_delete_view_complete_makes_a_finished_view_read_as_lost(tmp_path, monkeypatch):
+    """The mutation a branch write's purge will run first, shipped a release
+    ahead of that purge: run on a view that finished a write, it removes the
+    view's row, so `view_lost` sends the next run through the whole checkout
+    if the load after the purge then fails."""
+    import functools
+
+    from witan_code import bridge, indexer
+    from witan_code import config as cfg_module
+    from witan_code import identity as identity_module
+    from witan_code import repo as repo_module
+    from witan_code.graph import OmnigraphClient
+
+    monkeypatch.setenv("WITAN_REPO", REPO)
+    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+    cfg = cfg_module.load()
+    bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
+
+    base = _git_repo(tmp_path / "r")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+    indexer.index_path(base, config=cfg)
+    _git(base, "checkout", "-q", "-b", "feature/done")
+    (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+    indexer.index_path(base, config=cfg)
+    (view,) = [
+        b
+        for b in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
+        if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_done")
+    ]
+    client = OmnigraphClient(bridge_store, cfg.queries_dir, branch=view)
+    # As index_paths asks it.
+    lost = functools.partial(
+        bridge.view_lost,
+        cfg,
+        REPO,
+        branch=repo_module.store_branch(base),
+        actor=identity_module.actor_id(),
+    )
+    assert client.read("bridge.gq", "view_complete", {"slug": view})
+    assert not lost()
+
+    client.change("bridge.gq", "delete_view_complete", {"slug": view})
+
+    assert client.read("bridge.gq", "view_complete", {"slug": view}) == []
+    assert lost()
+
+
+@requires_stack
 @pytest.mark.parametrize("early_migration", ["succeeds", "fails"])
 def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
     tmp_path, monkeypatch, early_migration

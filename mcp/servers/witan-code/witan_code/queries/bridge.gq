@@ -342,3 +342,11 @@ query view_complete($slug: String) {
     }
     return { $v.slug }
 }
+
+// For a branch write's purge to run first, so a view whose later load fails
+// after the purge commits reads as lost instead of complete. It ships a
+// release ahead of the purge that calls it, because a served client runs the
+// server's copy of this file.
+query delete_view_complete($slug: String) {
+    delete ViewComplete where slug = $slug
+}
