@@ -111,10 +111,12 @@ witan — agent memory, planning, and collaboration graph.
     - [`whoami`](#witan-code-whoami)
 - [`serve`](#witan-serve)
 - [`lsp`](#witan-lsp)
+- [`acp`](#witan-acp)
 - [`run`](#witan-run)
 
 **Commands**:
 
+* [`acp`](#witan-acp): Run witan's ACP agent on stdio, for an editor's agent panel to start.
 * [`cleanup`](#witan-cleanup): Remove old Lance versions to reclaim disk (**destructive**).
 * [`code`](#witan-code): witan-code — tree-sitter code graph + cross-repo bridge.
 * [`graph`](#witan-graph): Visualize the workflow project and task dependency graph.
@@ -2449,6 +2451,41 @@ server. Needs the ``lsp`` extra: ``uv tool install 'witan-council[lsp]'``.
     tasks`, `witan memory` and `witan code index` included, none of which
     could be pointed at one before. Overrides auto-detection by checkout
     path and repo org. Env: WITAN_TARGET. *[env: WITAN_TARGET]*
+
+## witan acp
+
+```console
+witan acp [OPTIONS]
+```
+
+Run witan's ACP agent on stdio, for an editor's agent panel to start.
+
+In a session, ``/task tk-…`` claims a task and starts the agent on it,
+``/project wp-…`` starts it on a project's ready tasks, and ``/ready``
+lists what is ready in the session's folder. The agent is the harness's own
+ACP server (``opencode acp``, ``kilo acp``, ``copilot --acp``,
+``claude-agent-acp``), and every permission request it makes goes to the
+editor. ``--target`` and ``WITAN_TARGET`` route every session; otherwise
+each session's folder is matched as the CLI matches a checkout. Needs the
+``acp`` extra: ``uv tool install 'witan-council[acp]'``.
+
+**Parameters**:
+
+* `--output-format CHOICE`: txt | json | toml | yaml.
+    Applies to tasks, task <slug>, projects, project status, project
+    tasks, session list, memory, memory import, traces, scan, target list,
+    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+* `--target STR`: Which deployment to talk to.
+    Names a [targets.<name>] block, and applies to every command — `witan
+    tasks`, `witan memory` and `witan code index` included, none of which
+    could be pointed at one before. Overrides auto-detection by checkout
+    path and repo org. Env: WITAN_TARGET. *[env: WITAN_TARGET]*
+* `--agent STR`: Harness to start (opencode, kilo, copilot, claude). Overrides
+    WITAN_AGENT and the target/config-file default.
+* `--model STR`: Model to select in the harness's model option once it starts, if it
+    offers one by that id; the panel can change it after that.
+* `--agent-command STR`: The harness's ACP server command, for one witan does not know, e.g.
+    ``"gemini --experimental-acp"``.
 
 ## witan run
 

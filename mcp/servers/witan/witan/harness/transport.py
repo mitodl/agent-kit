@@ -36,9 +36,15 @@ STDERR_TAIL_LINES = 50
 UNPARSED_LINE_CHARS = 2000
 
 
-def agent_environ(env: Mapping[str, str], unset_env: Sequence[str]) -> dict[str, str]:
-    """This process's environment with ``unset_env`` removed and ``env`` set over it."""
-    return {k: v for k, v in os.environ.items() if k not in unset_env} | dict(env)
+def agent_environ(
+    env: Mapping[str, str],
+    unset_env: Sequence[str],
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """``base`` (this process's environment by default) with ``unset_env``
+    removed and ``env`` set over it."""
+    base = os.environ if base is None else base
+    return {k: v for k, v in base.items() if k not in unset_env} | dict(env)
 
 
 def this_host() -> str:
