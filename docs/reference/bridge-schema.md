@@ -145,15 +145,16 @@ known_provider_package confidence heuristic.
 
 ### `ViewComplete`
 
-One row per branch view, keyed by the view's name, to be written last in the
-load that carries a branch write's bindings. Bridge main never holds one, so
-a view forked from main again starts without it and gains it only once a
-write on it has landed whole. A view without its row is to be treated as
-lost: on a served graph a user cannot delete a view whose write failed, and
-this row is how the next run tells it from a finished one. Only
-`view_complete` in bridge.gq reads it. Nothing writes it yet: like
-ExternalUse, the schema ships a release ahead of its writer, because a load
-carrying a type the code-bridge graph lacks fails the whole bridge write.
+One row per branch view, keyed by the view's name, written last in the load
+that carries a branch write's bindings (bridge.write_bindings). Bridge main
+never holds one, so a view forked from main again starts without it and
+gains it only once a write on it has landed whole. The indexer treats a view
+without its row as lost and re-parses the whole checkout (bridge.view_lost):
+on a served graph a user cannot delete a view whose write failed, and this
+row is how the next run tells it from a finished one. Nothing deletes it, so
+it says that some write on the view finished, not that the last one did: a
+later failed load on a view that already holds it is not detected. Only
+`view_complete` in bridge.gq reads it.
 
 | Field | Type | Notes |
 | --- | --- | --- |

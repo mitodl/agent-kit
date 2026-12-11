@@ -605,8 +605,8 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
     main's bindings for this repo. The repo's own view is healthy, so its
     hashes skip `client.ts` as unchanged; the run must re-parse it anyway, or
     the view keeps main's endpoint for it on every later run too. A run that
-    deletes a half-made view and then fails to write leaves the next run the
-    same answer."""
+    deletes a half-made view and then fails to write leaves a view without its
+    `ViewComplete` row, which gives the next run the same answer."""
     from witan_code import config as cfg_module
     from witan_code import indexer
     from witan_code.graph import OmnigraphClient
@@ -663,9 +663,8 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
             m.setattr(OmnigraphClient, "load", load)
             stats = indexer.index_path(base, config=cfg)
         assert stats.bridge_failed
-        assert (
-            view not in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
-        )
+        # Forked again but never finished: present, without its ViewComplete.
+        assert view in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
 
     indexer.index_path(base, config=cfg)
 
@@ -681,12 +680,13 @@ def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
 ):
     """Taking a new bridge node drops the local bridge's views. Run in
     `write_bindings`, that drop came after the repo view's hashes had skipped
-    the unchanged `client.ts`, so the bridge view re-forked from main held
-    main's endpoint for it. The first run after the upgrade here is an edit
-    hook batch naming only `util.ts`: the code view it keeps has to send it
-    through the whole checkout, or `client.ts` is never parsed again. When
-    the migration before the hash read fails, the one in `write_bindings` can
-    still drop the views, so that run has to re-parse everything too."""
+    the unchanged `client.ts`, so the bridge view re-forked from main was
+    marked complete holding main's endpoint for it. The first run after the
+    upgrade here is an edit hook batch naming only `util.ts`: the code view it
+    keeps has to send it through the whole checkout, or `client.ts` is never
+    parsed again. When the migration before the hash read fails, the one in
+    `write_bindings` can still drop the views, so that run has to re-parse
+    everything too."""
     import dataclasses
 
     from witan_code import bridge, indexer
@@ -702,13 +702,22 @@ def test_the_first_branch_run_after_a_bridge_schema_change_keeps_its_bindings(
     )
     old_cfg = dataclasses.replace(cfg, bridge_schema_file=old_schema)
 
+    real_load = OmnigraphClient.load
+
+    def load_without_view_complete(self, records, *args, **kwargs):
+        # The writer from before the node, which never sent the row.
+        records = [r for r in records if r.get("type") != "ViewComplete"]
+        return real_load(self, records, *args, **kwargs)
+
     base = _git_repo(tmp_path / "r")
     (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
     (base / "util.ts").write_text("export const n = 1;\n")
-    indexer.index_path(base, config=old_cfg)
-    _git(base, "checkout", "-q", "-b", "feature/upgrade")
-    (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
-    indexer.index_path(base, config=old_cfg)
+    with monkeypatch.context() as m:
+        m.setattr(OmnigraphClient, "load", load_without_view_complete)
+        indexer.index_path(base, config=old_cfg)
+        _git(base, "checkout", "-q", "-b", "feature/upgrade")
+        (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+        indexer.index_path(base, config=old_cfg)
 
     if early_migration == "fails":
         real_ensure = bridge.ensure_bridge_store

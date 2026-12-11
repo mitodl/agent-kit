@@ -294,6 +294,18 @@ def write_bindings(
     # Deduped apart from the bindings: two uses of one name on one line share
     # a slug, and a load carrying a slug twice is refused whole.
     records.extend(_dedupe([_external_use_record(u, repo) for u in external_uses]))
+    if bridge_branch:
+        # Last, so it lands in the load's last batch: a view holds it only
+        # once every record above has landed (`view_lost`). That holds only
+        # while this load is all nodes, because `chunk_records` moves every
+        # node ahead of every edge: an edge record here would put this row in
+        # an earlier batch than the edges after it.
+        records.append(
+            {
+                "type": "ViewComplete",
+                "data": {"slug": bridge_branch, "indexed_at": now_iso()},
+            }
+        )
     client.load(records, mode="merge")
     return n_bindings
 
@@ -301,8 +313,9 @@ def write_bindings(
 def view_lost(
     cfg: cfg_module.Config, repo: str, *, branch: str | None, actor: str | None
 ) -> bool:
-    """Whether ``repo``'s bridge view for ``branch`` is missing, or was left
-    half made and has just been deleted.
+    """Whether ``repo``'s bridge view for ``branch`` is missing, lacks the
+    ``ViewComplete`` row a finished write leaves, or was left half made and
+    has just been deleted.
 
     For :func:`witan_code.indexer.index_paths`, BEFORE its content-hash skip
     and only when the repo's own view already existed. That skip trusts the
@@ -312,14 +325,27 @@ def view_lost(
     those files instead, and every later run would skip them again. ``True``
     means the run has to re-parse the whole checkout.
 
+    A view forked again whose write then failed is present and healthy but
+    still holds main's rows. :func:`write_bindings` writes the view's
+    ``ViewComplete`` row last in its load, and bridge main never holds one,
+    so such a view lacks it and the next run is full too. That is the only
+    sign on a served graph, where users cannot delete a view.
+
+    The row says that some write on the view finished, not that the last one
+    did: nothing deletes it. So a view that already holds it and then has a
+    run whose purge commits and whose load fails still reads as complete, and
+    the next run skips the purged files. That case is not covered yet.
+
     The answer comes from the view's state, not from this run, so a run that
     dies before :func:`write_bindings` leaves the next one the same answer.
     That is why a half-made view is only deleted here, under the store's
     write lock after a second read still finds it so, and not created again.
     Only a store with no server in front of it can delete; on a served graph
-    the index fails in :func:`write_bindings` until the reaper deletes the
-    view, and the next run finds it missing. Best effort like the rest of the
-    bridge: a failure here is logged and reads as ``False``.
+    the read fails, this answers ``False``, and the index fails in
+    :func:`write_bindings` until the reaper deletes the view and the next run
+    finds it missing. Best effort like the rest of the bridge: a failure here
+    is logged and reads as ``False``, which is also the answer from a graph
+    whose schema predates ``ViewComplete``.
     """
     store = bridge_store(cfg)
     # A served store's `exists` is a listing too, and one that fails is caught.
@@ -329,18 +355,14 @@ def view_lost(
     try:
         if client.branch not in client.list_branches():
             return True
-        if client.is_remote:
-            return False
         try:
-            client.read("bridge.gq", "all_package_maps", {})
-            return False
+            return not _view_complete(client)
         except OmnigraphError as exc:
-            if not is_torn_branch(exc):
+            if client.is_remote or not is_torn_branch(exc):
                 raise
         with client.hold_write_lock():
             try:
-                client.read("bridge.gq", "all_package_maps", {})
-                return False
+                return not _view_complete(client)
             except OmnigraphError as exc:
                 if not is_torn_branch(exc):
                     raise
@@ -356,35 +378,17 @@ def view_lost(
     return True
 
 
-def drop_view(
-    cfg: cfg_module.Config, repo: str, *, branch: str | None, actor: str | None
-) -> None:
-    """Delete ``repo``'s bridge view for ``branch`` after a run that
-    :func:`view_lost` forced failed to write it, so the next run is forced
-    too. Only a store with no server in front of it; on a served graph the
-    view stays until the reaper retires it. Best effort, logged on failure.
-    """
-    store = bridge_store(cfg)
-    if branch is None or store.is_remote:
-        return
-    client = store.client(cfg, branch=views.bridge_view(branch, repo, actor=actor))
-    try:
-        with client.hold_write_lock():
-            if client.branch in client.list_branches():
-                client.delete_branch(client.branch)
-    except Exception:  # bridge is best-effort, never fatal
-        logger.warning("witan.code.bridge.view_drop_failed", exc_info=True)
-
-
 def migrate_local(cfg: cfg_module.Config) -> bool:
     """Bring an existing local bridge store up to the shipped schema.
 
     For :func:`witan_code.indexer.index_paths`, BEFORE it reads the repo
     view's hashes. :func:`write_bindings` migrates the store too, but there
     the migration can drop the bridge views after the run has skipped the
-    files those hashes match, and the bridge view re-forked from bridge main
-    would then hold main's rows for them. Run first, :func:`view_lost` finds
-    the view missing and the run re-parses the whole checkout.
+    files those hashes match, and the view re-forked from bridge main would
+    then be marked complete holding main's rows for them. Run first,
+    :func:`view_lost` finds the view missing and the run re-parses the whole
+    checkout. :func:`view_lost` also needs the schema: on a store without
+    ``ViewComplete`` its read fails and answers ``False``.
 
     Best effort like the rest of the bridge, so a failure is logged rather
     than raised. ``False`` means it failed, and the run has to re-parse the
@@ -403,6 +407,11 @@ def migrate_local(cfg: cfg_module.Config) -> bool:
         logger.warning("witan.code.bridge.migrate_failed", exc_info=True)
         return False
     return True
+
+
+def _view_complete(client: OmnigraphClient) -> bool:
+    """Whether ``client``'s view holds its ``ViewComplete`` row."""
+    return bool(client.read("bridge.gq", "view_complete", {"slug": client.branch}))
 
 
 def _stored_use_files(client: OmnigraphClient, repo: str) -> set[str] | None:

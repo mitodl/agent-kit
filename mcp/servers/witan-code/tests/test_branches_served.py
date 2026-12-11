@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from testsupport.checkout import git
 from testsupport.omnigraph_server import (
     omnigraph_server_bin,  # noqa: F401 (a fixture)
     requires_omnigraph_server,
@@ -23,8 +24,10 @@ from testsupport.omnigraph_server import (
 )
 
 from witan_code import config as cfg_module
+from witan_code import indexer, views
 from witan_code.graph import OmnigraphClient
 from witan_core import omnigraph as og
+from witan_core.graph_ids import BRIDGE_GRAPH_ID, code_graph_id
 
 pytestmark = requires_omnigraph_server
 
@@ -160,3 +163,84 @@ def test_a_duplicate_create_is_refused_by_its_code_and_ensure_branch_rides_it(
     monkeypatch.setattr(loser, "list_branches", list_branches)
     loser.ensure_branch()
     assert len(listings) == 2
+
+
+BRIDGE_REPO = "https://github.com/test/served-bridge"
+
+
+def test_a_bridge_view_whose_load_failed_after_it_was_forked_again_forces_a_full_run(
+    tmp_path,
+    monkeypatch,
+    logged_in_actor,
+    omnigraph_server_bin,  # noqa: F811
+):
+    """A user cannot delete a bridge view on a served graph, so a run that
+    forks a reaped view from bridge main again and then fails its load leaves
+    the view in place, holding main's rows less whatever the purge took. The
+    next run has to re-parse every file anyway, or `client.ts`, unchanged
+    since the branch run, keeps no branch endpoint on the view from then on."""
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    with serve(
+        srv,
+        cfg_module._SCHEMA_FILE,
+        code_graph_id(BRIDGE_REPO),
+        omnigraph_server_bin,
+        more_graphs={BRIDGE_GRAPH_ID: cfg_module._BRIDGE_SCHEMA_FILE},
+    ) as url:
+        monkeypatch.setenv("WITAN_REPO", BRIDGE_REPO)
+        monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+        monkeypatch.setenv("WITAN_CODE_SERVER", url)
+        actor = logged_in_actor()
+
+        base = tmp_path / "r"
+        base.mkdir()
+        git(base, "init", "-q", "-b", "main")
+        (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
+        (base / "svc.py").write_text("def handler():\n    return 1\n")
+        git(base, "add", ".")
+        git(base, "commit", "-qm", "i")
+        monkeypatch.setenv("WITAN_CODE_INDEX_ROLE", "ci")
+        indexer.index_path(base, config=cfg_module.load())
+
+        monkeypatch.setenv("WITAN_CODE_INDEX_ROLE", "client")
+        cfg = cfg_module.load()
+        git(base, "checkout", "-q", "-b", "feature/x")
+        (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
+        indexer.index_path(base, config=cfg)
+
+        view = views.bridge_view("feature_x", BRIDGE_REPO, actor=actor)
+        main = OmnigraphClient(url, cfg.queries_dir, graph_id=BRIDGE_GRAPH_ID)
+        on_view = OmnigraphClient(
+            url, cfg.queries_dir, branch=view, graph_id=BRIDGE_GRAPH_ID
+        )
+
+        def endpoints():
+            rows = on_view.read("bridge.gq", "all_bindings", {})
+            return {r["key_norm"] for r in rows if r["file"] == "client.ts"}
+
+        assert any("on-branch" in k for k in endpoints())
+
+        main.delete_branch(view)  # as the reaper does
+        real_load = OmnigraphClient.load
+
+        def load(self, *args, **kwargs):
+            if self.graph_id == BRIDGE_GRAPH_ID and self.branch == view:
+                raise RuntimeError("bridge load failed")
+            return real_load(self, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(OmnigraphClient, "load", load)
+            stats = indexer.index_path(base, config=cfg)
+        assert stats.bridge_failed
+        assert view in main.list_branches(), "forked again, then its load failed"
+        # The purge landed and the load did not.
+        assert not any("on-branch" in k for k in endpoints())
+
+        stats = indexer.index_path(base, config=cfg)
+
+        assert not stats.bridge_failed
+        assert (stats.scanned, stats.indexed, stats.skipped) == (2, 2, 0)
+        assert any("on-branch" in k for k in endpoints())
+        assert not any("on-main" in k for k in endpoints())
+        assert not list((tmp_path / "code").glob("**/*.omni")), "wrote a local store"
