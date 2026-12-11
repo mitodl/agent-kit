@@ -327,7 +327,7 @@ changelog package:
 bump package part:
     #!/usr/bin/env bash
     set -euo pipefail
-    BUMP_TOOL="bump-my-version@1.8.4"   # keep in step with AGENTS.md
+    BUMP_TOOL="bump-my-version@1.8.7"   # keep in step with AGENTS.md
     SCRIV_TOOL="scriv@1.8.2"            # keep in step with AGENTS.md
     case "{{ package }}" in
         witan-core)       dir=packages/witan-core ;;
