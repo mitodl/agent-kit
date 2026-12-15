@@ -45,10 +45,11 @@ Text that must be **absent** is optional. Use it only when two states in the set
 
 Stop at the first hit:
 
-1. **Ingress hostnames** — for a k3d/Tilt or Kubernetes stack, check the `Tiltfile`, ingress YAML, or `kubectl -n <ns> get ingress`. These route through the gateway that holds the session.
-2. **`.env` / `.env.local`** — `grep -E "(BASE_URL|SITE_URL|APP_URL)" .env .env.local 2>/dev/null`
-3. **`docker-compose.yml`** — use the gateway port (`APISIX_PORT`, often `9080`), never the raw app port, or the session cookie isn't presented.
-4. **Probe** — `for port in 9080 3000 5173 8000 8013; do curl -s -o /dev/null -w "%{http_code} localhost:$port\n" --max-time 1 "http://localhost:$port/"; done`
+1. **A mit-learn worktree served in an ol-infrastructure local-dev slot** — the slot's `https://wtN.learn.<root>`, which `local-dev/scripts/frontend-slot.py list` names for this worktree. `learn.<root>` serves the main checkout, not the worktree; the `ol-local-dev` skill covers serving one.
+2. **Ingress hostnames** — for a k3d/Tilt or Kubernetes stack, check the `Tiltfile`, ingress YAML, or `kubectl -n <ns> get ingress`. These route through the gateway that holds the session.
+3. **`.env` / `.env.local`** — `grep -E "(BASE_URL|SITE_URL|APP_URL)" .env .env.local 2>/dev/null`
+4. **`docker-compose.yml`** — use the gateway port (`APISIX_PORT`, often `9080`), never the raw app port, or the session cookie isn't presented.
+5. **Probe** — `for port in 9080 3000 5173 8000 8013; do curl -s -o /dev/null -w "%{http_code} localhost:$port\n" --max-time 1 "http://localhost:$port/"; done`
 
 Confirm it answers (`curl -sk -o /dev/null -w "%{http_code}\n" "<base_url>/"`), and note the `login_url`: where the app's own **Log in** link goes. That is often `<base_url>/login`, but not always (mit-learn's is `https://api.learn.<root>/login`). If nothing turns up, ask.
 
