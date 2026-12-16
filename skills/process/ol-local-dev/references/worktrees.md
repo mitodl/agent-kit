@@ -4,11 +4,13 @@ Tilt builds and syncs only the main checkouts, so nothing in a worktree reaches 
 
 ## 1. Create the worktree
 
-Put it outside the main checkout, for example:
+Put it outside the main checkout, and lock it with a reason naming your session: the id your harness gives the session, plus a few words on the task. In the Claude desktop app the id is `$CLAUDE_CODE_HOST_SESSION_ID`, the same id its session list shows. For example:
 
 ```bash
-git -C ~/dev/mit-learn worktree add -b <branch> ~/dev/worktrees/<name> origin/main
+git -C ~/dev/mit-learn worktree add --lock --reason "$CLAUDE_CODE_HOST_SESSION_ID: <task>" -b <branch> ~/dev/worktrees/<name> origin/main
 ```
+
+`git worktree list -v` shows each lock's reason under its worktree, and `git worktree remove` refuses a locked worktree. Before using or removing a worktree you didn't create, check its lock: one that names another session belongs to that session, so ask instead of taking it over.
 
 ## 2. Install what the host tools need
 
@@ -46,6 +48,6 @@ uv run <ol-infrastructure>/local-dev/scripts/frontend-slot.py serve wt2    # pri
 ## 6. Clean up
 
 1. `frontend-slot.py stop wtN` for any slot you served.
-2. `git worktree remove <path>`.
+2. `git worktree unlock <path>`, then `git worktree remove <path>`.
 
 The databases `test-in-pod.py` created are dropped by later runs once their worktree is gone.

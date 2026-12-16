@@ -73,7 +73,7 @@ Agents may log in to `*.mit.test` sites with the seeded test users from the READ
 
 ## Worktrees
 
-The pods only ever see the main checkouts, so code in a worktree reaches the stack only through two scripts. The workflow, including dependencies and cleanup, is in [references/worktrees.md](references/worktrees.md):
+The pods only ever see the main checkouts, so code in a worktree reaches the stack only through two scripts. The workflow, including creating and locking the worktree, dependencies and cleanup, is in [references/worktrees.md](references/worktrees.md):
 
 - Backend tests from a worktree: `local-dev/scripts/test-in-pod.py`.
 - A mit-learn worktree's frontend at `https://wt1.learn.mit.test` to `wt4`: `local-dev/scripts/frontend-slot.py`.
