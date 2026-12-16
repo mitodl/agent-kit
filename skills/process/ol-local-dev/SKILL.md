@@ -65,7 +65,7 @@ Running commands:
 
 ## Logging in
 
-Agents may log in to `*.mit.test` sites with the seeded test users from the README; `.test` never resolves publicly, so those credentials only ever reach the local stack. Drive the browser with Playwright (the `screenshot-pr` skill has a login script that verifies the session). What trips logins up:
+Agents may log in to `*.mit.test` sites with the seeded test users from the README; `.test` never resolves publicly, so those credentials only ever reach the local stack. Drive the browser with Playwright (the `screenshot-pr` skill, where it's installed, has a login script that verifies the session). What trips logins up:
 
 - Keycloak asks for the username and the password on separate pages, and a first login can add required-action pages (profile, email) before returning to the app.
 - mit-learn's login starts at `https://api.learn.mit.test/login`, not `learn.mit.test/login`.
