@@ -832,6 +832,33 @@ def test_a_run_that_skips_files_does_not_finish_a_lost_view(
 
 
 @requires_stack
+def test_a_recovery_run_that_cannot_list_the_checkout_does_not_finish_the_view(
+    tmp_path, monkeypatch
+):
+    """The run after a failed load is forced and covers the whole repo, but git
+    fails to list it. That run parses nothing, so marking the view complete
+    would have the run after it skip every file with its bindings gone."""
+    from witan_code import repo as repo_module
+
+    repo = _FinishedView(tmp_path, monkeypatch)
+    repo.write("client.ts", "second")
+    repo.index_with_failing_load(force=True)
+
+    def unlistable(directory, *, on_error=None):
+        if on_error is not None:
+            on_error(OSError(128, "git ls-files failed", str(directory)))
+        return []
+
+    with monkeypatch.context() as m:
+        m.setattr(repo_module, "unignored_files", unlistable)
+        stats = repo.index()
+    assert (stats.scanned, stats.bridge_failed) == (0, False)
+    assert not repo.complete()
+
+    repo.assert_next_run_restores_every_file()
+
+
+@requires_stack
 def test_a_new_repo_view_does_not_trust_an_older_complete_bridge_view(
     tmp_path, monkeypatch
 ):

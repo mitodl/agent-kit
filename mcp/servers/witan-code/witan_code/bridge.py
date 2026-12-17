@@ -129,7 +129,9 @@ def write_bindings(
     that could not be read or parsed counts as parsed: withholding the row
     for it would re-parse the whole checkout on every run until it can be. So
     a file that fails in the run after a lost view keeps no bindings until it
-    changes or is force-reindexed.
+    changes or is force-reindexed. A checkout that could not be listed in full
+    does not count: git failing once would otherwise mark a view complete that
+    holds no bindings at all.
 
     Returns the number of binding records written.
     """
@@ -355,8 +357,9 @@ def view_lost(
     A view forked again whose write then failed is present and healthy but
     still holds main's rows. :func:`write_bindings` writes the view's
     ``ViewComplete`` row last in the load of a run that accounts for every
-    file, and bridge main never holds one, so such a view lacks it and the next run is full too. That is the only
-    sign on a served graph, where users cannot delete a view.
+    file, and bridge main never holds one, so such a view lacks it and the
+    next run is full too. That is the only sign on a served graph, where users
+    cannot delete a view.
 
     The purge in :func:`write_bindings` deletes the row before anything else,
     so a view that finished one write and then has a run whose purge commits
@@ -452,7 +455,7 @@ def _held_complete(client: OmnigraphClient) -> bool:
     try:
         return _view_complete(client)
     except Exception:  # bridge is best-effort, never fatal
-        logger.warning("witan.code.bridge.view_check_failed", exc_info=True)
+        logger.warning("witan.code.bridge.held_complete_check_failed", exc_info=True)
         return False
 
 

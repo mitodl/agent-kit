@@ -912,7 +912,7 @@ def index_paths(
             branch=git_branch,
             actor=actor,
             indexed_files=frozenset(indexed_rel) if can_purge else None,
-            parsed_every_file=force and full_repo,
+            parsed_every_file=force and full_repo and not walk_errors,
             repo_view_is_new=not view_existed,
         )
     except Exception as exc:  # bridge is best-effort, never fatal
