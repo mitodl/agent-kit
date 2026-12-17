@@ -141,19 +141,20 @@ stub in tests). See `witan_code/github_app.py`.
   convention is to name them after the owning package — `council`, `code` —
   overridable per env.) A direct apply on an empty root creates the ledger,
   and on a converged root it is a no-op.
-- **Hands the cluster lock over on every restart.** From omnigraph 0.12 on,
-  the server, `cluster apply`, `optimize` and `cleanup` each leave an
-  exclusive lock in the storage root when they exit, and the next writer is
+- **Hands the cluster lock over on every restart.** A server that crashed or
+  was killed, an interrupted `cluster apply`, and every `optimize` and
+  `cleanup` leave an exclusive lock in the storage root, and the next writer is
   refused until it is force-unlocked. The entrypoint unlocks the previous
-  server's `serve` lock and its own apply's `deployment` lock, and only after
-  it holds the unlock Lease and the Kubernetes API shows no other live server
-  pod. It refuses to start (exit 1) on a `graph_operation` lock, on an
-  interrupted apply, and on a `cluster.yaml` that drops a graph (0.13 deletes
-  a dropped graph's storage). The module docstring has the sequence;
+  owner's `serve` or `deployment` lock, and only after it holds the unlock
+  Lease and the Kubernetes API shows no other live server pod. It refuses to
+  start (exit 1) on a `graph_operation` lock, on an interrupted apply, and on a
+  `cluster.yaml` that drops a graph (0.13 deletes a dropped graph's storage).
+  The module docstring has the sequence;
   [the 0.13 upgrade spec](../docs/internals/design/omnigraph-0-13-upgrade-spec.md)
-  (D3, D4) has the reasoning. On 0.14 a server that shut down cleanly leaves
-  no lock, so the unlock only runs after a crash or a kill; the boot's direct
-  apply still refuses any held lock, and CLI writers still keep theirs.
+  (D3, D4) has the reasoning. A server that shut down cleanly leaves no lock,
+  so the unlock only runs after a crash or a kill; the boot's direct apply
+  still refuses any held lock. A converged apply releases its own lock (since
+  0.16, upstream #1360), so the boot unlocks nothing after it.
 - **Drops code-graph branch views before a schema change that needs it.**
   omnigraph 0.15 applies a schema change only to a graph whose sole branch is
   `main`, and the code graphs always carry per-writer branch views
@@ -184,19 +185,15 @@ stub in tests). See `witan_code/github_app.py`.
   after the drop, ends the boot before the apply, which the SIGKILL could
   otherwise cut off. A failed delete or a lost Lease ends the boot the same
   way, and the next one carries on from the views left.
-- **Speaks the 0.13 and the 0.14 CLI.** The scripts read `omnigraph version
-  --json` (0.13 has no `--json`) and pick the argument shapes: 0.13's
-  `--config <dir>` and `--cluster <root>`, or 0.14's `--config <dir> --target
-  <root>` and `--target <root>`, where the root is `cluster.yaml`'s `storage`.
-  0.14's `cluster status` reports no lock operation, so the 0.14 path reads
-  the lock from `cluster plan`; 0.15 and 0.16 take the same shapes, and 0.16
-  releases a converged apply's own lock (upstream #1360), which the boot
-  reads before it unlocks. A stock 0.14 CLI
-  refuses an inline `s3://` target, so on S3 the image needs 0.15 or later
-  ([ModernRelay/omnigraph#1189](https://github.com/ModernRelay/omnigraph/pull/1189)),
-  which takes the region from `AWS_REGION` or `AWS_DEFAULT_REGION` and refuses
-  `AWS_PROFILE` without an explicit endpoint. See
-  [the 0.14 upgrade spec](../docs/internals/design/omnigraph-0-14-upgrade-spec.md) (D3).
+- **Needs omnigraph 0.16 or later.** Before 0.16 a converged apply keeps its
+  lock, which the boot does not remove. The scripts read `omnigraph version
+  --json` and refuse an older CLI or one with another target protocol. They
+  address the root as `--config <dir> --target <root>`, where the root is
+  `cluster.yaml`'s `storage`. `cluster status` reports no lock operation, so the lock is
+  read from `cluster plan`. The CLI takes the S3 region from `AWS_REGION` or
+  `AWS_DEFAULT_REGION` and refuses `AWS_PROFILE` without an explicit endpoint.
+  See [the 0.14 upgrade spec](../docs/internals/design/omnigraph-0-14-upgrade-spec.md)
+  (D3).
 - **Carries the two commands that run beside the server**, for the
   `omnigraph` stack to use as a Job's `command`:
   - [`omnigraph_plan_gate.py`](./omnigraph_plan_gate.py) runs the

@@ -5,9 +5,8 @@ locks, so the cases that matter are the ways it ends: the server is back, or
 it is deliberately left down (a migration was armed, or the window's own lock
 could not be removed), and no lock is removed that the window did not own.
 
-Every case that drives the scripted CLI runs under 0.13's and 0.14's argument
-shapes. The last section runs a window against whichever real binary is on
-PATH and is skipped until it has persisted locks (storage format 14).
+The last section runs a window against the real binary on PATH and is skipped
+before 0.16.
 """
 
 from __future__ import annotations
@@ -33,8 +32,8 @@ from .test_omnigraph_server_entrypoint import (
     FakeServed,
     change_stub_schema,
     cluster_dir,  # noqa: F401  (fixture)
+    config_dir,  # noqa: F401  (fixture)
     converge_with_memory_branches,
-    dialect,  # noqa: F401  (fixture)
     entrypoint,
     pod,
     real_branch,
@@ -128,8 +127,8 @@ class FakeCluster(FakeKubernetes):
 class FakeCli(FakeOmnigraph):
     """`FakeOmnigraph` plus `optimize` and `cleanup`, which keep a lock too."""
 
-    def __init__(self, cli_dialect, **kwargs) -> None:
-        super().__init__(cli_dialect, **kwargs)
+    def __init__(self, config, **kwargs) -> None:
+        super().__init__(config, **kwargs)
         self.maintained: list[list[str]] = []
         self.fails: set[str] = set()
         self.during: dict[str, object] = {}
@@ -150,13 +149,12 @@ class FakeCli(FakeOmnigraph):
                 self.calls.append(args[1:])
                 msg = "outlasted the cleanup budget after SIGTERM"
                 raise entrypoint.CommandTimedOut(msg)
-            if self.lock_output is not None and args[1] == self.dialect.lock_command:
+            if self.lock_output is not None and args[1] == "plan":
                 self.calls.append(args[1:])
                 return entrypoint.CommandResult(0, self.lock_output)
             return super().__call__(args, lease)
         graph = args[args.index("--graph") + 1]
-        scope = "--target" if self.dialect.targets else "--cluster"
-        assert args[1:3] == [scope, ROOT], args
+        assert args[1:3] == ["--target", ROOT], args
         if self.lock:
             return self._result(1, {"error": "state_lock_held"})
         self.maintained.append([args[0], graph, *args[5:]])
@@ -181,14 +179,14 @@ def kube(monkeypatch) -> FakeCluster:
 
 
 @pytest.fixture
-def cli(monkeypatch, dialect) -> FakeCli:  # noqa: F811
-    fake = FakeCli(dialect, lock={"id": "01SERVE", "operation": "serve"})
+def cli(monkeypatch, config_dir) -> FakeCli:  # noqa: F811
+    fake = FakeCli(config_dir, lock={"id": "01SERVE", "operation": "serve"})
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
     return fake
 
 
 @pytest.fixture
-def env(tmp_path, dialect) -> dict[str, str]:  # noqa: F811
+def env(tmp_path, config_dir) -> dict[str, str]:  # noqa: F811
     (tmp_path / "cluster.yaml").write_text(
         yaml.safe_dump(
             {"storage": ROOT, "graphs": {graph: {} for graph in GRAPHS}},
@@ -766,9 +764,9 @@ def test_the_storage_root_defaults_to_the_config_directory(tmp_path):
 
 
 @pytest.fixture
-def gate_cli(monkeypatch, dialect):  # noqa: F811
+def gate_cli(monkeypatch, config_dir):  # noqa: F811
     def install(**kwargs) -> FakeOmnigraph:
-        fake = FakeOmnigraph(dialect, **kwargs)
+        fake = FakeOmnigraph(config_dir, **kwargs)
         monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
         return fake
 
@@ -799,7 +797,7 @@ SERVING = {"id": "01SERVE", "operation": "serve"}
 
 
 @pytest.fixture
-def gate_views(monkeypatch, dialect, tmp_path):  # noqa: F811
+def gate_views(monkeypatch, config_dir, tmp_path):  # noqa: F811
     """A served root whose code graph has a view blocking its schema change.
 
     :returns: the scripted CLI, whose branches the serving pod's API reads and
@@ -817,7 +815,7 @@ def gate_views(monkeypatch, dialect, tmp_path):  # noqa: F811
         )
     )
     fake = FakeOmnigraph(
-        dialect,
+        config_dir,
         lock=dict(SERVING),
         branches={"code-a": ["act-1/feat"]},
         schema_changes=["code-a"],

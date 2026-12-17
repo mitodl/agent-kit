@@ -40,7 +40,7 @@ WHAT IS RESTORED, AND WHEN IT IS NOT
   `resourceVersion`, so an arm that lands between the read and the write is
   seen on the retry.
 - If this window's own lock could not be removed, or the lock's state could
-  not be read (the Lease was lost, `cluster status` or `force-unlock` failed),
+  not be read (the Lease was lost, `cluster plan` or `force-unlock` failed),
   the Deployment stays at 0. A server started on that root would refuse the
   `graph_operation` lock on every boot. The council probe's first run after
   the window is the alert, and the runbook clears the lock and scales back up.
@@ -65,9 +65,9 @@ retained"), so the unlock after each command stays. The 0.17.1 CLI refuses
 Design: docs/internals/design/omnigraph-0-13-upgrade-spec.md (D5),
 omnigraph-0-14-upgrade-spec.md (D3), and omnigraph-0-18-upgrade-spec.md
 ("Maintenance passes `--claim`, still unlocks its own lock, and its actor
-gains `branch_claim`"). The Lease, the pod check, the CLI
-wrappers and their two dialects are the server entrypoint's
-(omnigraph_server_entrypoint.py), which this is installed beside.
+gains `branch_claim`"). The Lease, the pod check and the CLI wrappers are the
+server entrypoint's (omnigraph_server_entrypoint.py), which this is installed
+beside.
 """
 
 from __future__ import annotations

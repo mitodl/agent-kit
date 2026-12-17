@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-deploy gate for the omnigraph data tier (omnigraph 0.13 to 0.15).
+"""Pre-deploy gate for the omnigraph data tier (omnigraph 0.16 on).
 
 The server entrypoint applies the baked configuration on every boot, after
 `Recreate` has already stopped the old pod. A schema or policy change the
@@ -12,8 +12,7 @@ refusal fails the deploy while the old pod is still up.
 "Plans are observations and never reserve writer authority", omnigraph v0.14.0
 `crates/omnigraph-cluster/src/types.rs:231`), so this is not a second writer
 beside the running server and needs neither the unlock Lease nor the pod
-check. It never unlocks and never applies. The entrypoint's `Cluster` picks
-the 0.13 or 0.14 argument shape.
+check. It never unlocks and never applies.
 
 A schema change refused only because graphs in
 OMNIGRAPH_BRANCH_DROP_ALLOWLIST have branch views is cleared here: the views

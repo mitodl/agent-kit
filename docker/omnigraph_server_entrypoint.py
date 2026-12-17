@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entrypoint for the omnigraph-server data-tier image (omnigraph 0.13 to 0.15).
+"""Entrypoint for the omnigraph-server data-tier image (omnigraph 0.16 on).
 
 omnigraph-server serves the graphs that `omnigraph cluster apply` has created
 under the storage root and never creates them itself, so this converges the
@@ -9,17 +9,16 @@ it is a no-op.
 
 WHY THIS IS NOT A SHELL SCRIPT ANY MORE
 
-From 0.12 on, every writer of a cluster root persists an exclusive lock at
-`<root>/__cluster/lock.json` and keeps it after it exits: the server leaves
-`serve` (on 0.13 also after a clean SIGTERM, and after a start that fails), a
-direct `cluster apply` leaves `deployment` (a no-op one too), `optimize`
-and `cleanup` leave `graph_operation`. The next writer is refused with
-`state_lock_held` until someone runs `cluster force-unlock <id>`. 0.14 releases
-a server's lock on a clean shutdown, and on S3 a restarted server takes over a
-crashed one's lock once its lease has gone silent, but only a `serve`
-acquisition does that: the direct apply below still refuses the lock, and CLI
-writers still keep theirs (omnigraph v0.14.0
-`crates/omnigraph-cluster/src/state_lock.rs:74-87,336-343`,
+Every writer of a cluster root persists an exclusive lock at
+`<root>/__cluster/lock.json`, and some keep it after they exit: a server that
+crashed or was killed leaves `serve`, an interrupted `cluster apply` leaves
+`deployment`, `optimize` and `cleanup` always leave `graph_operation`. The next
+writer is refused with `state_lock_held` until someone runs `cluster
+force-unlock <id>`. A clean server shutdown releases its lock, and so does an
+apply that converged (since 0.16, upstream #1360). On S3 a restarted server
+takes over a crashed one's lock once its lease has gone silent, but only a
+`serve` acquisition does that: the direct apply below still refuses the lock
+(omnigraph v0.14.0 `crates/omnigraph-cluster/src/state_lock.rs:74-87,336-343`,
 `crates/omnigraph-server/src/lib.rs:4004-4029`). This pod restarts on its own (hourly
 token-sync, config-hash rollouts, liveness kills, evictions, drains), so the
 unlock has to happen here, and it is only safe once the previous owner's I/O
@@ -57,23 +56,23 @@ BOOT SEQUENCE
         stop the loopback server, force-unlock a serve lock it left
         plan again -> exit 1 on any plan error
         SIGTERM by now (after the drop, or during this plan): exit 1
-    apply
-    lock    -> force-unlock the deployment lock apply left
+    apply   -> releases its own lock, or exits non-zero: exit 1
     exec omnigraph-server
 
 Design and the binary-verified facts behind each step:
 docs/internals/design/omnigraph-0-13-upgrade-spec.md (D3, D4) and
-docs/internals/design/omnigraph-0-14-upgrade-spec.md (D3).
+docs/internals/design/omnigraph-0-14-upgrade-spec.md (D3). Both still show an
+unlock after the apply; docs/internals/design/omnigraph-0-18-upgrade-spec.md
+("The lock handover stays, less the unlock after the boot's own apply") is why
+it went.
 
-TWO CLI DIALECTS
+THE CLI THIS NEEDS
 
-The image ships 0.15, but the CLI's own `version --json` still picks the
-argument shapes (`cli_speaks_targets`), so the 0.13 path keeps working for an
-image built with an overridden pin (on a local root: before 0.15 the CLI
-refuses an inline `s3://` one). 0.14 and later take the destination
-as `--target <root>` and `--config` as source only, and their `cluster status`
-reports no lock operation, so a lock is read from `cluster plan`'s
-`state_observations` there. The root is `cluster.yaml`'s `storage`; the CLI
+omnigraph 0.16 or later. Before 0.16 a converged apply keeps its lock, which
+nothing here removes, so the server would refuse to start behind it. The CLI
+takes the destination as `--target <root>` and `--config` as source only, and
+its `cluster status` reports no lock operation, so a lock is read from `cluster
+plan`'s `state_observations`. The root is `cluster.yaml`'s `storage`; the CLI
 accepts it as an inline `s3://` target from 0.15 on (ModernRelay/omnigraph#1189),
 and reads the region from `AWS_REGION` or `AWS_DEFAULT_REGION`.
 
@@ -158,7 +157,7 @@ LEASE_RENEW_DEADLINE_SECONDS = 20
 CHILD_STOP_SECONDS = 30
 # A force-unlock must finish inside the Lease it was confirmed under.
 UNLOCK_BUDGET_SECONDS = 15
-# Reading the lock (0.13 `cluster status`, 0.14 `cluster plan`) and
+# Reading the lock (`cluster plan`) and
 # `force-unlock` read the ledger and write at most the lock. One still running
 # after this is a stalled storage call, not slow progress.
 LOCK_COMMAND_TIMEOUT_SECONDS = 60
@@ -226,10 +225,13 @@ SIGTERM_CLEANUP_MARGIN_SECONDS = 20
 # the window removes next.
 SIGTERM_STOP_SECONDS = 10
 
-# `omnigraph version --json` reports this for 0.14's `--target` addressing.
+# `omnigraph version --json` reports this for `--target` addressing.
 # Upstream: clients selecting a CLI must require the exact protocol, because
 # protocol 1 appeared in several incompatible edge builds.
 TARGET_PROTOCOL = 2
+# The first release whose converged `cluster apply` releases its own lock. 0.14
+# and 0.15 speak the same target protocol and keep it.
+MINIMUM_OMNIGRAPH = (0, 16)
 
 if (
     LEASE_DURATION_SECONDS - LEASE_RENEW_DEADLINE_SECONDS
@@ -780,12 +782,12 @@ def stop_child(child: subprocess.Popen, stop_seconds: float) -> None:
 
 
 @functools.cache
-def cli_speaks_targets() -> bool:
-    """Whether the `omnigraph` CLI is addressed with 0.14's ``--target``.
+def require_supported_cli() -> None:
+    """Refuse an `omnigraph` CLI older than ``MINIMUM_OMNIGRAPH``, or one not
+    addressed with ``--target``.
 
-    0.13's `version` takes no ``--json`` and exits 2 on it.
-
-    :raises BootRefused: on a CLI that speaks another target protocol.
+    :raises BootRefused: on either, or on a CLI too old to report its version
+        as JSON.
     """
     result = subprocess.run(
         ["omnigraph", "version", "--json"],
@@ -794,15 +796,24 @@ def cli_speaks_targets() -> bool:
         check=False,
     )
     if result.returncode != 0:
-        return False
-    protocol = json.loads(result.stdout)["protocols"]["target"]
+        msg = f"`omnigraph version --json` failed (exit {result.returncode})"
+        raise BootRefused(msg)
+    report = json.loads(result.stdout)
+    protocol = report["protocols"]["target"]
     if protocol != TARGET_PROTOCOL:
         msg = (
             f"the omnigraph CLI speaks target protocol {protocol}; this image "
-            f"supports {TARGET_PROTOCOL} (omnigraph 0.14) or a pre-0.14 CLI"
+            f"supports {TARGET_PROTOCOL}"
         )
         raise BootRefused(msg)
-    return True
+    version = report["version"]
+    if tuple(int(part) for part in version.split(".")[:2]) < MINIMUM_OMNIGRAPH:
+        msg = (
+            f"omnigraph {version} keeps the lock its `cluster apply` took, so the "
+            f"server could not start behind it; this needs "
+            f"{'.'.join(map(str, MINIMUM_OMNIGRAPH))} or later"
+        )
+        raise BootRefused(msg)
 
 
 def cluster_layout(config_dir: Path) -> tuple[str, list[str]]:
@@ -817,9 +828,9 @@ def cluster_layout(config_dir: Path) -> tuple[str, list[str]]:
 
 
 def inline_target(config_dir: Path, root: str) -> str:
-    """`root` as a 0.14 inline `--target`.
+    """`root` as an inline `--target`.
 
-    0.14 resolves a relative local `storage` against the config directory
+    The CLI resolves a relative local `storage` against the config directory
     (`bind_direct_source_root`), while a relative `--target` is read as a
     registered target name or against the working directory, so the two would
     disagree and the plan refuses the mismatch.
@@ -839,11 +850,9 @@ LOCK_READ_DIAGNOSTICS = frozenset(
 class Cluster:
     """The omnigraph commands against one config directory and its root.
 
-    The CLI's own version picks the argument shapes (``cli_speaks_targets``).
-
     :param terminated: bounds the lock commands by the cleanup budget once
         SIGTERM is recorded there (``run_omnigraph``).
-    :raises BootRefused: on a CLI whose dialect this does not know.
+    :raises BootRefused: on a CLI this does not support.
     """
 
     def __init__(
@@ -853,17 +862,13 @@ class Cluster:
         lease: UnlockLease | NoPeers,
         terminated: Termination | None = None,
     ) -> None:
-        self._config_dir = str(config_dir)
         self._as = ["--as", actor] if actor else []
         self._lease = lease
         self._terminated = terminated
-        self._targets = cli_speaks_targets()
-        if self._targets:
-            root, _ = cluster_layout(config_dir)
-            self._target = ["--target", inline_target(config_dir, root)]
-            self._source = ["--config", self._config_dir, *self._target]
-        else:
-            self._source = ["--config", self._config_dir]
+        require_supported_cli()
+        root, _ = cluster_layout(config_dir)
+        self._target = ["--target", inline_target(config_dir, root)]
+        self._source = ["--config", str(config_dir), *self._target]
 
     def _run(self, *args: str) -> CommandResult:
         return run_omnigraph(["cluster", *args], self._lease)
@@ -882,23 +887,12 @@ class Cluster:
     def lock(self) -> dict[str, Any]:
         """The lock's ``state_observations``.
 
-        0.13 reads them from `cluster status`. 0.14's `status` reports no
-        lock operation and `cluster observe` takes no inline `s3://` root, so
-        they come from `cluster plan`, which reads the root without taking
-        the lock.
+        `cluster status` reports no lock operation and `cluster observe` takes
+        no inline `s3://` root, so they come from `cluster plan`, which reads
+        the root without taking the lock.
 
         :raises BootRefused: if the lock's state cannot be read.
         """
-        if not self._targets:
-            result = self._run_lock_command("status", *self._source, "--json")
-            if result.returncode != 0:
-                msg = f"`cluster status` failed (exit {result.returncode})"
-                raise BootRefused(msg)
-            try:
-                return result.json()["state_observations"]
-            except (ValueError, KeyError) as exc:
-                msg = f"`cluster status` printed no lock state: {result.stdout[:200]!r}"
-                raise BootRefused(msg) from exc
         result = self._run_lock_command("plan", *self._source, "--json")
         try:
             plan = result.json()
@@ -933,7 +927,7 @@ class Cluster:
             msg = f"`cluster plan` printed no plan (exit {result.returncode})"
             raise BootRefused(msg) from exc
         if "state_observations" not in plan:
-            # 0.14 refuses a target before planning with an `error` object.
+            # A target refused before planning prints an `error` object.
             msg = f"`cluster plan` printed no plan: {result.stdout[:500]!r}"
             raise BootRefused(msg)
         return plan
@@ -947,9 +941,8 @@ class Cluster:
 
     def force_unlock(self, lock_id: str) -> None:
         self._lease.confirm(UNLOCK_BUDGET_SECONDS)
-        # 0.14's force-unlock takes no `--config` and needs an explicit target.
-        scope = self._target if self._targets else self._source
-        result = self._run_lock_command("force-unlock", *scope, lock_id)
+        # force-unlock takes no `--config` and needs an explicit target.
+        result = self._run_lock_command("force-unlock", *self._target, lock_id)
         if result.returncode != 0:
             msg = f"`cluster force-unlock {lock_id}` failed (exit {result.returncode})"
             raise BootRefused(msg)
@@ -962,11 +955,7 @@ class Cluster:
         command on a cluster graph is judged by the graph's applied policy,
         which denies one that names no actor (upstream #1423).
         """
-        if self._targets:
-            scope = self._target
-        else:
-            scope = ["--cluster", cluster_layout(Path(self._config_dir))[0]]
-        return [command, *scope, "--graph", graph, *self._as, *args]
+        return [command, *self._target, "--graph", graph, *self._as, *args]
 
 
 # ── Branch views over HTTP ───────────────────────────────────────────────────
@@ -1475,8 +1464,8 @@ def release_previous_lock(cluster: Cluster) -> None:
     maintenance run's, which is not in the pod list, so it is never taken
     over here.
 
-    On 0.14 a server that shut down cleanly leaves no lock, so this unlocks
-    only after a crash, a kill or uncertain storage work. It still has to:
+    A server that shut down cleanly leaves no lock, so this unlocks only
+    after a crash, a kill or uncertain storage work. It still has to:
     the direct apply that follows refuses a held lock, leased or not, where
     only the server's own `serve` acquisition would take one over.
     """
@@ -1492,24 +1481,6 @@ def release_previous_lock(cluster: Cluster) -> None:
         )
         raise BootRefused(msg)
     log(f"releasing the {operation} lock left by the previous owner")
-    cluster.force_unlock(lock["lock_id"])
-
-
-def release_apply_lock(cluster: Cluster) -> None:
-    """Remove the `deployment` lock this boot's own apply just left.
-
-    0.14's apply releases it itself only on a refusal before any effect
-    started; a converged no-op apply still leaves it.
-    """
-    lock = cluster.lock()
-    if not lock["locked"]:
-        return
-    if lock["lock_operation"] != "deployment":
-        msg = (
-            f"after apply the cluster is locked by a {lock['lock_operation']!r} "
-            f"operation (lock id {lock['lock_id']}), which this boot did not take"
-        )
-        raise BootRefused(msg)
     cluster.force_unlock(lock["lock_id"])
 
 
@@ -1606,7 +1577,6 @@ def converge(
         refuse_on_sigterm(terminated, "while planning after the drop")
     log(f"converging cluster catalog at {config_dir}")
     cluster.apply()
-    release_apply_lock(cluster)
 
 
 def take_over(env: dict[str, str]) -> UnlockLease | NoPeers:
@@ -1648,9 +1618,8 @@ def main(argv: list[str]) -> NoReturn:
     cluster_arg = cluster_argument(argv, env)
     if cluster_arg.startswith(("s3://", "http://", "https://")):
         # Serving straight from a storage-root URI: there is no local
-        # cluster.yaml to converge. On 0.13 nothing releases a lock a
-        # previous server left on that root; 0.14 on S3 takes over a crashed
-        # server's lock once its lease has been silent for 45s.
+        # cluster.yaml to converge. On S3 the server takes over a crashed
+        # one's lock once its lease has been silent for 45s.
         log(f"--cluster is a storage URI ({cluster_arg}); skipping cluster bootstrap")
     else:
         try:

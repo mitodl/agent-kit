@@ -26,7 +26,7 @@ from .test_omnigraph_server_entrypoint import (
     POD,
     FakeKubernetes,
     FakeOmnigraph,
-    dialect,  # noqa: F401  (fixture)
+    config_dir,  # noqa: F401  (fixture)
     entrypoint,
 )
 
@@ -297,17 +297,16 @@ def test_main_converges_then_execs_the_server_with_its_arguments(
     monkeypatch,
     execvp,
     tmp_path,
-    dialect,  # noqa: F811
+    config_dir,  # noqa: F811
 ):
-    fake = FakeOmnigraph(dialect)
+    fake = FakeOmnigraph(config_dir)
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
     monkeypatch.setenv("OMNIGRAPH_UNLOCK_WITHOUT_PEERS", "1")
     argv = ["--cluster", str(tmp_path), "--bind", "0.0.0.0:8080"]
     with pytest.raises(Exec):
         entrypoint.main(argv)
-    lock = dialect.lock_command
-    assert fake.commands == ["plan", lock, "apply", lock, "force-unlock"]
+    assert fake.commands == ["plan", "plan", "apply"]
     assert execvp == [("omnigraph-server", ["omnigraph-server", *argv])]
 
 
@@ -316,10 +315,10 @@ def test_main_exits_1_without_starting_the_server_when_the_boot_is_refused(
     execvp,
     tmp_path,
     capsys,
-    dialect,  # noqa: F811
+    config_dir,  # noqa: F811
 ):
     fake = FakeOmnigraph(
-        dialect, lock={"id": "01MAINTENANCE", "operation": "graph_operation"}
+        config_dir, lock={"id": "01MAINTENANCE", "operation": "graph_operation"}
     )
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
@@ -340,59 +339,6 @@ def test_main_does_not_converge_a_storage_uri(monkeypatch, execvp):
     assert execvp == [
         ("omnigraph-server", ["omnigraph-server", "--cluster=s3://bucket/root"])
     ]
-
-
-# ── The unlock after apply ───────────────────────────────────────────────────
-
-
-class ApplyHook(FakeOmnigraph):
-    """Runs ``after_apply`` once the apply has left its lock."""
-
-    after_apply = None
-
-    def __call__(
-        self, args: list[str], lease, timeout_seconds=None, terminated=None
-    ) -> object:
-        result = super().__call__(args, lease)
-        if args[1] == "apply" and self.after_apply:
-            self.after_apply()
-        return result
-
-
-def test_a_lease_lost_between_the_two_unlocks_leaves_the_apply_lock(
-    monkeypatch,
-    tmp_path,
-    dialect,  # noqa: F811
-):
-    """Held for the first unlock is not held for the second."""
-    kube = FakeKubernetes()
-    lease = entrypoint.UnlockLease(kube, LEASE, POD)
-    lease.acquire()
-    fake = ApplyHook(dialect, lock={"id": "01PREVIOUS", "operation": "serve"})
-    fake.after_apply = lambda: kube.hold_as("operator#aa", renewed_ago=0)
-    monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
-    try:
-        with pytest.raises(BootRefused, match="lost the omnigraph-unlock Lease"):
-            entrypoint.converge(tmp_path, {}, lease)
-    finally:
-        lease._stop.set()
-    assert fake.unlocked == ["01PREVIOUS"]
-    assert fake.lock == {"id": "01APPLY1", "operation": "deployment"}
-
-
-def test_a_lock_that_is_not_the_applys_is_not_released_after_apply(
-    monkeypatch,
-    tmp_path,
-    dialect,  # noqa: F811
-):
-    fake = ApplyHook(dialect)
-    fake.after_apply = lambda: setattr(
-        fake, "lock", {"id": "01SOMEONE", "operation": "serve"}
-    )
-    monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
-    with pytest.raises(BootRefused, match="which this boot did not take"):
-        entrypoint.converge(tmp_path, {}, entrypoint.NoPeers(may_unlock=True))
-    assert fake.unlocked == []
 
 
 class CountingKubernetes(FakeKubernetes):

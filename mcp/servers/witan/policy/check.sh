@@ -30,10 +30,8 @@ fi
 # every run is hermetic.
 rm -rf __cluster graphs
 
-# A direct apply on an empty root creates the ledger and the graphs. It leaves
-# a `deployment` lock behind (it prints the id on stderr), which nothing below
-# is refused by: `policy validate` and `policy test` take no writer admission,
-# and the root is thrown away on the next run.
+# A direct apply on an empty root creates the ledger and the graphs. It prints
+# an admission lock's id on stderr and releases that lock once it converges.
 echo "==> converging fixture cluster"
 omnigraph cluster apply --config . --target "$PWD" >/dev/null
 
