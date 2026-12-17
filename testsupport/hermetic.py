@@ -97,6 +97,7 @@ _CLEARED = (
     "WITAN_AUTHOR",
     "WITAN_CONTEXT_TTL",
     "WITAN_CONTEXT_DEADLINE",
+    "WITAN_PROMPT_MEMORY",
     # Read into the module-level `rank_cfg` at import, so a developer's tuning
     # decides ranking results and what a claim surfaces, and a bad value fails
     # the import. The full set is `_RANK_FIELDS` in witan/config.py.

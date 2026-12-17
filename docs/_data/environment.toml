@@ -433,6 +433,10 @@ desc = "How long the rendered session-context block is cached on disk, in second
 default = "30.0"
 desc = "Time budget, in seconds, for all of the session-context hook's reads against a deployed target, and for its linked-PR lookups on any target, measured from when the hook starts. A read still unanswered at the deadline is cancelled and its block left out, with one line naming what is missing; that partial block is not cached. Keep it under the hook's own 45s timeout, past which the client kills the hook and discards its output. Unlike `WITAN_CONTEXT_TTL`, `0` does not disable it: every read is skipped as already timed out."
 
+[section.vars.WITAN_PROMPT_MEMORY]
+default = "0"
+desc = "`1` turns on a trial: the session-context hook looks up one team memory matching what you typed and shows it, at most one per prompt and never the same one twice in a session. Each typed prompt of 4 to 30 words is sent to the target's witan server to be matched; the server does not log its text. Longer prompts, slash commands, and anything the client marks as pasted or as a harness message are not sent; a short paste it leaves unmarked is. Nothing is sent while writes are queued for the deployment. Only works against a deployed target, not a local store. Adds up to 5s to a prompt. Works in Claude Code and Codex, which pass the prompt to the hook."
+
 [section.vars.WITAN_LIVE_PR]
 default = "1"
 desc = "`0` turns off the live linked-PR lookups: the `live_pr` field `task_get` and `workflow_project_get` add on your machine, the `(live, HH:MM UTC)` lines in the session-context hook, and the same line in `witan task show` and `witan project status`. Each lookup is a `gh pr view` or `gh issue view` run as you (about 2s each), cached per URL for 120s."

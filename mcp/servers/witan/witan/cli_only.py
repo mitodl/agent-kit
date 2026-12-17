@@ -44,6 +44,9 @@ CLI_ONLY_TOOLS = frozenset(
         # The memories `witan project run` puts in its prompt. Only the
         # launcher has the ready list to match them against.
         "workflow_project_run_memories",
+        # The memory the context hook shows for a prompt. An agent looking for
+        # one calls `recall`.
+        "memory_for_prompt",
     }
 )
 

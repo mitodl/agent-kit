@@ -918,6 +918,7 @@ def test_every_repo_tool_is_classified(server):
         # produces is Memory rows.
         ("workflow_trace_mine", True),
         ("recall", False),
+        ("memory_for_prompt", False),
         ("task_ready", False),
         ("workflow_project_status", False),
         # Nobody has classified this one, so it is assumed to write.
