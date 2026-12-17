@@ -40,7 +40,7 @@ WHAT IS RESTORED, AND WHEN IT IS NOT
   `resourceVersion`, so an arm that lands between the read and the write is
   seen on the retry.
 - If this window's own lock could not be removed, or the lock's state could
-  not be read (the Lease was lost, `cluster status` or `force-unlock` failed),
+  not be read (the Lease was lost, `cluster plan` or `force-unlock` failed),
   the Deployment stays at 0. A server started on that root would refuse the
   `graph_operation` lock on every boot. The council probe's first run after
   the window is the alert, and the runbook clears the lock and scales back up.
