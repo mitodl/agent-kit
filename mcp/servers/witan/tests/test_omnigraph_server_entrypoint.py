@@ -5,11 +5,9 @@ writer is the one thing here that loses data, so most of these cases are the
 refusals: someone else holds the Lease, another pod is still alive, the Lease
 was lost before the unlock, the lock is one this boot must not take over.
 
-The plan and status payloads are the shapes the released 0.13.0 binary printed
-(2026-10-09). The scripted CLI speaks both dialects, 0.13's `--config`/`--cluster`
-and 0.14's `--target`, and every boot case runs under each. The last section
-runs the sequence against whichever real binary is on PATH and is skipped
-until it has persisted locks (storage format 14).
+The plan payloads are the shapes the released binary printed. The last section
+runs the sequence against the real binary on PATH and is skipped before 0.16,
+whose converged apply is the first to release its own lock.
 """
 
 from __future__ import annotations
@@ -25,7 +23,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -367,27 +364,14 @@ def test_a_converged_plan_passes():
 # ── The boot sequence, against a scripted CLI ────────────────────────────────
 
 
-@dataclass(frozen=True)
-class Dialect:
-    """Which CLI the scripted `omnigraph` is, and the root it is pointed at."""
-
-    targets: bool
-    config_dir: Path
-
-    @property
-    def lock_command(self) -> str:
-        return "plan" if self.targets else "status"
-
-
-@pytest.fixture(params=["0.13", "0.14"])
-def dialect(request, monkeypatch, tmp_path) -> Dialect:
-    """Both CLI dialects, against `cluster.yaml` naming an S3 root."""
-    targets = request.param == "0.14"
-    monkeypatch.setattr(entrypoint, "cli_speaks_targets", lambda: targets)
+@pytest.fixture
+def config_dir(monkeypatch, tmp_path) -> Path:
+    """A config directory whose `cluster.yaml` names an S3 root."""
+    monkeypatch.setattr(entrypoint, "require_supported_cli", lambda: None)
     (tmp_path / "cluster.yaml").write_text(
         yaml.safe_dump({"storage": ROOT, "graphs": {"council": {}}})
     )
-    return Dialect(targets, tmp_path)
+    return tmp_path
 
 
 class FakeServed:
@@ -424,14 +408,14 @@ class FakeServed:
 
 
 class FakeOmnigraph:
-    """`omnigraph cluster …` with 0.13's to 0.15's lock behaviour, and the
+    """`omnigraph cluster …` with its lock behaviour since 0.16, and the
     loopback server the boot drops branch views through.
 
-    apply leaves a lock, a second writer is refused while any lock exists, and
-    force-unlock removes exactly the id it is given. The loopback server takes
-    the `serve` lock and releases it on a clean exit, unless
-    ``loopback_leaves_lock`` says it had to be killed. Every call is checked
-    against the argument shape of ``dialect``.
+    A converged apply releases its own lock, a second writer is refused while
+    any lock exists, and force-unlock removes exactly the id it is given. The
+    loopback server takes the `serve` lock and releases it on a clean exit,
+    unless ``loopback_leaves_lock`` says it had to be killed. Every call's
+    arguments are checked.
 
     Without an explicit ``plan``, the plan is 0.15's: a schema change to any
     graph in ``schema_changes`` is refused while one of them has a branch
@@ -441,13 +425,13 @@ class FakeOmnigraph:
 
     def __init__(
         self,
-        dialect: Dialect,
+        config_dir: Path,
         lock: dict | None = None,
         plan: dict | None = None,
         branches: dict[str, list[str]] | None = None,
         schema_changes: list[str] | None = None,
     ) -> None:
-        self.dialect = dialect
+        self.config_dir = config_dir
         self.lock = lock
         self.plan = plan
         self.branches = {
@@ -464,7 +448,6 @@ class FakeOmnigraph:
         self.apply_fails = False
         self.state_found = True
         self.calls: list[list[str]] = []
-        self._ids = iter(f"01APPLY{n}" for n in range(1, 10))
 
     def current_plan(self) -> dict:
         if self.plan is not None:
@@ -510,17 +493,11 @@ class FakeOmnigraph:
                 self.lock = None
 
     def check_shape(self, args: list[str]) -> None:
-        config = ["--config", str(self.dialect.config_dir)]
+        config = ["--config", str(self.config_dir)]
         target = ["--target", ROOT]
         command, rest = args[0], args[1:]
-        if not self.dialect.targets:
-            assert "--target" not in args, args
-            assert rest[:2] == config, args
-        elif command == "force-unlock":
+        if command == "force-unlock":
             assert rest == [*target, rest[-1]], args
-        elif command == "status":
-            # 0.15's status reports the lock id but not its operation.
-            assert rest == [*target, "--json"], args
         else:
             assert rest[:4] == [*config, *target], args
 
@@ -545,10 +522,6 @@ class FakeOmnigraph:
         self.calls.append(args[1:])
         self.check_shape(args[1:])
         command = args[1]
-        if command == "status" and self.dialect.targets:
-            return self._result(0, {"lock_id": self.lock and self.lock["id"]})
-        if command == "status":
-            return self._result(0, {"ok": True, "state_observations": self.observed()})
         if command == "plan":
             current = self.current_plan()
             plan = {**current, "state_observations": self.observed()}
@@ -556,7 +529,6 @@ class FakeOmnigraph:
         if command == "apply":
             if self.lock or self.apply_fails:
                 return self._result(1, {"ok": False})
-            self.lock = {"id": next(self._ids), "operation": "deployment"}
             return self._result(0, {"status": "complete"})
         if command == "force-unlock":
             if not self.lock or self.lock["id"] != args[-1]:
@@ -579,9 +551,9 @@ class FakeOmnigraph:
 
 
 @pytest.fixture
-def cli(monkeypatch, dialect):
+def cli(monkeypatch, config_dir):
     def install(**kwargs) -> FakeOmnigraph:
-        fake = FakeOmnigraph(dialect, **kwargs)
+        fake = FakeOmnigraph(config_dir, **kwargs)
         monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
         monkeypatch.setattr(entrypoint, "loopback_server", fake.loopback)
         return fake
@@ -601,9 +573,7 @@ def converge(config_dir: Path, lease=None, **env: str) -> None:
 def test_a_fresh_root_is_applied_and_left_unlocked(cli, tmp_path):
     fake = cli()
     converge(tmp_path)
-    lock = fake.dialect.lock_command
-    assert fake.commands == ["plan", lock, "apply", lock, "force-unlock"]
-    assert fake.unlocked == ["01APPLY1"]
+    assert fake.commands == ["plan", "plan", "apply"]
     assert fake.lock is None
 
 
@@ -611,7 +581,7 @@ def test_a_fresh_root_is_applied_and_left_unlocked(cli, tmp_path):
 def test_the_previous_owners_lock_is_released_before_apply(cli, tmp_path, operation):
     fake = cli(lock={"id": "01PREVIOUS", "operation": operation})
     converge(tmp_path)
-    assert fake.unlocked == ["01PREVIOUS", "01APPLY1"]
+    assert fake.unlocked == ["01PREVIOUS"]
     assert fake.commands.index("force-unlock") < fake.commands.index("apply")
     assert fake.lock is None
 
@@ -662,7 +632,7 @@ def test_a_failed_apply_refuses(cli, tmp_path):
     fake.apply_fails = True
     with pytest.raises(BootRefused, match="apply"):
         converge(tmp_path)
-    assert fake.commands == ["plan", fake.dialect.lock_command, "apply"]
+    assert fake.commands == ["plan", "plan", "apply"]
 
 
 def test_the_apply_actor_is_passed_to_plan_and_apply(cli, tmp_path):
@@ -707,9 +677,9 @@ DROPPABLE = f"{CODE_GRAPH},code-bridge"
 
 
 @pytest.fixture
-def code_cli(cli, dialect):
+def code_cli(cli, config_dir):
     """The scripted CLI, against a cluster with the council and two code graphs."""
-    (dialect.config_dir / "cluster.yaml").write_text(
+    (config_dir / "cluster.yaml").write_text(
         yaml.safe_dump(
             {
                 "storage": ROOT,
@@ -746,7 +716,7 @@ def test_code_graph_views_are_dropped_before_the_apply(code_cli, tmp_path):
     commands = fake.commands
     assert commands.index("force-unlock") < commands.index("loopback")
     assert commands.index("loopback") < commands.index("apply")
-    assert fake.unlocked == ["01PREVIOUS", "01APPLY1"]
+    assert fake.unlocked == ["01PREVIOUS"]
     assert fake.lock is None
 
 
@@ -881,7 +851,7 @@ def test_a_killed_loopback_servers_lock_is_released_before_the_apply(
     fake = code_cli()
     fake.loopback_leaves_lock = True
     converge(tmp_path, OMNIGRAPH_BRANCH_DROP_ALLOWLIST=DROPPABLE)
-    assert fake.unlocked == ["01LOOPBACK", "01APPLY1"]
+    assert fake.unlocked == ["01LOOPBACK"]
     assert fake.lock is None
 
 
@@ -1339,7 +1309,7 @@ def test_a_loopback_server_slow_to_stop_after_sigterm_is_killed_in_time(
     assert not served.serving()
 
 
-# ── The two CLI dialects ─────────────────────────────────────────────────────
+# ── The CLI and its arguments ────────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -1352,48 +1322,49 @@ def probe(monkeypatch, tmp_path):
         binary.write_text(f"#!/bin/sh\n{script}\n")
         binary.chmod(0o755)
         monkeypatch.setenv("PATH", f"{binary.parent}:/usr/bin:/bin")
-        entrypoint.cli_speaks_targets.cache_clear()
+        entrypoint.require_supported_cli.cache_clear()
 
     yield install
-    entrypoint.cli_speaks_targets.cache_clear()
+    entrypoint.require_supported_cli.cache_clear()
 
 
-def test_a_cli_without_version_json_speaks_0_13(probe):
+def test_a_cli_without_version_json_refuses(probe):
     probe("echo \"error: unexpected argument '--json' found\" >&2; exit 2")
-    assert entrypoint.cli_speaks_targets() is False
+    with pytest.raises(BootRefused, match="version --json` failed"):
+        entrypoint.require_supported_cli()
 
 
-def test_target_protocol_2_speaks_0_14(probe):
-    probe("""echo '{"version": "0.14.0", "protocols": {"target": 2}}'""")
-    assert entrypoint.cli_speaks_targets() is True
+@pytest.mark.parametrize("version", ["0.16.0", "0.18.0", "1.0.0-rc.1"])
+def test_0_16_and_later_are_accepted(probe, version):
+    probe(f"""echo '{{"version": "{version}", "protocols": {{"target": 2}}}}'""")
+    entrypoint.require_supported_cli()
+
+
+def test_a_cli_whose_apply_keeps_its_lock_refuses(probe):
+    """0.15 speaks target protocol 2 as well."""
+    probe("""echo '{"version": "0.15.0", "protocols": {"target": 2}}'""")
+    with pytest.raises(BootRefused, match="needs 0.16 or later"):
+        entrypoint.require_supported_cli()
 
 
 def test_another_target_protocol_refuses(probe):
     probe("""echo '{"version": "0.14.0-edge", "protocols": {"target": 1}}'""")
     with pytest.raises(BootRefused, match="target protocol 1"):
-        entrypoint.cli_speaks_targets()
+        entrypoint.require_supported_cli()
 
 
-def test_0_14_addresses_the_s3_root_with_target(monkeypatch, tmp_path):
-    monkeypatch.setattr(entrypoint, "cli_speaks_targets", lambda: True)
-    (tmp_path / "cluster.yaml").write_text(
-        yaml.safe_dump({"storage": ROOT, "graphs": {"council": {}}})
-    )
-    fake = FakeOmnigraph(
-        Dialect(True, tmp_path), lock={"id": "01PREVIOUS", "operation": "serve"}
-    )
+def test_the_s3_root_is_addressed_with_target(monkeypatch, config_dir):
+    fake = FakeOmnigraph(config_dir, lock={"id": "01PREVIOUS", "operation": "serve"})
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
-    converge(tmp_path, OMNIGRAPH_APPLY_ACTOR="svc-witan-admin")
-    source = ["--config", str(tmp_path), "--target", ROOT]
+    converge(config_dir, OMNIGRAPH_APPLY_ACTOR="svc-witan-admin")
+    source = ["--config", str(config_dir), "--target", ROOT]
     assert fake.calls == [
         ["plan", *source, "--as", "svc-witan-admin", "--json"],
         ["plan", *source, "--json"],
         ["force-unlock", "--target", ROOT, "01PREVIOUS"],
         ["apply", *source, "--as", "svc-witan-admin", "--json"],
-        ["plan", *source, "--json"],
-        ["force-unlock", "--target", ROOT, "01APPLY1"],
     ]
-    cluster = entrypoint.Cluster(tmp_path, None, entrypoint.NoPeers(may_unlock=True))
+    cluster = entrypoint.Cluster(config_dir, None, entrypoint.NoPeers(may_unlock=True))
     assert cluster.graph_command("cleanup", "council", "--confirm", "--yes") == [
         "cleanup",
         "--target",
@@ -1405,13 +1376,9 @@ def test_0_14_addresses_the_s3_root_with_target(monkeypatch, tmp_path):
     ]
 
 
-def test_a_maintenance_command_names_the_actor(monkeypatch, tmp_path):
-    monkeypatch.setattr(entrypoint, "cli_speaks_targets", lambda: True)
-    (tmp_path / "cluster.yaml").write_text(
-        yaml.safe_dump({"storage": ROOT, "graphs": {"council": {}}})
-    )
+def test_a_maintenance_command_names_the_actor(config_dir):
     cluster = entrypoint.Cluster(
-        tmp_path, "svc-witan-admin", entrypoint.NoPeers(may_unlock=True)
+        config_dir, "svc-witan-admin", entrypoint.NoPeers(may_unlock=True)
     )
     assert cluster.graph_command("optimize", "council") == [
         "optimize",
@@ -1424,25 +1391,10 @@ def test_a_maintenance_command_names_the_actor(monkeypatch, tmp_path):
     ]
 
 
-def test_0_13_addresses_a_graph_with_cluster(monkeypatch, tmp_path):
-    monkeypatch.setattr(entrypoint, "cli_speaks_targets", lambda: False)
-    (tmp_path / "cluster.yaml").write_text(
-        yaml.safe_dump({"storage": ROOT, "graphs": {"council": {}}})
-    )
-    cluster = entrypoint.Cluster(tmp_path, None, entrypoint.NoPeers(may_unlock=True))
-    assert cluster.graph_command("optimize", "council") == [
-        "optimize",
-        "--cluster",
-        ROOT,
-        "--graph",
-        "council",
-    ]
-
-
 def test_the_root_without_storage_is_the_absolute_config_directory(
     monkeypatch, tmp_path
 ):
-    """0.14 reads a bare relative name as a registered target, not a path."""
+    """The CLI reads a bare relative name as a registered target, not a path."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "cluster").mkdir()
     (tmp_path / "cluster" / "cluster.yaml").write_text(
@@ -1458,7 +1410,7 @@ def test_the_root_without_storage_is_the_absolute_config_directory(
 def test_a_relative_storage_targets_the_config_directory(
     monkeypatch, tmp_path, storage
 ):
-    """0.14 resolves a relative `storage` against the config directory, so the
+    """The CLI resolves a relative `storage` against the config directory, so the
     `--target` must too, from whatever directory the process runs in."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -1481,41 +1433,33 @@ def test_a_uri_or_absolute_storage_is_the_target_unchanged(root):
         ({"code": "state_lock_read_error", "severity": "warning"}, True),
     ],
 )
-def test_a_0_14_lock_read_that_did_not_reach_the_lock_refuses(
-    monkeypatch, dialect, diagnostic, state_found
+def test_a_lock_read_that_did_not_reach_the_lock_refuses(
+    monkeypatch, config_dir, diagnostic, state_found
 ):
-    if not dialect.targets:
-        pytest.skip("0.13 reads the lock from `cluster status`")
     fake = FakeOmnigraph(
-        dialect, plan={"ok": False, "diagnostics": [diagnostic], "changes": []}
+        config_dir, plan={"ok": False, "diagnostics": [diagnostic], "changes": []}
     )
     fake.state_found = state_found
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
-    cluster = entrypoint.Cluster(
-        dialect.config_dir, None, entrypoint.NoPeers(may_unlock=True)
-    )
+    cluster = entrypoint.Cluster(config_dir, None, entrypoint.NoPeers(may_unlock=True))
     with pytest.raises(BootRefused, match=diagnostic["code"]):
         cluster.lock()
 
 
-def test_a_0_14_plan_error_past_the_ledger_still_reads_the_lock(monkeypatch, dialect):
+def test_a_plan_error_past_the_ledger_still_reads_the_lock(monkeypatch, config_dir):
     """What a schema change planned without `--as` reports under policy."""
-    if not dialect.targets:
-        pytest.skip("0.13 reads the lock from `cluster status`")
     no_actor = {"code": "schema_preflight_failed", "severity": "error"}
     fake = FakeOmnigraph(
-        dialect,
+        config_dir,
         lock={"id": "01GRAPHOP", "operation": "graph_operation"},
         plan={"ok": False, "diagnostics": [no_actor], "changes": []},
     )
     monkeypatch.setattr(entrypoint, "run_omnigraph", fake)
-    cluster = entrypoint.Cluster(
-        dialect.config_dir, None, entrypoint.NoPeers(may_unlock=True)
-    )
+    cluster = entrypoint.Cluster(config_dir, None, entrypoint.NoPeers(may_unlock=True))
     assert cluster.lock()["lock_id"] == "01GRAPHOP"
 
 
-def test_a_target_the_cli_refuses_is_reported(monkeypatch, dialect):
+def test_a_target_the_cli_refuses_is_reported(monkeypatch, config_dir):
     refusal = {
         "error": "target_invalid: inline access supports local storage only",
         "code": "target_invalid",
@@ -1525,9 +1469,7 @@ def test_a_target_the_cli_refuses_is_reported(monkeypatch, dialect):
         return entrypoint.CommandResult(2, json.dumps(refusal))
 
     monkeypatch.setattr(entrypoint, "run_omnigraph", refuse)
-    cluster = entrypoint.Cluster(
-        dialect.config_dir, None, entrypoint.NoPeers(may_unlock=True)
-    )
+    cluster = entrypoint.Cluster(config_dir, None, entrypoint.NoPeers(may_unlock=True))
     with pytest.raises(BootRefused, match="local storage only"):
         cluster.plan()
 
@@ -1548,16 +1490,14 @@ def _has_persisted_locks() -> bool:
         return False
     from witan_core.omnigraph_install import _installed_version
 
-    # By release rather than by `version --json`, which 0.14 added: these
-    # tests also cover the 0.13 CLI path, and every release prints
-    # `--version`. 0.13 is the first pinned release on format 14.
+    # 0.16 is the first release whose converged apply releases its own lock.
     version = _installed_version(Path(found))
-    return version is not None and tuple(map(int, version.split("."))) >= (0, 13, 0)
+    return version is not None and tuple(map(int, version.split("."))) >= (0, 16, 0)
 
 
 requires_persisted_locks = pytest.mark.skipif(
     not _has_persisted_locks(),
-    reason="needs an omnigraph with persisted cluster locks (0.13 or newer)",
+    reason="needs omnigraph 0.16 or newer",
 )
 
 # `witan setup` and CI install only the `omnigraph` CLI from the release
@@ -1614,7 +1554,7 @@ def serve_until_locked_then_stop(
     """Run omnigraph-server until it holds its lock, then SIGTERM it.
 
     :param crash: SIGKILL it instead. A crashed server leaves its `serve`
-        lock on 0.13 and 0.14; a clean shutdown leaves it only on 0.13.
+        lock; a clean shutdown releases it.
     """
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -1670,12 +1610,11 @@ def test_real_restart_takes_over_the_serve_lock(cluster_dir):
 
 @requires_persisted_locks
 @requires_omnigraph_server
-def test_real_clean_shutdown_leaves_the_serve_lock_only_on_0_13(cluster_dir):
-    """0.14 releases writer admission after a proved clean shutdown."""
+def test_real_clean_shutdown_leaves_no_lock(cluster_dir):
     env = real_env(cluster_dir)
     entrypoint.converge(cluster_dir, env, entrypoint.NoPeers(may_unlock=True))
     serve_until_locked_then_stop(cluster_dir, env)
-    assert real_lock(cluster_dir)["locked"] is not entrypoint.cli_speaks_targets()
+    assert real_lock(cluster_dir)["locked"] is False
 
     entrypoint.converge(cluster_dir, env, entrypoint.NoPeers(may_unlock=True))
     assert real_lock(cluster_dir)["locked"] is False
@@ -1853,7 +1792,7 @@ def test_real_views_survive_a_boot_with_no_schema_change(cluster_dir):
 def test_real_interrupted_apply_is_reported_as_outstanding(cluster_dir):
     """Pins the signal D3 left unverified: plan's `cluster_deployment_outstanding`."""
     entrypoint.render_policy_groups(cluster_dir, str(cluster_dir / "tokens.json"))
-    target = ["--target", str(cluster_dir)] if entrypoint.cli_speaks_targets() else []
+    target = ["--target", str(cluster_dir)]
     plan = None
     for attempt in range(40):
         shutil.rmtree(cluster_dir / "__cluster", ignore_errors=True)

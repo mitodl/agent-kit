@@ -65,9 +65,9 @@ retained"), so the unlock after each command stays. The 0.17.1 CLI refuses
 Design: docs/internals/design/omnigraph-0-13-upgrade-spec.md (D5),
 omnigraph-0-14-upgrade-spec.md (D3), and omnigraph-0-18-upgrade-spec.md
 ("Maintenance passes `--claim`, still unlocks its own lock, and its actor
-gains `branch_claim`"). The Lease, the pod check, the CLI
-wrappers and their two dialects are the server entrypoint's
-(omnigraph_server_entrypoint.py), which this is installed beside.
+gains `branch_claim`"). The Lease, the pod check and the CLI wrappers are the
+server entrypoint's (omnigraph_server_entrypoint.py), which this is installed
+beside.
 """
 
 from __future__ import annotations

@@ -610,9 +610,8 @@ My policy-free runs didn't exercise this, so the denial is unverified.
 
 The entrypoint's other direct calls:
 
-- Boot converge's apply releases admission on 0.18 (above), so
-  `release_apply_lock` (`omnigraph_server_entrypoint.py:1498-1513`) finds
-  nothing to release.
+- Boot converge's apply releases admission on 0.18 (above), so the unlock that
+  followed it found nothing to release and was removed.
 - Branch drops go through a loopback server, which claims `main` itself.
 - Graph removal is a `cluster apply` (next decision).
 
@@ -661,17 +660,24 @@ refused. Whether anyone has one is unverified.
   (`witan/server.py:3705`); and `witan migrate storage`'s rebuild, which the
   local-stores decision chunks.
 
-### The lock handover stays until a CI rollout shows what 0.18 makes redundant
+### The lock handover stays, less the unlock after the boot's own apply
 
 0.18 fences a replaced server's writes to `main` (`v0.18.0.md:15-17,47`) and
 releases on clean shutdown (Verified (binary), above). Upstream still says
 read replicas and overlapping writers are unsupported and to prefer
 stop-then-start (`deployment.md:322-324`), and direct writes still keep
 admission (`deployment.md:301`). The maintenance window's exact-ID unlocks and
-the Lease therefore stay. Which entrypoint steps become redundant is for the task deciding what the
-entrypoint's lock handover keeps
-(tk-decide-what-the-omnigraph-server-entrypoint-s-lo-07a234), after a CI
-rollout with overlapping pods.
+the Lease therefore stay.
+
+One entrypoint step went: the force-unlock after the boot's own `cluster
+apply`. A converged apply has released its own lock since 0.16 (upstream PR
+1360), so the step only re-read the ledger. The pre-0.14 CLI path went with it,
+and the entrypoint now refuses a CLI older than 0.16, because before 0.16 that
+apply keeps its lock and the server would refuse to start behind it. Write fencing retires nothing else. The boot's direct
+apply still refuses any held lock, so a crashed server's lock has to be
+removed first, and removing it is safe only under the Lease and after the pod
+check. That follows from the engine's lock rules, so no CI rollout with
+overlapping pods was run for it.
 
 ### Features adopted after the cutover, each measured before a speedup is claimed
 
