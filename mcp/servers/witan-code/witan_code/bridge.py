@@ -73,6 +73,8 @@ def write_bindings(
     branch: str | None = None,
     actor: str | None = None,
     indexed_files: frozenset[str] | None = None,
+    parsed_every_file: bool = False,
+    repo_view_is_new: bool = False,
 ) -> int:
     """Purge stale bindings and merge in fresh ones for ``repo``.
 
@@ -120,6 +122,15 @@ def write_bindings(
     carried a binding (``from mitol import common`` matches no package
     consumer), because the files are read from the stored uses themselves.
 
+    ``parsed_every_file`` and ``repo_view_is_new`` are what the indexer knows
+    about the files this run skipped: there were none, or they match ``main``
+    because the repo's own view was forked from it just now. They decide
+    whether a branch view's load ends with its ``ViewComplete`` row. A file
+    that could not be read or parsed counts as parsed: withholding the row
+    for it would re-parse the whole checkout on every run until it can be. So
+    a file that fails in the run after a lost view keeps no bindings until it
+    changes or is force-reindexed.
+
     Returns the number of binding records written.
     """
     # Skip creating the store for a contract-less repo on its first index.
@@ -142,7 +153,7 @@ def write_bindings(
         actor=actor,
     )
     # The reads below never fork; create the branch (from bridge main) first.
-    client.ensure_branch()
+    bridge_view_existed = client.ensure_branch()
 
     try:
         all_rows = client.read_view("bridge.gq", "all_bindings", {})
@@ -193,8 +204,24 @@ def write_bindings(
     # RepoSymbol rows (`repo_symbol_rows` was read above, and the package-map
     # read excludes this repo). As its own commit it cost one more slot in the
     # bridge's serialized commit lane on every index.
+    #
+    # A branch view's `ViewComplete` row goes first, so it is in the first
+    # chunk to commit: a run that dies before its load leaves a view
+    # `view_lost` reads as unfinished. The load puts it back only when the
+    # view's rows are right for every file this run skipped. Files skipped
+    # under a repo view forked just now match main, which a bridge view from
+    # before that fork may not, whether or not it was complete.
+    finishes_view = bridge_branch is not None and (
+        parsed_every_file
+        or (not bridge_view_existed if repo_view_is_new else _held_complete(client))
+    )
     client.change_many(
         [
+            *(
+                [("bridge.gq", "delete_view_complete", {"slug": bridge_branch})]
+                if bridge_branch
+                else []
+            ),
             *(
                 ("bridge.gq", "delete_bindings_in_file", {"repo": repo, "file": rel})
                 for rel in sorted(purge_files)
@@ -294,7 +321,7 @@ def write_bindings(
     # Deduped apart from the bindings: two uses of one name on one line share
     # a slug, and a load carrying a slug twice is refused whole.
     records.extend(_dedupe([_external_use_record(u, repo) for u in external_uses]))
-    if bridge_branch:
+    if finishes_view:
         # Last, so it lands in the load's last batch: a view holds it only
         # once every record above has landed (`view_lost`). That holds only
         # while this load is all nodes, because `chunk_records` moves every
@@ -327,14 +354,23 @@ def view_lost(
 
     A view forked again whose write then failed is present and healthy but
     still holds main's rows. :func:`write_bindings` writes the view's
-    ``ViewComplete`` row last in its load, and bridge main never holds one,
-    so such a view lacks it and the next run is full too. That is the only
+    ``ViewComplete`` row last in the load of a run that accounts for every
+    file, and bridge main never holds one, so such a view lacks it and the next run is full too. That is the only
     sign on a served graph, where users cannot delete a view.
 
-    The row says that some write on the view finished, not that the last one
-    did: nothing deletes it. So a view that already holds it and then has a
-    run whose purge commits and whose load fails still reads as complete, and
-    the next run skips the purged files. That case is not covered yet.
+    The purge in :func:`write_bindings` deletes the row before anything else,
+    so a view that finished one write and then has a run whose purge commits
+    and whose load fails lacks it too. A run that fails before its purge
+    commits anything keeps the row: the view still holds the previous run's
+    bindings, and the next run skips the files whose hashes that run stored.
+
+    A failed check here reads as ``False``, so the run it lets through may skip
+    files whose bindings are missing. That run does not put the row back:
+    :func:`write_bindings` reads it again before its purge, and a view that
+    lacks it gets it only from a run that accounts for every file. The check
+    is therefore repeated on every run until one succeeds. Two runs writing
+    one view at once can still mark it complete with bindings missing, when
+    one's load lands after the other's purge and the other's load then fails.
 
     The answer comes from the view's state, not from this run, so a run that
     dies before :func:`write_bindings` leaves the next one the same answer.
@@ -407,6 +443,17 @@ def migrate_local(cfg: cfg_module.Config) -> bool:
         logger.warning("witan.code.bridge.migrate_failed", exc_info=True)
         return False
     return True
+
+
+def _held_complete(client: OmnigraphClient) -> bool:
+    """Whether ``client``'s view holds its ``ViewComplete`` row, with a failed
+    read as ``False``: that costs the next run a full parse, where ``True``
+    could mark a view complete that is missing bindings."""
+    try:
+        return _view_complete(client)
+    except Exception:  # bridge is best-effort, never fatal
+        logger.warning("witan.code.bridge.view_check_failed", exc_info=True)
+        return False
 
 
 def _view_complete(client: OmnigraphClient) -> bool:

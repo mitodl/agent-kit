@@ -673,52 +673,184 @@ def test_a_lost_bridge_view_gets_every_files_bindings_again(
     assert not any("on-main" in k for k in endpoints())
 
 
-@requires_stack
-def test_delete_view_complete_makes_a_finished_view_read_as_lost(tmp_path, monkeypatch):
-    """The mutation a branch write's purge will run first, shipped a release
-    ahead of that purge: run on a view that finished a write, it removes the
-    view's row, so `view_lost` sends the next run through the whole checkout
-    if the load after the purge then fails."""
-    import functools
+class _FinishedView:
+    """A checkout on `feature/done` whose bridge view finished one write."""
 
-    from witan_code import bridge, indexer
-    from witan_code import config as cfg_module
-    from witan_code import identity as identity_module
-    from witan_code import repo as repo_module
+    def __init__(self, tmp_path, monkeypatch):
+        from witan_code import config as cfg_module
+        from witan_code import indexer
+        from witan_code.graph import OmnigraphClient
+
+        monkeypatch.setenv("WITAN_REPO", REPO)
+        monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
+        self.monkeypatch = monkeypatch
+        self.cfg = cfg_module.load()
+        self.index_path = indexer.index_path
+        self.base = _git_repo(tmp_path / "r")
+        self.write("client.ts", "on-main")
+        self.write("other.ts", "other")
+        self.index()
+        _git(self.base, "checkout", "-q", "-b", "feature/done")
+        self.write("client.ts", "first")
+        self.index()
+        store = str(cfg_module.bridge_store_path(self.cfg.code_dir))
+        (self.view,) = [
+            b
+            for b in OmnigraphClient(store, self.cfg.queries_dir).list_branches()
+            if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_done")
+        ]
+        self.client = OmnigraphClient(store, self.cfg.queries_dir, branch=self.view)
+        assert self.complete()
+        assert self.files() == {"client.ts", "other.ts"}
+
+    def write(self, name, endpoint):
+        (self.base / name).write_text(f'const a = fetch("/api/v0/{endpoint}/");\n')
+
+    def index(self, **kwargs):
+        return self.index_path(self.base, config=self.cfg, **kwargs)
+
+    def drop_repo_view(self):
+        """What a code-graph schema upgrade does: the bridge view stays."""
+        from witan_code import config as cfg_module
+        from witan_code.graph import OmnigraphClient
+
+        code = OmnigraphClient(
+            str(cfg_module.store_path(REPO, self.cfg.code_dir)), self.cfg.queries_dir
+        )
+        (view,) = [b for b in code.list_branches() if b.endswith("feature_done")]
+        code.delete_branch(view)
+
+    def index_with_failing_load(self, **kwargs):
+        from witan_code.graph import OmnigraphClient
+
+        real_load = OmnigraphClient.load
+
+        def load(client, *args, **kw):
+            if client.branch == self.view:
+                raise RuntimeError("bridge load failed")
+            return real_load(client, *args, **kw)
+
+        with self.monkeypatch.context() as m:
+            m.setattr(OmnigraphClient, "load", load)
+            stats = self.index(**kwargs)
+        assert stats.bridge_failed
+        assert "client.ts" not in self.files(), "the purge landed, the load did not"
+
+    def complete(self):
+        return bool(self.client.read("bridge.gq", "view_complete", {"slug": self.view}))
+
+    def endpoints(self):
+        rows = self.client.read("bridge.gq", "all_bindings", {})
+        return {(r["file"], r["key_norm"]) for r in rows if r["repo"] == REPO}
+
+    def files(self):
+        return {file for file, _ in self.endpoints()}
+
+    def assert_next_run_restores_every_file(self):
+        stats = self.index()
+        assert stats.skipped == 0, "every file is parsed again"
+        assert self.files() == {"client.ts", "other.ts"}
+        assert any("second" in key for _, key in self.endpoints())
+        assert not any("first" in key for _, key in self.endpoints())
+        assert self.complete()
+        assert self.index().indexed == 0, "incremental again"
+
+
+@requires_stack
+@pytest.mark.parametrize(
+    "failed", ["load", "load of a forced run", "second purge chunk"]
+)
+def test_a_failed_write_on_a_finished_view_gets_every_files_bindings_again(
+    failed, tmp_path, monkeypatch
+):
+    """A run whose bridge purge commits, in whole or in part, and which then
+    fails has already stored its files' hashes, so the next run would skip
+    them with their bindings gone. The purge deletes the `ViewComplete` row of
+    the earlier run in its first commit, so that next run re-parses the whole
+    checkout."""
+    from witan_code import bridge
     from witan_code.graph import OmnigraphClient
 
-    monkeypatch.setenv("WITAN_REPO", REPO)
-    monkeypatch.setenv("WITAN_CODE_DIR", str(tmp_path / "code"))
-    cfg = cfg_module.load()
-    bridge_store = str(cfg_module.bridge_store_path(cfg.code_dir))
+    repo = _FinishedView(tmp_path, monkeypatch)
+    repo.write("client.ts", "second")
+    if failed == "second purge chunk":
+        real_change = OmnigraphClient.change
 
-    base = _git_repo(tmp_path / "r")
-    (base / "client.ts").write_text('const a = fetch("/api/v0/on-main/");\n')
-    indexer.index_path(base, config=cfg)
-    _git(base, "checkout", "-q", "-b", "feature/done")
-    (base / "client.ts").write_text('const a = fetch("/api/v0/on-branch/");\n')
-    indexer.index_path(base, config=cfg)
-    (view,) = [
-        b
-        for b in OmnigraphClient(bridge_store, cfg.queries_dir).list_branches()
-        if b.endswith(f"{cfg_module.sanitize_slug(REPO)}/feature_done")
-    ]
-    client = OmnigraphClient(bridge_store, cfg.queries_dir, branch=view)
-    # As index_paths asks it.
-    lost = functools.partial(
-        bridge.view_lost,
-        cfg,
-        REPO,
-        branch=repo_module.store_branch(base),
-        actor=identity_module.actor_id(),
-    )
-    assert client.read("bridge.gq", "view_complete", {"slug": view})
-    assert not lost()
+        def change(client, query_file, query_name, *args, **kwargs):
+            if client.branch == repo.view and query_name == "delete_bindings_in_file":
+                raise RuntimeError("purge chunk failed")
+            return real_change(client, query_file, query_name, *args, **kwargs)
 
-    client.change("bridge.gq", "delete_view_complete", {"slug": view})
+        with monkeypatch.context() as m:
+            m.setattr(bridge, "_PURGE_BATCH_SIZE", 1)
+            m.setattr(OmnigraphClient, "change", change)
+            assert repo.index().bridge_failed
+    else:
+        repo.index_with_failing_load(force=failed == "load of a forced run")
+    assert not repo.complete()
 
-    assert client.read("bridge.gq", "view_complete", {"slug": view}) == []
-    assert lost()
+    repo.assert_next_run_restores_every_file()
+
+
+@requires_stack
+@pytest.mark.parametrize("missed", ["the check fails", "the repo view is new"])
+def test_a_run_that_skips_files_does_not_finish_a_lost_view(
+    missed, tmp_path, monkeypatch
+):
+    """The run after a failed load can go ahead without learning the bridge
+    view is lost: the check itself fails, or the repo view was dropped and
+    forked again so nothing is asked. It skips files whose bindings are
+    missing, so it must leave the view unmarked for the run after it."""
+    from witan_code import bridge
+
+    repo = _FinishedView(tmp_path, monkeypatch)
+    repo.write("client.ts", "second")
+    repo.index_with_failing_load(force=True)
+    assert repo.files() == set(), "a forced run purges every file"
+
+    with monkeypatch.context() as m:
+        if missed == "the check fails":
+            real_check = bridge._view_complete
+            failures = [RuntimeError("bridge unavailable")]
+
+            def check(client):
+                if failures:
+                    raise failures.pop()
+                return real_check(client)
+
+            m.setattr(bridge, "_view_complete", check)
+        else:
+            repo.drop_repo_view()
+        stats = repo.index()
+
+    assert not stats.bridge_failed
+    assert stats.skipped
+    assert "other.ts" not in repo.files()
+    assert not repo.complete()
+
+    repo.assert_next_run_restores_every_file()
+
+
+@requires_stack
+def test_a_new_repo_view_does_not_trust_an_older_complete_bridge_view(
+    tmp_path, monkeypatch
+):
+    """A repo view forked from main again skips the files that match main. The
+    complete bridge view from before can hold this branch's earlier bindings
+    for one of them, here `client.ts` after its change was reverted, so that
+    run must not mark the view complete again."""
+    repo = _FinishedView(tmp_path, monkeypatch)
+    repo.drop_repo_view()
+    repo.write("client.ts", "on-main")
+
+    stats = repo.index()
+    assert (stats.indexed, stats.bridge_failed) == (0, False)
+    assert not repo.complete()
+
+    assert repo.index().skipped == 0, "every file is parsed again"
+    assert not any("first" in key for _, key in repo.endpoints())
+    assert any("on-main" in key for _, key in repo.endpoints())
+    assert repo.complete()
 
 
 @requires_stack
