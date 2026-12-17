@@ -693,6 +693,11 @@ Print workflow context (active WorkflowProjects, ready Tasks) for the
 current git repo to stdout, for the `UserPromptSubmit` hook
 (`~/.claude/hooks/workflow-context-inject.sh`). No flags.
 
+With `WITAN_PROMPT_MEMORY=1` it also looks up one team memory matching the
+prompt and prints it first. This is a trial and off by default, because it
+sends typed prompts of 4 to 30 words to the target's witan server. It does
+nothing on a local store.
+
 ### `session-checkpoint`
 
 Auto-close the active WorkflowSession on agent stop: reads back the session

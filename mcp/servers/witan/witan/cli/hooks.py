@@ -14,7 +14,7 @@ from typing import TypeVar
 from witan_core.observability import get_logger
 
 from .. import config as cfg_module
-from .. import session_summary
+from .. import prompt_memory, session_summary
 from ._common import _fn, app
 from .selected_target import selected_target
 
@@ -67,11 +67,11 @@ def inject_context(*, debug: bool = False) -> None:
         # would build, not `cfg_module.load()`'s local-store `graph_uri`.
         from ._common import remote_proxy
 
-        text = ctx_module.inject_context_remote(
-            remote_proxy(remote), remote.url, debug=debug
-        )
+        proxy = remote_proxy(remote)
+        prompt_block = _start_prompt_memory(proxy)
+        text = ctx_module.inject_context_remote(proxy, remote.url, debug=debug)
         queued = ctx_module.journal_line(remote.url, debug=debug)
-        text = "\n\n".join(part for part in (queued, text) if part)
+        text = "\n\n".join(part for part in (queued, prompt_block(), text) if part)
         if text:
             print(text)
         return
@@ -107,6 +107,57 @@ def inject_context(*, debug: bool = False) -> None:
     )
     if text:
         print(text)
+
+
+def _start_prompt_memory(proxy) -> Callable[[], str]:
+    """Start looking up a memory for this prompt; the result renders its block.
+
+    Beside the context reads rather than after them, so it adds to the prompt
+    only what it takes beyond theirs. The block is empty when the trial is off
+    (``witan.prompt_memory``), the prompt is not one to search with, nothing
+    matched, or the lookup outran its budget.
+
+    Stdin is read only when the trial is on, so the hook stays safe to run
+    with a stdin nobody closes.
+
+    No lookup starts while writes are queued for the deployment. Any proxy call
+    sends those first, and a lookup abandoned at its budget would take the
+    write's outcome with it.
+
+    :param proxy: The deployment's ``RemoteServerProxy``.
+    """
+    payload = _hook_payload() if prompt_memory.enabled() else {}
+    if not prompt_memory.searchable(payload):
+        return lambda: ""
+    deadline = time.monotonic() + prompt_memory.BUDGET_SECONDS
+    found: list[list[dict]] = []
+
+    def look_up() -> None:
+        found.append(
+            prompt_memory.lookup(
+                lambda **kwargs: _fn(proxy.memory_for_prompt)(**kwargs), payload
+            )
+        )
+
+    worker = threading.Thread(target=look_up, daemon=True)
+    try:
+        if proxy.journal.has_pending():
+            return lambda: ""
+        worker.start()
+    except (OSError, RuntimeError):  # unreadable journal, or no thread to be had
+        return lambda: ""
+
+    def block() -> str:
+        worker.join(max(0.0, deadline - time.monotonic()))
+        try:
+            return (
+                prompt_memory.render(found[0], payload["session_id"]) if found else ""
+            )
+        except Exception as exc:  # noqa: BLE001 -- the context still prints
+            logger.debug("witan.prompt_memory.failed", error=type(exc).__name__)
+            return ""
+
+    return block
 
 
 @app.command(name="session-checkpoint")

@@ -242,6 +242,7 @@ _ADMIN_ONLY = frozenset(
 _READ_ONLY = frozenset(
     {
         "memory_contradictions",
+        "memory_for_prompt",
         "memory_get",
         "memory_list",
         "memory_search",

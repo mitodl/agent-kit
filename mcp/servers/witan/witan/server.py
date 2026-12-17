@@ -4297,13 +4297,25 @@ def _task_memories(task: dict) -> tuple[list[dict], dict[str, tuple]]:
             row[_SCORE_COLUMN] or 0.0,
             row[_TITLE_SCORE_KEY] or 0.0,
         )
+    return _surfaced_records(list(rows.values()), _SURFACED_MEMORY_LIMIT), scores
+
+
+def _surfaced_records(rows: list[dict], limit: int) -> list[dict]:
+    """The first ``limit`` of ``rows`` still current, as an agent is shown them.
+
+    :param rows: Memory rows, best first.
+    :param limit: How many to keep, counted after dropping superseded ones.
+    :returns: ``slug``, ``kind``, ``title``, ``author``, ``excerpt`` and
+        ``screening`` of each.
+    :rtype: list[dict]
+    """
     if not rows:
-        return [], scores
+        return []
     superseded = {
         row["slug"] for row in client.read("read.gq", "all_superseded_slugs", {})
     }
-    current = [row for row in rows.values() if row["slug"] not in superseded]
-    memories = [
+    current = [row for row in rows if row["slug"] not in superseded]
+    return [
         {
             "slug": row["slug"],
             "kind": row["kind"],
@@ -4312,9 +4324,8 @@ def _task_memories(task: dict) -> tuple[list[dict], dict[str, tuple]]:
             "excerpt": row["content"][:_RESULT_EXCERPT_CHARS],
             "screening": row["screening"],
         }
-        for row in screen.attach(client, "Memory", current[:_SURFACED_MEMORY_LIMIT])
+        for row in screen.attach(client, "Memory", current[:limit])
     ]
-    return memories, scores
 
 
 _MCP_SESSION_HEADER = "mcp-session-id"
@@ -6731,6 +6742,52 @@ def workflow_project_run_memories(
         considered=considered,
         tasks=[m["task"] for m in memories],
     )
+    return memories
+
+
+@_tool(READ)
+def memory_for_prompt(
+    prompt: str,
+    exclude: list[str] | None = None,
+    session_id: str | None = None,
+) -> list[dict]:
+    """
+    The one memory a free-text prompt matches best, or nothing.
+
+    Listed only to witan's CLI (``witan.cli_only``), whose UserPromptSubmit hook
+    calls it when ``WITAN_PROMPT_MEMORY`` is on. Logs one
+    ``witan.memory.surfaced`` line with ``surface="prompt"``, empty and failed
+    lookups included, for the reason ``_surfaced_for_claim`` gives. The prompt
+    itself is never logged, so a failure is named by its type alone: an engine
+    error can quote the query.
+
+    Uses a task title's score floors (``_title_matches``). Higher ones were
+    tried on 400 real prompts and dropped two thirds of the matches without
+    leaving a clearly better share of useful ones.
+
+    Parameters
+    ----------
+    prompt:
+        What the user typed.
+    exclude:
+        Memory slugs this session was already shown.
+    session_id:
+        Your agent session id; only logged.
+    """
+    memories: list[dict] = []
+    scores: dict[str, tuple] = {}
+    try:
+        rows = [r for r in _title_matches(prompt) if r["slug"] not in (exclude or [])]
+        memories = _surfaced_records(rows, 1)
+        scores = {
+            r["slug"]: (r[_SCORE_COLUMN] or 0.0, r[_TITLE_SCORE_KEY] or 0.0)
+            for r in rows
+        }
+    except Exception as exc:  # noqa: BLE001 -- logged by type, never fails the hook
+        logger.warning(
+            "witan.memory.surface_failed", surface="prompt", error=type(exc).__name__
+        )
+    _log_surfaced("prompt", memories, scores, session_id)
     return memories
 
 
