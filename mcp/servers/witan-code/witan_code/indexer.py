@@ -638,9 +638,11 @@ def index_paths(
     # for every file the content-hash skip below passes over, and every later
     # run would pass over them too. So this run indexes the whole checkout and
     # re-parses every file, whatever it was asked to index. A repo view this
-    # run created is forked from main too, so the two agree without it. A
-    # migration that failed above counts as lost too, since the one in
-    # write_bindings can still drop the bridge view after the skip.
+    # run created is forked from main too, so it agrees with a bridge view this
+    # run also creates; `write_bindings` leaves an older bridge view unmarked,
+    # and the next run lands here. A migration that failed above counts as lost
+    # too, since the one in write_bindings can still drop the bridge view after
+    # the skip.
     bridge_lost = view_existed and (
         not bridge_migrated
         or bridge_module.view_lost(cfg, slug, branch=git_branch, actor=actor)
@@ -910,6 +912,8 @@ def index_paths(
             branch=git_branch,
             actor=actor,
             indexed_files=frozenset(indexed_rel) if can_purge else None,
+            parsed_every_file=force and full_repo and not walk_errors,
+            repo_view_is_new=not view_existed,
         )
     except Exception as exc:  # bridge is best-effort, never fatal
         # ERROR, not warning, and the level is the whole mechanism. Sentry's

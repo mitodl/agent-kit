@@ -168,7 +168,9 @@ def test_a_duplicate_create_is_refused_by_its_code_and_ensure_branch_rides_it(
 BRIDGE_REPO = "https://github.com/test/served-bridge"
 
 
-def test_a_bridge_view_whose_load_failed_after_it_was_forked_again_forces_a_full_run(
+@pytest.mark.parametrize("reaped", [True, False], ids=["reaped", "finished"])
+def test_a_bridge_view_whose_load_failed_forces_a_full_run(
+    reaped,
     tmp_path,
     monkeypatch,
     logged_in_actor,
@@ -178,7 +180,9 @@ def test_a_bridge_view_whose_load_failed_after_it_was_forked_again_forces_a_full
     forks a reaped view from bridge main again and then fails its load leaves
     the view in place, holding main's rows less whatever the purge took. The
     next run has to re-parse every file anyway, or `client.ts`, unchanged
-    since the branch run, keeps no branch endpoint on the view from then on."""
+    since the branch run, keeps no branch endpoint on the view from then on.
+    The same goes for a view that was never reaped, whose `ViewComplete` row
+    from the branch run the purge has to delete."""
     srv = tmp_path / "srv"
     srv.mkdir()
     with serve(
@@ -221,7 +225,12 @@ def test_a_bridge_view_whose_load_failed_after_it_was_forked_again_forces_a_full
 
         assert any("on-branch" in k for k in endpoints())
 
-        main.delete_branch(view)  # as the reaper does
+        if reaped:
+            main.delete_branch(view)  # as the reaper does
+        else:
+            (base / "client.ts").write_text(
+                'const a = fetch("/api/v0/on-branch-again/");\n'
+            )
         real_load = OmnigraphClient.load
 
         def load(self, *args, **kwargs):
@@ -233,7 +242,7 @@ def test_a_bridge_view_whose_load_failed_after_it_was_forked_again_forces_a_full
             m.setattr(OmnigraphClient, "load", load)
             stats = indexer.index_path(base, config=cfg)
         assert stats.bridge_failed
-        assert view in main.list_branches(), "forked again, then its load failed"
+        assert view in main.list_branches(), "there, but its load failed"
         # The purge landed and the load did not.
         assert not any("on-branch" in k for k in endpoints())
 

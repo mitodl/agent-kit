@@ -343,10 +343,11 @@ query view_complete($slug: String) {
     return { $v.slug }
 }
 
-// For a branch write's purge to run first, so a view whose later load fails
-// after the purge commits reads as lost instead of complete. It ships a
-// release ahead of the purge that calls it, because a served client runs the
-// server's copy of this file.
+// A branch write's purge runs this first, so a view whose load fails after the
+// purge commits reads as lost instead of complete. The ViewComplete comment in
+// bridge-schema.pg still says nothing deletes the row. Correct it with the next
+// real schema change: omnigraph plans a comment-only edit as a schema change
+// too, and the deploy deletes every bridge view to apply one.
 query delete_view_complete($slug: String) {
     delete ViewComplete where slug = $slug
 }
