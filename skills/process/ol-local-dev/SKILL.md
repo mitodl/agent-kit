@@ -1,16 +1,14 @@
 ---
 name: ol-local-dev
 description: >
-  Work safely in ol-infrastructure's local-dev environment: the k3d cluster
-  (kube context `local-dev`) that Tilt and Pulumi run, serving mit-learn,
-  mitxonline, learn-ai, Open edX and the rest at `*.mit.test`. Use whenever a
-  task runs tests, management commands or scripts in an app pod, reads pod or
-  Tilt logs, logs in to a `*.mit.test` site, seeds data, changes per-developer
-  config, or finds the cluster or Tilt down — and whenever work happens in a git
-  worktree of an app (running its backend tests with test-in-pod.py, serving its
-  frontend in a wtN.learn.mit.test slot with frontend-slot.py, cleaning up).
-  Covers what to confirm before touching the developer's stack, `tilt trigger`'s
-  destructive side, kubectl exec targets, and keeping docker compose out of it.
+  Work in ol-infrastructure's local-dev stack: the k3d cluster (kube context
+  `local-dev`) that serves mit-learn, mitxonline, learn-ai, Open edX and more
+  at `*.mit.test`. Use when a task runs tests, management commands or scripts
+  in an app pod; reads pod or Tilt logs; logs in to a `*.mit.test` site; seeds
+  data or changes per-developer config; finds the cluster or Tilt down; or
+  works in a git worktree of an app (test-in-pod.py, frontend-slot.py). Covers
+  what to confirm before touching a shared stack, what `tilt trigger`
+  destroys, and why app commands go through `kubectl exec`, not docker compose.
 license: BSD-3-Clause
 metadata:
   category: process
@@ -22,22 +20,20 @@ metadata:
 
 [`local-dev/README.md`](https://github.com/mitodl/ol-infrastructure/blob/main/local-dev/README.md) is the reference for every command and URL. This skill does not restate it. It holds what the README doesn't: the rules that keep an agent from breaking a stack someone else is using, and where to look for each task.
 
-## The stack is the developer's
+## The stack is shared
 
-One cluster serves everything, the developer is usually using it while you work, and other agent sessions may be using it too.
+One cluster serves every app, built from the main checkouts. Expect others to be using it while you work: the session working in those main checkouts, sessions working in worktrees, and the developer's browser. Whatever you restart, retrigger or reconfigure, you do to all of them.
 
-**If the developer has said the stack is yours for this work** ("restart local-dev as needed", common while working on local-dev itself), the confirmations below don't apply for that session: start, stop, restart, recreate, trigger and fix as the work needs, and say what you did. Without that, follow them.
-
-- **Confirm before you start, stop, restart or recreate any of it**: `start.sh`, `stop.sh`, `teardown.sh`, `setup.sh`, `k3d cluster start|stop`, `tilt up|down`, deleting or restarting pods.
+- **Confirm before you start, stop, restart or recreate any of it**: `start.sh`, `stop.sh`, `teardown.sh`, `setup.sh`, `k3d cluster start|stop`, `tilt up|down`, deleting or restarting pods. A standing go-ahead counts: when the developer says something like "restart local-dev as needed" (common while working on local-dev itself), start, stop, restart and fix as the work needs for that session, and say what you did.
 - **When something looks broken, wait a little, then report; don't fix it by restarting.** Pods mid-rollout, crash-looping containers and a gateway answering 502 usually recover on their own within a few minutes, since Kubernetes restarts containers and finishes rollouts by itself. Wait for that with a bounded check of about five minutes (`kubectl rollout status --timeout=5m`, or a loop with that limit), not indefinitely. If it hasn't recovered, tell the developer what you saw (pod status, recent events, the failing log lines) and the README troubleshooting entry that matches, and keep working on what doesn't need the cluster. A cluster that is stopped or empty is often deliberate (mid-teardown, mid-recreate): ask before starting it.
-- **Know what `tilt trigger` does to a resource before you run it.** On a `seed-*` or `kc-*` resource it re-runs the command; that is how the README runs seeds. On `local-infra-core` and `local-infra-apps` it re-runs `pulumi up` across the shared services or every app, and `prune-docker` is a break-glass cleanup that can orphan running containers: confirm before either. On anything that deploys Kubernetes objects it is a force update: Tilt deletes the objects and applies them again. On a Pulumi-rendered app (mitxonline, learn-ai, mit-learn's Next.js) that is `pulumi destroy` plus `pulumi up`. `uncategorized` holds every YAML-applied app's ConfigMaps and Secrets, plus the `openedx` Namespace when Open edX is enabled; triggering it once deleted that namespace and its databases. Don't trigger `uncategorized` unless the stack is yours, and then only knowing it deletes that data.
-- **Don't start Tilt from a shell that ends with your session** (a background command you launched, for one). Tilt stops when that shell does, and the cluster carries on with no file sync and no UI. `start.sh` ends by running Tilt in the foreground, so when the stack needs starting, ask the developer to run `start.sh` in their own terminal, even when the stack is yours.
+- **Know what `tilt trigger` does to a resource before you run it.** On a `seed-*` or `kc-*` resource it re-runs the command; that is how the README runs seeds. On `local-infra-core` and `local-infra-apps` it re-runs `pulumi up` across the shared services or every app, and `prune-docker` is a break-glass cleanup that can orphan running containers: confirm before either. On anything that deploys Kubernetes objects it is a force update: Tilt deletes the objects and applies them again. On a Pulumi-rendered app (mitxonline, learn-ai, mit-learn's Next.js) that is `pulumi destroy` plus `pulumi up`. `uncategorized` holds every YAML-applied app's ConfigMaps and Secrets, plus the `openedx` Namespace when Open edX is enabled; triggering it once deleted that namespace and its databases. Don't trigger `uncategorized` without a go-ahead, and then only knowing it deletes that data.
+- **Don't start Tilt from a shell that ends with your session** (a background command you launched, for one). Tilt stops when that shell does, and the cluster carries on with no file sync and no UI. `start.sh` ends by running Tilt in the foreground, so when the stack needs starting, ask the developer to run `start.sh` in their own terminal, even with a go-ahead.
 - **Always pass `--context local-dev` to kubectl.** A bare `kubectl` goes to the current context, which can point at a deployed cluster. If a command needs any other context, stop and hand it to the developer.
 - **Confirm before switching the branch of, or editing, a main checkout, unless the developer asked for it.** Tilt builds and syncs from the main checkouts, so their branch is what the stack serves. In the ol-infrastructure main checkout the same goes for the stack's own definition, half-finished edits included: a save under `local-dev/infra/modules/` or to a `local-dev/infra/*/__main__.py` runs `pulumi up` on the shared services within seconds, and a save to a Pulumi-rendered app's definition (`local-dev/apps/<app>/pulumi/`, `src/ol_infrastructure/applications/<app>/`, or the shared `src/ol_infrastructure/components/services` and `lib`) re-applies that app and restarts its pods. Do your own work in a worktree (see [Worktrees](#worktrees)). The exception is the developer's per-app config files (see the Tasks table): the stack reads them from the main checkout only, so changing config means editing them there, after confirming. When you are asked to switch, check `git status` first and leave the developer's uncommitted work where it is.
 - **Keep scratch files out of a synced checkout.** Tilt copies new files in an app checkout into its pods. Put scratch output in your scratch directory or a worktree.
 - **Run app commands in the cluster, not in docker compose.** When the app runs in local-dev, its tests, migrations and management commands go through `kubectl exec`, even where the app repo's `AGENTS.md` still documents `docker compose run`. docker or compose is still fine for tooling that is not one of the apps, such as an OpenAPI generator container or a one-off image build.
 - **The app pods are shared.** The developer's browser, other sessions' commands and your own all run in the same pod, under a small memory limit (mitxonline's is 1Gi unless the developer raised it). A second Django process or a parallel pytest run gets the pod OOM-killed, which loses everyone's in-flight work and everything under its `/tmp`. Run suites with `test-in-pod.py` (below), not in the app pod.
-- **Never delete a stuck node, PV or PVC to "unstick" it, and never clean up disk with `docker system prune`, `docker volume rm` or `docker rm` on a `k3d-*` container.** Postgres keeps its only copy of the data in a volume of one node's container (README "Disk Management" covers safe cleanup). This holds even when the stack is yours. The README troubleshooting entries "`kubectl exec` fails with a 502" and "k3s exits with `failed to find interface with specified node ip`" recover a stuck node without losing data (`heal-exec.sh`, `docker restart` of the node): follow them when the stack is yours, and otherwise report the problem and point the developer at them.
+- **Never delete a stuck node, PV or PVC to "unstick" it, and never clean up disk with `docker system prune`, `docker volume rm` or `docker rm` on a `k3d-*` container.** Postgres keeps its only copy of the data in a volume of one node's container (README "Disk Management" covers safe cleanup). This holds even with a go-ahead. The README troubleshooting entries "`kubectl exec` fails with a 502" and "k3s exits with `failed to find interface with specified node ip`" recover a stuck node without losing data (`heal-exec.sh`, `docker restart` of the node): follow them with a go-ahead, and otherwise report the problem and point the developer at them.
 
 ## Tasks
 
