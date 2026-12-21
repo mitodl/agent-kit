@@ -67,10 +67,14 @@ from `agent_start`, and fills the message in at its `message_end`, after Pi
 shows the prompt. The wait looks like the model thinking, as with Claude
 Code's hooks, but isn't shorter. Both reads run at once.
 
-A block is sent only when it changed since the copy already in context (and
-again after `session_compact` or `session_tree`); otherwise the message stays
-empty, which pi-claude-code and Pi's Anthropic, OpenAI and Google providers
-skip (Bedrock sends it as `<empty>`). The system prompt is left
+A block is saved only when it changed since the copy already in context (and
+again after `session_compact` or `session_tree`); a block that differs only in
+its `(live, HH:MM UTC)` stamps counts as unchanged. Otherwise the message
+stays empty. Each request then carries one copy of each block: a
+`context_with_system` handler drops older copies and empty placeholders from
+what is sent (Bedrock would send an empty one as `<empty>`), not from the
+session, so old copies stay saved and compaction still summarises them. A changed
+block re-sends everything after the copy it replaces. The system prompt is left
 alone: the blocks change during a session, and a changed system prompt costs
 Pi's Claude Code providers a full uncached replay of the conversation.
 
@@ -86,11 +90,14 @@ Pi's Claude Code providers a full uncached replay of the conversation.
   `witan code …` when no `witan-code` executable is on PATH
   (`uv tool install --with witan-code witan-council` exposes only `witan`).
 
-Cancelling a run (Escape) kills a read still running: the code-graph message
-stays empty, and the workflow message carries only the session-id line. A
-read that already finished is kept. If the workflow read is killed
+Cancelling a run (Escape) kills a read still running, and its message stays
+empty, so the block already in context stays the current one. A read that
+already finished is kept. If the workflow read is killed
 after the CLI rendered a comment, that comment is marked delivered without
-being shown; it is still on the task (`task_get`). `session_shutdown` kills a
+being shown; it is still on the task (`task_get`). The same happens when a
+run is cancelled after its workflow read finished but before the model saw
+it (say, while the code-graph read is still running) and the next run brings
+a different block, since only the newest copy is sent. `session_shutdown` kills a
 read still running, so `pi -p` exits promptly.
 
 Behaviour tests: each package's `tests/pi/*.test.mjs`, run under Node by

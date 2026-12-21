@@ -8,7 +8,9 @@
   prompt. Cancelling the run kills the read.
 - The code-graph block reaches the model as that hidden message, sent only
   when it changed, instead of replacing the system prompt: a changed system
-  prompt makes pi-claude-code replay the conversation uncached.
+  prompt makes pi-claude-code replay the conversation uncached. Each request
+  carries only the newest copy; older copies and empty placeholders are
+  dropped from what is sent.
 - The extension runs `witan code …` when `witan-code` isn't on PATH, as with
   `uv tool install --with witan-code witan-council`, which exposes only
   `witan`. It called `witan-code` alone and did nothing there.

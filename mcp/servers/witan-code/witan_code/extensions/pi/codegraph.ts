@@ -33,6 +33,34 @@ function asContext(text: string): string {
 	return `<witan-context>\nBackground context from witan, not part of the user's request.\n\n${text}\n</witan-context>`;
 }
 
+/** `(live, HH:MM UTC)` stamps removed: a block that differs only in them is unchanged. */
+function unstamped(text: string): string {
+	return text.replace(/ \(live, \d{2}:\d{2} UTC\)/g, "");
+}
+
+/**
+ * The request with one copy of our block: the oldest of the trailing run of
+ * copies that match the newest. Older copies and empty placeholders are dropped.
+ * Saved messages stay; undefined when there is nothing to drop.
+ */
+function oneCopy(messages: any[], customType: string): any[] | undefined {
+	const ours = new Set<number>();
+	messages.forEach((m, i) => {
+		if (m?.role === "custom" && m.customType === customType) ours.add(i);
+	});
+	let keep = -1;
+	let newest: string | undefined;
+	for (const i of [...ours].reverse()) {
+		const content = messages[i].content;
+		if (typeof content !== "string" || !content) continue; // a placeholder
+		if (newest === undefined) newest = unstamped(content);
+		else if (unstamped(content) !== newest) break;
+		keep = i;
+	}
+	if (ours.size === (keep < 0 ? 0 : 1)) return undefined;
+	return messages.filter((_, i) => i === keep || !ours.has(i));
+}
+
 /** `pi` when pi-mcp-adapter's `mcp` proxy tool is registered, else `pi-builtin`. */
 function piClient(pi: ExtensionAPI): "pi" | "pi-builtin" {
 	try {
@@ -176,17 +204,29 @@ export default function codegraphExtension(pi: ExtensionAPI): void {
 		reading = read(ctx?.cwd ?? process.cwd(), ctx?.signal);
 	});
 
-	// Send the block only when it changed; otherwise the message stays empty,
-	// which pi-claude-code and the Anthropic, OpenAI and Google providers skip
-	// (Bedrock sends it as "<empty>").
+	// Fill the message only when the block changed, live stamps aside;
+	// otherwise it stays empty.
 	pi.on("message_end", async (event: any) => {
 		const message = event?.message;
 		if (message?.customType !== CUSTOM_TYPE || !reading) return;
 		const text = await reading; // never rejects
 		reading = undefined;
-		if (!text || text === lastSent) return;
-		lastSent = text;
+		if (!text || unstamped(text) === lastSent) return;
+		lastSent = unstamped(text);
 		return { message: { ...message, content: asContext(text) } };
+	});
+
+	// A run that failed before agent_start must not leave its read to the next.
+	pi.on("agent_end", async () => {
+		placeholder = false;
+		reading = undefined;
+	});
+
+	// Each saved copy would be sent on every request. context_with_system,
+	// not context: a changed `context` list folds the system messages into one.
+	pi.on("context_with_system", async (event: any) => {
+		const messages = oneCopy(event?.messages ?? [], CUSTOM_TYPE);
+		return messages ? { messages } : undefined;
 	});
 
 	// The block may no longer be in context: send it again next turn.
