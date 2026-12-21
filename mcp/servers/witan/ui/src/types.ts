@@ -25,10 +25,7 @@ export type TaskPriority = "p0" | "p1" | "p2" | "p3";
 export type TaskType = "bug" | "feature" | "task" | "chore" | "epic";
 export type TaskOutcome = "ready_for_review" | "needs_human" | "cannot_proceed";
 export type WorkflowPhase =
-	| "discovery"
-	| "spec"
-	| "implementation"
-	| "delivery";
+	"discovery" | "spec" | "implementation" | "delivery";
 
 /**
  * What every task-shaped result carries.
@@ -286,10 +283,7 @@ export interface ProjectStatus {
 // because a view that switches on this to pick a filter chip or an icon
 // silently drops every kind the type does not name.
 export type MemoryKind =
-	| "pattern"
-	| "project_fact"
-	| "lesson"
-	| "agent_context";
+	"pattern" | "project_fact" | "lesson" | "agent_context";
 
 export interface Memory {
 	slug: string;

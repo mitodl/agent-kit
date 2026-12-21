@@ -109,12 +109,7 @@ export class MessageNode {
 }
 
 export type WorkNode =
-	| FolderNode
-	| SectionNode
-	| TaskNode
-	| WaveNode
-	| ProjectNode
-	| MessageNode;
+	FolderNode | SectionNode | TaskNode | WaveNode | ProjectNode | MessageNode;
 
 export class WorkTreeProvider implements vscode.TreeDataProvider<WorkNode> {
 	private readonly changed = new vscode.EventEmitter<WorkNode | undefined>();
