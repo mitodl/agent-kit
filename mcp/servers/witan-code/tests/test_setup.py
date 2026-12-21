@@ -242,10 +242,8 @@ def test_setup_force_replaces_a_symlinked_pi_extension(tmp_path, monkeypatch):
 
 # --- Pi extension source contract ------------------------------------------
 #
-# The Pi extension is TypeScript that no test here can execute, so these read
-# its source. They pin two things a Python-side change cannot see drifting:
-# the Pi prompt-injection budget matching the Claude hook's, and the three
-# copies of the file (package, configs/pi mirror) staying byte-identical.
+# These pin the Pi extension's read timeout to the Claude hook's and keep the
+# configs/pi mirror byte-identical. Behaviour: tests/test_pi_extension.py.
 
 _PKG_EXT = Path(setup.__file__).parent / "extensions" / "pi" / "codegraph.ts"
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -265,10 +263,8 @@ def test_pi_inject_context_timeout_matches_the_claude_hook():
 
     assert timeout_ms == setup.INJECT_CONTEXT_TIMEOUT_SECONDS * 1000
     assert setup.INJECT_CONTEXT_TIMEOUT_SECONDS >= 15
-    # The one blocking call is the one that uses the constant; nothing else
-    # hard-codes its own number.
     assert "timeout: INJECT_CONTEXT_TIMEOUT_MS" in source
-    assert source.count("spawnSync(") == 1
+    assert "spawnSync" not in source
     assert "timeout: 5000" not in source
 
 
@@ -286,19 +282,3 @@ def test_configs_pi_mirror_matches_the_package_extension():
     assert _CONFIG_EXT.read_bytes() == _PKG_EXT.read_bytes(), (
         f"{_CONFIG_EXT} drifted from {_PKG_EXT}; copy the package file over it"
     )
-
-
-def test_pi_extension_asks_for_pi_rendered_context():
-    """Without a Pi `--client` the block tells Pi to call a ToolSearch it
-    lacks, and with the wrong one it names the other MCP support's calling
-    convention: the extension must pick `pi` only when pi-mcp-adapter's
-    `mcp` tool is registered."""
-    source = _PKG_EXT.read_text()
-
-    assert re.search(
-        r'spawnSync\(\s*"witan-code",\s*\["inject-context", "--client", client\]',
-        source,
-    )
-    assert "const client = piClient(pi);" in source
-    assert 'pi.getAllTools().some((tool) => tool?.name === "mcp")' in source
-    assert re.search(r'\?\s*"pi"\s*:\s*"pi-builtin"', source)

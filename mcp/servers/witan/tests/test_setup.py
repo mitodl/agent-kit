@@ -236,9 +236,8 @@ def test_prune_no_hooks_section_is_noop():
 
 # --- Pi extension source contract ------------------------------------------
 #
-# The Pi extension is TypeScript that no test here can execute, so these read
-# its source. They pin the Pi prompt-injection budget to the Claude hook's and
-# keep the package copy and its configs/pi mirror byte-identical.
+# These pin the Pi extension's read timeout to the Claude hook's and keep the
+# configs/pi mirror byte-identical. Behaviour: tests/test_pi_extension.py.
 
 _PKG_EXT = Path(setup.__file__).parent / "extensions" / "pi" / "workflow-context.ts"
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -257,8 +256,7 @@ def test_pi_inject_context_timeout_matches_the_claude_hook():
 
     assert timeout_ms == setup.INJECT_CONTEXT_TIMEOUT_SECONDS * 1000
     assert "timeout: INJECT_CONTEXT_TIMEOUT_MS" in source
-    # Only the prompt-injection read blocks; session_shutdown stays detached.
-    assert source.count("spawnSync(") == 1
+    assert "spawnSync" not in source
 
 
 def test_claude_inject_context_hook_uses_the_shared_constant(tmp_path):

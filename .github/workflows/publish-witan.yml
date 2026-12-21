@@ -62,17 +62,19 @@ jobs:
         if: steps.check.outputs.new == 'true'
         run: uv run python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 
-      - name: Run tests
-        if: steps.check.outputs.new == 'true'
-        # Parallel for the same reason as witan-tests.yml's `Run tests` step.
-        run: uv run pytest -n auto --dist worksteal
-
+      # Before the tests too: tests/test_pi_extension.py runs the Pi extension
+      # under Node and fails on CI without one that runs TypeScript.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.check.outputs.new == 'true'
         with:
           node-version-file: mcp/servers/witan/ui/.node-version
           cache: npm
           cache-dependency-path: mcp/servers/witan/ui/package-lock.json
+
+      - name: Run tests
+        if: steps.check.outputs.new == 'true'
+        # Parallel for the same reason as witan-tests.yml's `Run tests` step.
+        run: uv run pytest -n auto --dist worksteal
 
       - name: Build the UI bundle
         # Before `uv build`: the bundle is a gitignored build output that hatch
