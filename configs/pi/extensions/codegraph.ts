@@ -20,7 +20,7 @@
 
 import { execFile, execSync, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** Kill timeout for one `inject-context` read; matches `witan_code.setup.INJECT_CONTEXT_TIMEOUT_SECONDS`. */
@@ -59,8 +59,8 @@ function inGitRepo(cwd: string): boolean {
 	}
 }
 
-/** `witan-code` if it's an executable on PATH, else `witan code`. */
-function witanCode(): [string, string[]] {
+/** `witan-code` if it's an executable on PATH (relative entries from `cwd`, as the child sees them), else `witan code`. */
+function witanCode(cwd = process.cwd()): [string, string[]] {
 	// .exe only: execFile can't run a Windows .cmd.
 	const names =
 		process.platform === "win32" ? ["witan-code.exe"] : ["witan-code"];
@@ -74,14 +74,14 @@ function witanCode(): [string, string[]] {
 	};
 	const found = (process.env.PATH ?? "")
 		.split(delimiter)
-		.some((dir) => dir && names.some((n) => runnable(join(dir, n))));
+		.some((dir) => dir && names.some((n) => runnable(resolve(cwd, dir, n))));
 	return found ? ["witan-code", []] : ["witan", ["code"]];
 }
 
 /** Run a witan-code subcommand detached, writing `input` to its stdin; ignore failures. */
 function runInBackground(args: string[], cwd?: string, input?: string): void {
 	try {
-		const [cmd, prefix] = witanCode();
+		const [cmd, prefix] = witanCode(cwd);
 		const child = spawn(cmd, [...prefix, ...args], {
 			detached: true,
 			stdio: [input === undefined ? "ignore" : "pipe", "ignore", "ignore"],
@@ -120,7 +120,7 @@ export default function codegraphExtension(pi: ExtensionAPI): void {
 		if (signal.aborted) return Promise.resolve("");
 		return new Promise((resolve) => {
 			try {
-				const [cmd, prefix] = witanCode();
+				const [cmd, prefix] = witanCode(cwd);
 				execFile(
 					cmd,
 					[...prefix, "inject-context", "--client", piClient(pi)],
