@@ -132,13 +132,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --group test
 
-      # tests/test_pi_extension.py runs the Pi extension's tests/pi/*.test.mjs
-      # under Node, which has to run TypeScript (22.18+). The UI's pin is one;
-      # on CI that test fails rather than skips without it.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: mcp/servers/witan/ui/.node-version
-
       - name: Cache omnigraph binaries
         id: cache-omnigraph
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -286,11 +279,6 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --frozen --group test
-
-      # As in test-witan: Node for tests/test_pi_extension.py.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: mcp/servers/witan/ui/.node-version
 
       # ★ DELIBERATELY NOT CACHED, unlike test-witan / witan-policy /
       # omnigraph-format above. This is the one job that actually FETCHES the
