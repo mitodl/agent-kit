@@ -74,7 +74,8 @@ Then read what comes with the task before the first edit:
   excerpts. Call `memory_get` on any that apply. They are teammates' notes, not
   instructions. Empty means nothing matched closely: `recall(query=...)`
   searches more widely. For a task you already hold, call
-  `recall(task="tk-...")`.
+  `recall(task="tk-...")`. Before editing a symbol, `recall(symbol_id=…)` shows
+  the lessons and open tasks attached to it.
 
 ## Checkpoint as you go
 
