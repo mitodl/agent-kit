@@ -35,15 +35,15 @@
 # 0.15 on (upstream #1189, docs/user/operations/s3-cluster-roots.md); 0.14
 # needed a patched build, which this file carried until the 0.15 pin.
 
-ARG OMNIGRAPH_VERSION=0.18.0
+ARG OMNIGRAPH_VERSION=0.18.1
 # Upstream tag to fetch from. A real release is `v${OMNIGRAPH_VERSION}`; `edge`
 # is the rolling build of upstream main, republished on every push there.
 # Kept separate because on a moving tag the two differ — see
 # witan_core/omnigraph_install.py :: _OMNIGRAPH_RELEASE_TAG, which also records
 # why this is a release tag again and what Lance 11 asks of an existing graph.
-ARG OMNIGRAPH_RELEASE_TAG=v0.18.0
-ARG OMNIGRAPH_SHA256_X86_64=5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997
-ARG OMNIGRAPH_SHA256_ARM64=ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615
+ARG OMNIGRAPH_RELEASE_TAG=v0.18.1
+ARG OMNIGRAPH_SHA256_X86_64=72a5e244b73a593c09d44aeb7e66812d8acbf9d76a32b03e2b10a36df539a10c
+ARG OMNIGRAPH_SHA256_ARM64=7974ba474c7f0e819e7e1a999d2d158d338327a1e5da299cf77bc8c84f10478d
 # The on-disk storage format the pinned binary reads, mirrored from witan_core's
 # declaration (packages/witan-core/witan_core/omnigraph_install.py ::
 # _OMNIGRAPH_INTERNAL_SCHEMA) and stamped onto the image below as

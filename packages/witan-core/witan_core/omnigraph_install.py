@@ -71,7 +71,9 @@ from pathlib import Path
 #: ledger and a format-19 ``main``, so every deployed graph is exported and
 #: reloaded. See ``_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA`` and
 #: docs/internals/design/omnigraph-0-18-upgrade-spec.md.
-_OMNIGRAPH_VERSION = "0.18.0"
+#:
+#: 0.18.1 (2026-12-10) keeps the formats and the cluster floor of 0.18.0.
+_OMNIGRAPH_VERSION = "0.18.1"
 
 #: WHICH UPSTREAM TAG THE BINARY IS FETCHED FROM. Normally ``v`` + the version
 #: above; ``edge`` selects the rolling build of upstream ``main``, which
@@ -103,7 +105,7 @@ _OMNIGRAPH_VERSION = "0.18.0"
 #: a real ``v<version>``, a Renovate bump here IS meaningful — it must move this
 #: tag, the three digests, and both Dockerfiles together, which is what
 #: ``just check-omnigraph-pins`` enforces.
-_OMNIGRAPH_RELEASE_TAG = "v0.18.0"
+_OMNIGRAPH_RELEASE_TAG = "v0.18.1"
 
 #: The on-disk storage format ``_OMNIGRAPH_VERSION`` is expected to read, as
 #: reported by ``omnigraph version --json``'s ``internal_schema.writes`` (the
@@ -729,15 +731,34 @@ _OMNIGRAPH_ASSETS: dict[tuple[str, str], str] = {
 #:     linux-x86_64  758e0ea99b021242b2ddf949ca937fd25d2387a5f8bd4221f1423c5abad01807
 #:     linux-arm64   428b19999f8bc3bb6b9e80c934a2333de75718eacc484d6cbaf236d04eba1335
 #:     macos-arm64   96f6f56c8520dfb43030a83da447c857823a9b419bc7100b274a1b174f246a5f
+#:
+#: 2026-12-22, v0.18.0 -> v0.18.1 (tag commit d0d3d7ea56fa). `omnigraph version
+#: --json` on this binary reads 0.18.1, internal_schema writes 20 and serves 14
+#: to 20, and http_contract 0.14, so no declaration moves. The cluster floor
+#: stays 19: ``ADMISSION_CLAIM_STAMP`` is unchanged at the v0.18.1 tag. Nothing
+#: is rebuilt.
+#:
+#: CHECKS RUN:
+#:   * Digests: all three tarballs downloaded, `gzip -t` clean, hashed locally
+#:     and matched against each published `.sha256` and the release API digest.
+#:   * Format: `omnigraph version --json` and `bin/check_omnigraph_format.py`
+#:     against the 0.18.1 binary.
+#:   * test_binary_contract.py and the witan-core, witan-council and witan-code
+#:     suites against the 0.18.1 binary.
+#:
+#: The v0.18.0 triple this supersedes:
+#:     linux-x86_64  5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997
+#:     linux-arm64   ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615
+#:     macos-arm64   a8f6c8f56f5134d2a6051566017bfe3798c49bd1f0a5b52ba92773dd2c8b559c
 _OMNIGRAPH_ASSET_SHA256: dict[str, str] = {
     "omnigraph-linux-x86_64.tar.gz": (
-        "5a74293aed06c90f43783eb70f9a3a553e1851e72f3d267cb9c2cb3e49ff1997"
+        "72a5e244b73a593c09d44aeb7e66812d8acbf9d76a32b03e2b10a36df539a10c"
     ),
     "omnigraph-linux-arm64.tar.gz": (
-        "ab5729fa1c02c1fb407d94179d288c2a0bb369a190250b739dacddc5a5db1615"
+        "7974ba474c7f0e819e7e1a999d2d158d338327a1e5da299cf77bc8c84f10478d"
     ),
     "omnigraph-macos-arm64.tar.gz": (
-        "a8f6c8f56f5134d2a6051566017bfe3798c49bd1f0a5b52ba92773dd2c8b559c"
+        "4c603c11156a6a834d123d5d8b80f4282c8ad0986740cacdef1438f8c74ff67c"
     ),
 }
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+")

@@ -3208,6 +3208,28 @@ def test_0_14_write_failures_classify(stderr, returncode, expected):
     assert og._classify_cli_error(failure.classify, returncode) == expected
 
 
+#: The line 0.18.1 ends every failed command's stderr with (measured).
+_0181_SKILL_HINT = (
+    "hint: `omnigraph skill show` prints the guide to Omnigraph's query "
+    "language, commands and errors\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "returncode", "expected"),
+    [
+        ("", 1, _http.FATAL),
+        (_014_WRITE_SERVER_DOWN_STDERR, 1, _http.UNAVAILABLE),
+        (_014_WRITE_PRECONDITION_STDERR, 4, _http.PRECONDITION_FAILED),
+    ],
+)
+def test_0_18_1s_skill_hint_does_not_change_the_classification(
+    stderr, returncode, expected
+):
+    failure = og._cli_failure("", stderr + _0181_SKILL_HINT)
+    assert og._classify_cli_error(failure.classify, returncode) == expected
+
+
 def test_0_14s_target_lines_are_not_classified():
     """They carry the branch, graph and paths, which no marker should match."""
     stderr = (
