@@ -331,7 +331,7 @@ _VERSION_0_16_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.16.0
 #: The same from the real v0.17.1 linux-x86_64 release (digest in the history),
 #: which writes format 18, still serves from 14, and keeps HTTP contract 0.14.
 _VERSION_0_17_1 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.17.1.json"
-#: The same from the real v0.18.0 linux-x86_64 release (the pinned digest),
+#: The same from the real v0.18.0 linux-x86_64 release (digest in the history),
 #: which writes format 20, still serves from 14, and keeps HTTP contract 0.14.
 _VERSION_0_18_0 = Path(__file__).parent / "fixtures" / "omnigraph-version-0.18.0.json"
 

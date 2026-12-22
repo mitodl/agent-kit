@@ -918,6 +918,13 @@ _TARGET_REPORT_LINE = re.compile(
 )
 
 
+#: The line 0.18.1 ends a failed command's stderr with, after its own report
+#: (upstream `app.rs` `SKILL_HINT` at v0.18.1). It points at the raw CLI's
+#: guide, says nothing about the failure, and would be the last line of the
+#: text for a caller that quotes only that.
+_SKILL_HINT_LINE = re.compile(r"^hint: `omnigraph skill show` .*\n?", re.MULTILINE)
+
+
 def _cli_failure(stdout: str, stderr: str) -> _CliFailure:
     """The text of a failed CLI call, wherever the binary put it.
 
@@ -940,6 +947,7 @@ def _cli_failure(stdout: str, stderr: str) -> _CliFailure:
     :func:`witan_core.omnigraph_http.error_message` renders the same body off
     the wire, so one condition reads the same on either transport.
     """
+    stderr = _SKILL_HINT_LINE.sub("", stderr)
     try:
         parsed = json.loads(stdout)
     except json.JSONDecodeError:
@@ -3359,9 +3367,11 @@ class OmnigraphClient:
                 raise RuntimeError(f"omnigraph {label} could not run: {exc}") from exc
             if result.returncode == 0:
                 return _AttemptResult(_http.OK, returncode=0)
+            # stdout went to the file, so there is none to read an error from.
+            failure = _cli_failure("", result.stderr)
             return _AttemptResult(
-                _classify_cli_error(result.stderr, result.returncode),
-                error=result.stderr,
+                _classify_cli_error(failure.classify, result.returncode),
+                error=failure.message,
                 returncode=result.returncode,
             )
 
