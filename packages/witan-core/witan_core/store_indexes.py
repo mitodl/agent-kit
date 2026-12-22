@@ -98,8 +98,9 @@ def _run(binary: str, *args: str) -> subprocess.CompletedProcess:
 
 
 def _failure_text(result: subprocess.CompletedProcess) -> str:
-    """The error itself. A ``--json`` call prints it on stdout, and only the
-    resolved target on stderr."""
+    """The error itself. ``branch list --json`` prints it on stdout and only
+    the resolved target on stderr; ``index status`` and ``index rebuild`` print
+    it on stderr (measured on 0.18.0 and 0.18.1)."""
     return _cli_failure(result.stdout, result.stderr).message.strip()
 
 
