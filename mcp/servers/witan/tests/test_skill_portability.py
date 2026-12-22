@@ -24,7 +24,15 @@ _WITAN_CODE_SKILL = (
 )
 _ALL = _SKILLS + ([_WITAN_CODE_SKILL] if _WITAN_CODE_SKILL.exists() else [])
 
+# Reference files install beside SKILL.md, so the same rules hold for them.
+_ALL_MARKDOWN = [md for skill in _ALL for md in sorted(skill.parent.rglob("*.md"))]
+
 _ASKING_HEADING = "## Asking the user"
+
+
+def _markdown_id(path: Path) -> str:
+    skills_dir = next(p for p in path.parents if p.name == "skills")
+    return str(path.relative_to(skills_dir))
 
 
 def _sections(text: str) -> list[tuple[str, str]]:
@@ -40,20 +48,20 @@ def test_the_bundled_skills_were_found():
     assert {"witan-workflow", "witan-task"} <= names
 
 
-@pytest.mark.parametrize("skill", _ALL, ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("skill", _ALL_MARKDOWN, ids=_markdown_id)
 def test_ask_user_question_is_only_named_conditionally(skill):
     for heading, body in _sections(skill.read_text()):
         if "AskUserQuestion" not in body:
             continue
         assert heading == _ASKING_HEADING, (
-            f"{skill.parent.name}: AskUserQuestion named outside the "
+            f"{_markdown_id(skill)}: AskUserQuestion named outside the "
             f"capability-scoped '{_ASKING_HEADING}' section (in {heading!r})"
         )
         assert "actually available" in body
         assert "Otherwise" in body and "wait" in body
 
 
-@pytest.mark.parametrize("skill", _ALL, ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("skill", _ALL_MARKDOWN, ids=_markdown_id)
 def test_no_fabricated_other_option(skill):
     """Claude's AskUserQuestion adds "Other" itself; telling the agent to use
     (or add) an "Other" option is Claude-only and misleads everywhere else."""
@@ -72,3 +80,15 @@ def test_interactive_skills_keep_their_confirmation_gates(name):
         "witan-task": "Do not claim anything until the user has picked a\n  task",
     }[name]
     assert gate in text
+
+
+@pytest.mark.parametrize("skill", _ALL, ids=lambda p: p.parent.name)
+def test_skill_and_its_references_agree(skill):
+    """A link to a missing file, or a file nothing links to, is content the
+    agent never reads."""
+    linked = set(re.findall(r"\]\((references/[^)#]+)", skill.read_text()))
+    shipped = {
+        str(p.relative_to(skill.parent))
+        for p in (skill.parent / "references").rglob("*.md")
+    }
+    assert linked == shipped
