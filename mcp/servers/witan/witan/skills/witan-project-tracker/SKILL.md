@@ -35,6 +35,7 @@ Read a reference only when you reach that step:
 | When you are about to | Read |
 |---|---|
 | Advance or continue a project: work its ready tasks, close them on evidence, stop with a decision list | [references/advancing.md](references/advancing.md) |
+| Advance a project with a fresh worker per task: the user asks for it, or the project has the `task-workers` tag | [references/task-workers.md](references/task-workers.md), after `advancing.md` |
 | Create or edit a project beyond the basic call below: several repos, wrong metadata, the autonomy envelope, fan-out, writing its spec; or abandon one whose work stopped without an outcome | [references/project-setup.md](references/project-setup.md) |
 | Complete a project, close one with parallel sessions, or mine its trace | [references/completing.md](references/completing.md) |
 
