@@ -3367,9 +3367,11 @@ class OmnigraphClient:
                 raise RuntimeError(f"omnigraph {label} could not run: {exc}") from exc
             if result.returncode == 0:
                 return _AttemptResult(_http.OK, returncode=0)
+            # stdout went to the file, so there is none to read an error from.
+            failure = _cli_failure("", result.stderr)
             return _AttemptResult(
-                _classify_cli_error(result.stderr, result.returncode),
-                error=result.stderr,
+                _classify_cli_error(failure.classify, result.returncode),
+                error=failure.message,
                 returncode=result.returncode,
             )
 

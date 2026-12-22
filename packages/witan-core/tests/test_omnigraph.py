@@ -2219,6 +2219,31 @@ def test_export_gives_up_as_store_unavailable(monkeypatch, tmp_path):
     assert issubclass(og.StoreUnavailable, RuntimeError)
 
 
+def test_a_failed_export_reports_and_classifies_only_the_error(monkeypatch, tmp_path):
+    """The target line names a path that reads as the admission cap, and
+    0.18.1 adds the skill hint. Neither is part of the failure."""
+    client = _cli_export_client(monkeypatch)
+    _fake_clock(monkeypatch)
+    error = "Error: no graph at '/tmp/g.omni'\n"
+    target = "target /tmp/too_many_requests/g.omni (inline): direct graph\n"
+    calls = []
+
+    def _run(cmd, **_kwargs):
+        calls.append(cmd)
+        # stdout is None, as when the real call streams it to a file.
+        return subprocess.CompletedProcess(
+            cmd, 1, None, target + error + _0181_SKILL_HINT
+        )
+
+    monkeypatch.setattr(og.subprocess, "run", _run)
+
+    with pytest.raises(og.OmnigraphError) as raised:
+        client.export_to(tmp_path / "out.jsonl")
+    assert error.strip() in str(raised.value)
+    assert "skill show" not in str(raised.value)
+    assert len(calls) == 1
+
+
 def test_export_streams_rather_than_buffering(monkeypatch, tmp_path):
     """Output must be redirected to the file, never captured into a string —
     an export is the whole graph, and capturing it would hold it in memory on
