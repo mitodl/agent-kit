@@ -38,7 +38,9 @@ they are small, touch the same files and fit in one PR. List the slugs in order
 in the brief. You claim the first. The worker claims each later one with the
 same `session_id` when it reaches it, and skips and reports any claim that is
 refused. The group shares one branch, one review and one PR, with a separate
-check for each task's done-when. You close each task on its own evidence.
+check for each task's done-when. The worker posts each checkpoint, `pr-opened`
+above all, on every task in the group it has claimed, so a later session can
+find the shared PR from any of them. You close each task on its own evidence.
 
 ### The worker's brief
 
