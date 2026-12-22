@@ -71,7 +71,7 @@ from pathlib import Path
 #: ledger and a format-19 ``main``, so every deployed graph is exported and
 #: reloaded. See ``_OMNIGRAPH_MIN_CLUSTER_INTERNAL_SCHEMA`` and
 #: docs/internals/design/omnigraph-0-18-upgrade-spec.md.
-_OMNIGRAPH_VERSION = "0.18.0"
+_OMNIGRAPH_VERSION = "0.18.1"
 
 #: WHICH UPSTREAM TAG THE BINARY IS FETCHED FROM. Normally ``v`` + the version
 #: above; ``edge`` selects the rolling build of upstream ``main``, which
