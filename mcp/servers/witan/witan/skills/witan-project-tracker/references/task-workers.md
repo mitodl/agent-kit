@@ -16,35 +16,49 @@ This file only says who does each step.
 1. **Coordinator: reconcile and claim** (steps 1 to 3). Don't read the code. If
    a task turns out to be unfinished, hand it to a worker like a new one.
 2. **Coordinator: start one fresh worker** that does not inherit this
-   conversation, with the brief below. Give one worker several tasks only when
-   they are small and touch the same files, since each worker has to read the
-   repo again. Claim each of them when the worker reaches it, not up front.
+   conversation, with the brief below.
 3. **Worker: implement and prove it** (steps 4 and 5), then report. No PR yet.
 4. **Coordinator: get the independent review** (step 6) from another fresh
    subagent, given the worktree, the diff range and the done-when. Send its
    findings to the same worker if your harness can continue one, otherwise to a
-   new worker with the worktree path. The worker fixes them and re-runs the
-   check.
-5. **Worker: open the PR** (step 7) and report its URL.
+   new worker with the full brief and the existing worktree. The worker fixes
+   them and re-runs the check.
+5. **Open the PR** (step 7). Tell the worker to push, open it and report the
+   URL. If the worker cannot be continued, do this yourself from its worktree.
 6. **Coordinator: merge or hold, then close** (steps 7 and 8). Check the PR and
    the evidence live yourself. A worker's report is a claim, not evidence.
 
 If a worker stops without a report, read the task's checkpoints and check them
 against live state before starting another.
 
+### Grouping small tasks
+
+Each worker has to read the repo again, so give one worker several tasks when
+they are small, touch the same files and fit in one PR. List the slugs in order
+in the brief. You claim the first. The worker claims each later one with the
+same `session_id` when it reaches it, and skips and reports any claim that is
+refused. The group shares one branch, one review and one PR, with a separate
+check for each task's done-when. You close each task on its own evidence.
+
 ### The worker's brief
 
 The worker sees nothing you don't send. Include:
 
-- the task slug, with instructions to `task_get` it, read its comments, and
-  load the `witan-task` skill;
+- the task slug (or the ordered slugs of a group), with instructions to
+  `task_get` it, read its comments, and load the `witan-task` skill;
 - the `session_id` the task is claimed under, so its `task_claim` renews your
   lease instead of being refused, and the `session_slug` for `memory_store`;
 - the worktree or branch to use, or an instruction to create one;
-- the pre-authorized items that count as approval, and every reserved decision;
+- any `overlaps` your claim returned, since the worker's renewal does not repeat
+  them;
+- every limit or instruction the user gave in this session. These override the
+  pre-authorized items;
+- the pre-authorized items that count as approval, for this project only, and
+  every reserved decision;
 - what earlier tasks established that this one needs, in a few lines;
-- its limits: leave checkpoints, do not merge, do not close or release the task,
-  do not start another one, and stop with the question when it needs a decision;
+- its limits: leave checkpoints; do not push or open a PR until told to; do not
+  merge; do not close or release a task; do not start a task outside the brief;
+  stop with the question when it needs a decision;
 - the report format: branch and commits, PR URL if any, the check command and
   its result, anything left undone, and questions. At most 20 lines, with no
   logs or diffs.
@@ -52,6 +66,8 @@ The worker sees nothing you don't send. Include:
 ## Without a subagent facility
 
 Work one task through the sequential loop, then end the session with
-`workflow_session_end`, saying what closed and which task is next. Tell the user
+`workflow_session_end`, saying what closed and which task is next. Give the user
+the numbered stop list from `advancing.md` ("When to stop") for anything already
+waiting on them, and put it in the session summary too. Then tell the user
 to start a new session for it, with `witan task run <slug>` or by asking to
 continue the project. Don't start the next task in this one.
