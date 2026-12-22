@@ -5933,8 +5933,8 @@ def workflow_project_get(slug: str) -> dict | None:
     """
     Retrieve a single workflow project by slug.
 
-    Returns the full project node (including ``blocked_by`` and ``blocks``
-    lists) or ``null`` if not found.
+    Returns the full project node (including ``tags``, ``blocked_by`` and
+    ``blocks`` lists) or ``null`` if not found.
 
     ``preauthorized`` and ``reserved_decisions`` are the project's autonomy
     envelope (see ``workflow_project_create``), and ``preauthorized_set_by`` /

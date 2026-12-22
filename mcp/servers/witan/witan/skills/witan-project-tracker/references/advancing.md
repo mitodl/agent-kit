@@ -10,7 +10,10 @@ repeated here.
 1. `workflow_project_status(slug=...)` gives the phase, the ready tasks
    (priority order, `p0` first), `counts.open_tasks`, the last session's
    handoff, and the autonomy envelope. Start a session for the project if you
-   have not.
+   have not. Then call `workflow_project_get(slug=...)` once and look at `tags`,
+   which the status call does not return. If they include `task-workers`, or the
+   user asked for a worker per task, read [task-workers.md](task-workers.md)
+   before going on.
 2. Reconcile work already in flight before taking new work. Take the
    `in_progress` tasks from `task_list(project_slug=..., status="in_progress")`
    that you hold (any of your sessions) or whose lease has expired; leave a
