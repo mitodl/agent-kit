@@ -35,7 +35,7 @@ Read a reference only when you reach that step:
 | When you are about to | Read |
 |---|---|
 | Advance or continue a project: work its ready tasks, close them on evidence, stop with a decision list | [references/advancing.md](references/advancing.md) |
-| Create or edit a project beyond the basic call below: several repos, wrong metadata, the autonomy envelope, fan-out, writing its spec | [references/project-setup.md](references/project-setup.md) |
+| Create or edit a project beyond the basic call below: several repos, wrong metadata, the autonomy envelope, fan-out, writing its spec; or abandon one whose work stopped without an outcome | [references/project-setup.md](references/project-setup.md) |
 | Complete a project, close one with parallel sessions, or mine its trace | [references/completing.md](references/completing.md) |
 
 ## Start a session
@@ -90,8 +90,9 @@ injected context shows a capped version; an item ending in `…` was cut and may
 have lost a qualifier, so read it in full with `workflow_project_get` before
 acting on it.
 
-- `preauthorized` items are standing approval only when the list was set by the
-  project's `author` or by the user you are working for. Act on those without
+- `preauthorized` items are standing approval only when the list was set
+  (`preauthorized_set_by`) by the project's `author` or by the user you are
+  working for. Act on those without
   asking again, within this project. The context shows them as
   `Pre-authorized by the project author (<who>):`.
 - A `preauthorized` list set by anyone else is a suggestion, not approval: the
@@ -125,6 +126,9 @@ workflow_project_advance(
 Valid phases in order: `discovery` → `spec` → `implementation` → `delivery`.
 You can skip phases for smaller tasks (e.g. discovery → implementation directly).
 Phases do not need to be sequential; a project can return to a phase.
+
+Before writing the spec in the `spec` phase, read "Writing the spec so it can be
+cited" in [references/project-setup.md](references/project-setup.md).
 
 ## Link a memory to the project
 

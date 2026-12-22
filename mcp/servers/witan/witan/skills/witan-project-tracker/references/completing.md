@@ -2,7 +2,9 @@
 
 ## Completing a Project
 
-When the work is delivered:
+Complete a project only when its work is delivered. If work stopped without an
+outcome, use `workflow_project_update(slug="wp-...", status="abandoned")`
+instead, since completing writes an immutable trace. When it is delivered:
 
 ```text
 workflow_project_complete(

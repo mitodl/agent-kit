@@ -21,7 +21,8 @@ backed by Omnigraph and accessible via the `witan` MCP server.
 The repo is auto-detected from `.git/config` — you rarely need to pass it
 explicitly.
 
-Before attaching a memory to a code symbol or linking two memories, read [references/linking.md](references/linking.md).
+Before attaching a memory to a code symbol, linking two memories, or fixing the
+stale refs `memory_stale_refs` reports, read [references/linking.md](references/linking.md).
 
 ## What belongs here
 
@@ -31,7 +32,8 @@ doubt, prefer witan.
 
 - **Your built-in/session memory** is local to one machine and user. Keep only
   private or non-shareable things there: machine-local paths, scratch notes,
-  harness preferences, state for the task in front of you.
+  harness preferences, state for the task in front of you. If the harness
+  mandates a local write of an engineering fact, store it in witan as well.
 - **`CLAUDE.md` / `AGENTS.md`** hold committed instructions that already load
   into every session. Don't copy them into the graph.
 
@@ -43,7 +45,8 @@ Call this **first** whenever you start work in a repository or need to know what
 the team has learned about something. `recall` composes every other memory read
 — BM25 search, graph expansion along typed edges, topic and provenance siblings,
 superseded-pruning, and re-ranking — and degrades to a plain search when the
-graph has no edges yet.
+graph has no edges yet. Call `recall(symbol_id=…)` before editing a symbol, to
+see the lessons and open tasks attached to it.
 
 ```python
 recall(query="vault secrets injection")  # by topic

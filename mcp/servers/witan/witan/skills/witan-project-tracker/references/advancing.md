@@ -3,8 +3,9 @@
 "Advance the X project" (or "continue the X project") means: work the
 project's ready tasks one at a time until nothing left can move without a
 human. This is the sequential loop. Claiming, checkpoints and resuming follow
-the `witan-task` skill ("Claim before you work it", "Checkpoint as you go");
-they are not repeated here.
+the `witan-task` skill ("Claim before you work it", "Checkpoint as you go", and
+its `references/resuming.md` before you resume from a checkpoint); they are not
+repeated here.
 
 1. `workflow_project_status(slug=...)` gives the phase, the ready tasks
    (priority order, `p0` first), `counts.open_tasks`, the last session's
