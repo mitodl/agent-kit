@@ -30,6 +30,12 @@
 			"groupName": "ruff"
 		},
 		{
+			"description": "The biome-check hook in prek.toml and the @biomejs/biome devDependency in both npm packages format the same files, and a patch release can change the formatting. The npm side otherwise lands in the dev-dependencies group, so each PR fails the other side's lint and neither can merge. groupSlug is set because the org config's dev-dependencies rule sets one, and Renovate names the branch from it ahead of groupName.",
+			"matchDepNames": ["@biomejs/biome", "biomejs/pre-commit"],
+			"groupName": "biome",
+			"groupSlug": "biome"
+		},
+		{
 			"description": "`just bump` parses bump-my-version's human-readable `show-bump` output, and scriv's output becomes CHANGELOG.md text verbatim. Both run only at release time and no CI job exercises them, so a green PR says nothing about whether the bump is safe. A human compares `show-bump --ascii` and a `scriv collect` before merging.",
 			"matchDepNames": ["bump-my-version", "scriv"],
 			"automerge": false

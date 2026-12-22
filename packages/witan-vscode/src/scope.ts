@@ -7,8 +7,7 @@ export type RepoScope = "repo" | "repo+unfiled" | "all";
 /** `folder` is the workspace folder uri the project was picked from: its
  * route is the graph that holds the project. */
 export type Scope =
-	| { scope: RepoScope }
-	| { project: string; title: string; folder: string };
+	{ scope: RepoScope } | { project: string; title: string; folder: string };
 
 /** The scope a list command answers it applied, `undefined` from a server
  * older than scopes. */
