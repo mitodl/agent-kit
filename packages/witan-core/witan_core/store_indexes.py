@@ -28,7 +28,7 @@ import json
 import subprocess
 from dataclasses import dataclass
 
-from .omnigraph import store_cli_args
+from .omnigraph import _cli_failure, store_cli_args
 
 #: How 0.18.0 refuses a branch 0.17 created without a native ref.
 UNVERIFIED_BRANCH_REF = "native ref could not be verified"
@@ -97,13 +97,19 @@ def _run(binary: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([binary, *args], capture_output=True, text=True, check=False)
 
 
+def _failure_text(result: subprocess.CompletedProcess) -> str:
+    """The error itself. A ``--json`` call prints it on stdout, and only the
+    resolved target on stderr."""
+    return _cli_failure(result.stdout, result.stderr).message.strip()
+
+
 def _branches(binary: str, store: str) -> list[str]:
     result = _run(
         binary, "branch", "list", "--json", *store_cli_args(store, binary=binary)
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"omnigraph branch list failed on {store}:\n{result.stderr.strip()}"
+            f"omnigraph branch list failed on {store}:\n{_failure_text(result)}"
         )
     return json.loads(result.stdout)["branches"]
 
@@ -140,7 +146,7 @@ def check_store_indexes(binary: str, store: str) -> StoreIndexCheck:
                 continue
             raise RuntimeError(
                 f"omnigraph index status failed on {store} branch {branch}:\n"
-                f"{result.stderr.strip()}"
+                f"{_failure_text(result)}"
             )
         indexes = json.loads(result.stdout)["indexes"]
         if any(
@@ -176,5 +182,5 @@ def rebuild_full_text(binary: str, store: str, branch: str) -> None:
     if result.returncode != 0:
         raise RuntimeError(
             f"omnigraph index rebuild --kind full-text failed on {store} branch "
-            f"{branch}:\n{result.stderr.strip()}"
+            f"{branch}:\n{_failure_text(result)}"
         )

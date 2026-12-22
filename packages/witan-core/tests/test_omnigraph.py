@@ -3208,7 +3208,7 @@ def test_0_14_write_failures_classify(stderr, returncode, expected):
     assert og._classify_cli_error(failure.classify, returncode) == expected
 
 
-#: The line 0.18.1 ends every failed command's stderr with (measured).
+#: The line 0.18.1 ends a failed command's stderr with (measured).
 _0181_SKILL_HINT = (
     "hint: `omnigraph skill show` prints the guide to Omnigraph's query "
     "language, commands and errors\n"
@@ -3227,6 +3227,7 @@ def test_0_18_1s_skill_hint_does_not_change_the_classification(
     stderr, returncode, expected
 ):
     failure = og._cli_failure("", stderr + _0181_SKILL_HINT)
+    assert failure.message == stderr
     assert og._classify_cli_error(failure.classify, returncode) == expected
 
 
