@@ -24,7 +24,7 @@
 		"vis-network": "^10.1.2"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
+		"@biomejs/biome": "2.6.11",
 		"jsdom": "31.0.1",
 		"typescript": "7.0.2",
 		"vite": "8.4.1",
