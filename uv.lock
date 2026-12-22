@@ -1454,16 +1454,16 @@ wheels = [
 
 [[package]]
 name = "pygls"
-version = "2.1.1"
+version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs" },
     { name = "lsprotocol" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/2e/7bbe061d175c0baddde8fc9edb908a4c31ba5d9165b8c68e3439c3a9f138/pygls-2.1.1.tar.gz", hash = "sha256:1da03ba9053201bb337dcdd8d121df70feb2a91e1a0dcc74de5da79755b1a201", size = 55091, upload-time = "2026-03-25T11:19:10.541Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/04/6d5571a4963ae8ec2adc958445c40c463c7863fb49ac7af7065729581b9e/pygls-3.0.0.tar.gz", hash = "sha256:dc13873fda9b194120d5b0cb30491fdf77b2ff2b59632fd7f17b04b8814dbbd4", size = 50461, upload-time = "2026-12-01T01:25:28.175Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/1a/208293b6c350f5abea6941d5606080d4a492644052504f5312e5de30a902/pygls-2.1.1-py3-none-any.whl", hash = "sha256:510a6dea2476177230c7d851125e5948efdf3fdb9ebfd8543fc434972f8faed4", size = 68975, upload-time = "2026-03-25T11:19:11.374Z" },
+    { url = "https://files.pythonhosted.org/packages/03/da/d4d13d8ebbdec46cbe7498fcbf66e8f8ec9df8c3fbde3acd695313f26f8c/pygls-3.0.0-py3-none-any.whl", hash = "sha256:1d1402667a045a157d770be6581a06214e7fe6cd0d2e70da55a057209d548fca", size = 64553, upload-time = "2026-12-01T01:25:29.069Z" },
 ]
 
 [[package]]
@@ -2461,7 +2461,7 @@ test = [
     { name = "cryptography" },
     { name = "fastmcp-tasks", specifier = ">=4,<5" },
     { name = "lsprotocol", specifier = ">=2025.0.0" },
-    { name = "pygls", specifier = ">=2,<3" },
+    { name = "pygls", specifier = ">=3,<4" },
     { name = "pytest", specifier = ">=8" },
 ]
 
@@ -2526,7 +2526,7 @@ requires-dist = [
     { name = "opentelemetry-api", marker = "extra == 'observability'", specifier = ">=1.31" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'observability'", specifier = ">=1.31" },
     { name = "opentelemetry-sdk", marker = "extra == 'observability'", specifier = ">=1.31" },
-    { name = "pygls", marker = "extra == 'lsp'", specifier = ">=2,<3" },
+    { name = "pygls", marker = "extra == 'lsp'", specifier = ">=3,<4" },
     { name = "rich", marker = "extra == 'cli'", specifier = ">=13" },
     { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=3,<4" },
     { name = "structlog", marker = "extra == 'observability'", specifier = ">=25" },
@@ -2544,7 +2544,7 @@ test = [
     { name = "opentelemetry-api", specifier = ">=1.31" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.31" },
     { name = "opentelemetry-sdk", specifier = ">=1.31" },
-    { name = "pygls", specifier = ">=2,<3" },
+    { name = "pygls", specifier = ">=3,<4" },
     { name = "pytest", specifier = ">=8" },
     { name = "rich", specifier = ">=13" },
     { name = "sentry-sdk", specifier = ">=3,<4" },
@@ -2609,7 +2609,7 @@ provides-extras = ["lsp", "acp", "tui"]
 test = [
     { name = "agent-client-protocol", specifier = ">=1.1,<2" },
     { name = "lsprotocol", specifier = ">=2025.0.0" },
-    { name = "pygls", specifier = ">=2,<3" },
+    { name = "pygls", specifier = ">=3,<4" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "textual", specifier = ">=8.2.8" },
