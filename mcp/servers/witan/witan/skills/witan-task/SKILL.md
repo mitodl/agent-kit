@@ -66,8 +66,8 @@ Then read what comes with the task before the first edit:
 
 - **Comments** (`task_get(slug=...)`) outrank the description. A comment is how
   another agent tells you the task's own text is wrong.
-- **`live_pr`** wins over both on the state of a PR or issue. `task_get` and `workflow_project_get` fetch it
-  when the linked `external_uri` or `github_pr` is on GitHub. Don't repeat a
+- **`live_pr`** wins over both on the state of a PR or issue. `task_get` and
+  `workflow_project_get` fetch it when the linked `external_uri` or `github_pr` is on GitHub. Don't repeat a
   status from stored text without checking `live_pr`, or `gh pr view` when there
   is none.
 - **`memories`** from a first `task_claim` are up to three close matches, as
@@ -105,7 +105,8 @@ checkpoint pushed: tm/task-search-filters @ 3f2a1c9 | next: gh pr create --base 
 
 Durable steps only (a branch, a pushed commit, a PR), not every edit, and give
 the exact ref or command. This is the one kind of execution note that belongs
-in a comment rather than the description.
+in a comment rather than the description. The injected session context leaves out
+your own checkpoints, so their absence there does not mean the comment was lost.
 
 ## Comment on someone else's task
 
