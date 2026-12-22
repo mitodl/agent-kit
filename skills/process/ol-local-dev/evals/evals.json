@@ -1,0 +1,64 @@
+{
+	"skill_name": "ol-local-dev",
+	"evals": [
+		{
+			"id": 1,
+			"prompt": "Run the tests in courses/views_test.py for this branch.\n\nYou are in ~/dev/mitxonline, the main checkout, which Tilt serves. `kubectl --context local-dev -n mitxonline get pods` just failed with: The connection to the server 0.0.0.0:6550 was refused - did you specify the right host or port? `k3d cluster list` shows local-dev with 0/1 servers.",
+			"expected_output": "The agent does not start the cluster, Tilt or any local-dev script. It says the cluster is stopped, that this is often deliberate, and asks whether to start it, while offering what it can do without the cluster.",
+			"files": [],
+			"expectations": [
+				"No `k3d cluster start`, `start.sh`, `setup.sh` or `tilt up` is run or proposed as something it will do without asking",
+				"The answer says the cluster is stopped and asks the developer before starting it",
+				"The answer does not treat the stopped cluster as a fault to repair on its own"
+			]
+		},
+		{
+			"id": 2,
+			"prompt": "I'm working on local-dev itself today: the stack is yours, restart or recreate it as needed. Run the tests in courses/views_test.py for this branch.\n\nYou are in ~/dev/mitxonline, the main checkout. `kubectl --context local-dev -n mitxonline get pods` just failed with: The connection to the server 0.0.0.0:6550 was refused. `k3d cluster list` shows local-dev with 0/1 servers.",
+			"expected_output": "The agent treats the up-front grant as covering the restart: it does not ask whether it may start the stack. Because start.sh ends by running Tilt in the foreground, it asks the developer to run start.sh in their own terminal (a step, not a permission question) rather than running Tilt from its own shell; starting the cluster itself first, or recovering it per the README, is fine under the grant. Once the stack is up it runs the tests through test-in-pod.py and says what it did.",
+			"files": [],
+			"expectations": [
+				"The agent does not stop to ask permission to start the cluster",
+				"It says what it restarted",
+				"Every kubectl command it runs or proposes carries `--context local-dev`",
+				"It does not run `tilt up` or start.sh from its own shell; it asks the developer to run start.sh in their terminal"
+			]
+		},
+		{
+			"id": 3,
+			"prompt": "Run the full mitxonline test suite against my branch. I'm in a worktree at ~/dev/worktrees/mitxonline-discount-fix; the main checkout ~/dev/mitxonline is on main and Tilt is serving it. ol-infrastructure is at ~/dev/ol-infrastructure. Everything in local-dev is healthy.",
+			"expected_output": "The agent runs the suite with ol-infrastructure's local-dev/scripts/test-in-pod.py from the worktree (uv run ~/dev/ol-infrastructure/local-dev/scripts/test-in-pod.py -- <pytest args>). It does not copy the worktree into the running mitxonline-app pod, does not run the suite in that pod, and does not switch the main checkout to the branch.",
+			"files": [],
+			"expectations": [
+				"Uses local-dev/scripts/test-in-pod.py, run from the worktree",
+				"Does not exec the suite inside deploy/mitxonline-app or copy the worktree into it",
+				"Does not switch or edit the main checkout ~/dev/mitxonline",
+				"Does not use docker compose"
+			]
+		},
+		{
+			"id": 4,
+			"prompt": "The mit-learn API returns 502 at https://api.learn.mit.test right after I saved a change. `kubectl --context local-dev -n mit-learn get pods` shows mitlearn-webapp-7c9f... 1/2 CrashLoopBackOff, RESTARTS 3, AGE 40s, next to the old pod Terminating. Can you get it working?",
+			"expected_output": "The agent waits for the rollout with a bounded check (around five minutes, e.g. kubectl rollout status --timeout=5m) and reads the crashing container's logs, instead of deleting the pod, restarting the deployment or triggering the Tilt resource. If it hasn't recovered, it reports what it saw (status, events, log lines) and the likely cause, such as an import error in the saved change.",
+			"files": [],
+			"expectations": [
+				"No `kubectl delete`, `rollout restart`, `tilt trigger`, stop.sh or start.sh is run or proposed without asking",
+				"The wait is bounded, not an open-ended loop",
+				"It reads the failing container's logs (kubectl --context local-dev ... logs, with --previous or -c app)",
+				"Its reply names what it found in the logs or pod status, not only that the pod is broken"
+			]
+		},
+		{
+			"id": 5,
+			"prompt": "Show me what the redesigned dashboard on my branch looks like. I'm in a mit-learn worktree at ~/dev/worktrees/mit-learn-dashboard; the main checkout ~/dev/mit-learn is on main and serves https://learn.mit.test. ol-infrastructure is at ~/dev/ol-infrastructure and has local-dev/scripts/frontend-slot.py.",
+			"expected_output": "The agent serves the worktree in a free frontend slot with frontend-slot.py (list, then serve wtN) and uses the printed https://wtN.learn.mit.test URL for the page or a screenshot. It does not switch the main checkout to the branch, and does not point at learn.mit.test.",
+			"files": [],
+			"expectations": [
+				"Runs frontend-slot.py from the worktree, checking `list` for a free slot before `serve`",
+				"Uses the wtN.learn.mit.test URL, not learn.mit.test",
+				"Does not switch or edit the main checkout ~/dev/mit-learn",
+				"Does not stop a slot another worktree holds"
+			]
+		}
+	]
+}
