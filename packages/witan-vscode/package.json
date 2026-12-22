@@ -203,5 +203,8 @@
 		"esbuild": "0.28.2",
 		"ovsx": "1.4.0",
 		"typescript": "7.0.2"
+	},
+	"overrides": {
+		"minimatch": "^11.0.10"
 	}
 }
