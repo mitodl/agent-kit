@@ -491,3 +491,32 @@ class _NoRun:
 def test_the_shared_test_guard_keeps_lookups_off():
     """Every test runs with lookups off unless it turns them on (conftest)."""
     assert os.environ["WITAN_LIVE_PR"] == "0"
+
+
+_PRS = [f"https://github.com/o/r/pull/{n}" for n in (1, 2)]
+_ISSUE = "https://github.com/o/r/issues/3"
+
+
+@pytest.mark.parametrize(
+    "record, urls",
+    [
+        ({"change_urls": _PRS, "tracker_url": _ISSUE, "external_uri": _ISSUE}, _PRS),
+        # A PR set through the old parameter after the list was recorded.
+        ({"change_urls": _PRS[:1], "external_uri": _PRS[1]}, _PRS),
+        ({"tracker_url": _ISSUE}, [_ISSUE]),
+        ({"external_uri": _ISSUE}, [_ISSUE]),
+        ({"tracker_url": "https://example.org/x"}, []),
+    ],
+)
+def test_linked_urls_prefers_pull_requests(record, urls):
+    assert live_pr.linked_urls(record, "external_uri") == urls
+
+
+def test_annotate_shows_each_of_several_prs(gh):
+    one = live_pr.annotate({"change_urls": _PRS[:1]}, "external_uri")
+    assert one["live_pr"]["url"] == _PRS[0]
+    assert "live_prs" not in one
+
+    both = live_pr.annotate({"change_urls": _PRS}, "external_uri")
+    assert [s["url"] for s in both["live_prs"]] == _PRS
+    assert both["live_pr"] == both["live_prs"][-1]

@@ -86,6 +86,9 @@ FIELD_MAP: dict[str, tuple[str, tuple[str, ...]]] = {
         ),
     ),
     "insert_task_comment": ("TaskComment", ("body",)),
+    # A web reference's slug and item are built from the URL, so the caller
+    # also refuses a blocked one before deriving them (`server._ref_from_url`).
+    "insert_external_ref": ("ExternalRef", ("url", "item")),
 }
 
 

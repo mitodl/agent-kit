@@ -68,6 +68,7 @@ from . import (
     merge_report,
     provenance,
     readiness,
+    refs,
     scan,
     screen,
     session_state,
@@ -197,6 +198,7 @@ def _ensure_graph(graph_uri: str) -> None:
 cfg = cfg_module.load()
 rank_cfg = cfg_module.load_rank_config()
 scan_cfg = cfg_module.load_scan_config()
+tracker_cfg = cfg_module.load_tracker_configs()
 identity_cfg = cfg_module.load_identity_config()
 # Resolved here so a bad lease length fails the server's start, not its first
 # claim or readiness read.
@@ -1310,6 +1312,178 @@ def _retry_fenced(attempt_once: Callable[[], _T], exhausted: str) -> _T:
                 raise WriteContention(exhausted) from exc
             _task_write_pause(attempt)
     raise AssertionError("unreachable: the loop returns or raises")
+
+
+class AlreadyLinked(ValueError, Refusal):
+    """A write would give one tracker item a second record."""
+
+    def __init__(self, ref: refs.Ref, record: str) -> None:
+        super().__init__(
+            f"{ref.url} is already linked to {record}, and one item links to one "
+            "record. Nothing was written."
+        )
+
+
+def _ref_from_url(url: str, repo: str | None) -> refs.Ref:
+    """The reference a caller's ``url`` names, scanned as ``insert_external_ref``
+    stores it.
+
+    Refused before anything is derived from it: the slug and ``tracker_ref``
+    are built from the URL and are not scanned themselves.
+    """
+    if client.guard is not None:
+        client.guard.refuse_blocked(
+            "insert_external_ref", {"url": url.strip(), "repo": repo}
+        )
+    return refs.parse_ref(_slug_text("insert_external_ref", "url", url.strip(), repo))
+
+
+def _change_refs_from_urls(urls: list[str], repo: str | None) -> list[refs.Ref]:
+    found = {}
+    for url in urls:
+        ref = _ref_from_url(url, repo)
+        if ref.kind == "issue":
+            raise ValueError(
+                f"change_urls takes pull requests, and {ref.url} is an issue; "
+                "pass it as tracker_url"
+            )
+        found[ref.slug] = ref
+    return list(found.values())
+
+
+def _records_linked_to(ref_slug: str) -> list[str]:
+    """The tasks and projects whose ``tracker_ref`` is ``ref_slug``."""
+    params = {"tracker_ref": ref_slug}
+    return [
+        row["slug"]
+        for query in ("tasks_by_tracker_ref", "projects_by_tracker_ref")
+        for row in client.read("read.gq", query, params)
+    ]
+
+
+def _refuse_if_linked(ref: refs.Ref, record: str) -> None:
+    if others := [s for s in _records_linked_to(ref.slug) if s != record]:
+        raise AlreadyLinked(ref, others[0])
+
+
+def _ref_steps(
+    record: str,
+    tracker: refs.Ref | None,
+    changes: list[refs.Ref],
+    *,
+    linked_ref: str | None,
+    trackers: list[cfg_module.TrackerConfig],
+    insert: str = "insert_external_ref",
+) -> list[_Step]:
+    """The ``ExternalRef`` writes that go with ``record`` naming these items.
+
+    Call inside a fenced attempt, after the read whose commit fences it, and
+    commit the steps with the record's own: the check that no other record
+    holds ``tracker``, and that an item has no row yet, are only true of that
+    head. ``linked_ref`` is the ``tracker_ref`` the record already has, and
+    naming it again is not a new link.
+    """
+    wanted = {r.slug: r for r in [*changes, *([tracker] if tracker else [])]}
+    if not wanted:
+        return []
+    existing = {
+        row["slug"]
+        for row in client.read("read.gq", "external_refs", {"slugs": list(wanted)})
+    }
+    now = now_iso()
+    unlinked = {
+        "tracker": None,
+        "synced": False,
+        "trigger_at": None,
+        "close_handled_at": None,
+        "inbound_cursor": None,
+    }
+    link: dict = {}
+    steps: list[_Step] = []
+    if tracker is not None and tracker.slug != linked_ref:
+        _refuse_if_linked(tracker, record)
+        name = refs.tracker_for(trackers, tracker)
+        link = {
+            "tracker": name,
+            "synced": name is not None,
+            "trigger_at": now,
+            "close_handled_at": now,
+            "inbound_cursor": now,
+        }
+        if tracker.slug in existing:
+            steps.append(
+                ("mutations.gq", "link_external_ref", {"slug": tracker.slug, **link})
+            )
+    for slug, ref in wanted.items():
+        if slug in existing:
+            continue
+        steps.append(
+            (
+                "mutations.gq",
+                insert,
+                {
+                    "slug": slug,
+                    "provider": ref.provider,
+                    "item": ref.item,
+                    "url": ref.url,
+                    **(link if tracker and slug == tracker.slug and link else unlinked),
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        )
+    return steps
+
+
+def _write_linked(
+    steps: list[_Step],
+    record: str,
+    tracker: refs.Ref | None,
+    changes: list[refs.Ref] | None = None,
+) -> None:
+    """Commit ``steps`` and the references ``record`` names, together or not at all."""
+
+    def attempt() -> None:
+        # Also reads the head for a record that is a task, or is new: the row
+        # matters only to a project being re-linked.
+        rows, read_commit = client.read_with_commit(
+            "read.gq", "get_workflow_project", {"slug": record}
+        )
+        read_commit = _fence_on(read_commit, record)
+        ref_steps = _ref_steps(
+            record,
+            tracker,
+            changes or [],
+            linked_ref=rows[0].get("tracker_ref") if rows else None,
+            trackers=tracker_cfg,
+        )
+        client.change_many(
+            [*steps, *ref_steps], surface_conflict=True, if_commit=read_commit
+        )
+
+    _retry_fenced(
+        attempt,
+        f"{record} was not written: {_TASK_WRITE_MAX_ATTEMPTS} attempts each "
+        "found the graph changed since it was read. Retry once the other "
+        "writers are done.",
+    )
+
+
+def _with_ref_urls(row: dict) -> dict:
+    """``row`` with ``tracker_url`` and ``change_urls`` for the references it names."""
+    tracker, changes = row.get("tracker_ref"), row.get("change_refs") or []
+    slugs = [*([tracker] if tracker else []), *changes]
+    if not slugs:
+        return row
+    urls = {
+        r["slug"]: r["url"]
+        for r in client.read("read.gq", "external_refs", {"slugs": slugs})
+    }
+    if tracker in urls:
+        row = {**row, "tracker_url": urls[tracker]}
+    if changes:
+        row = {**row, "change_urls": [urls[s] for s in changes if s in urls]}
+    return row
 
 
 def _project_repos(row: dict) -> list[str]:
@@ -2626,6 +2800,8 @@ _RECONCILE_TS_FIELDS: dict[str, tuple[str, ...]] = {
     "WorkflowTrace": ("created_at",),
     "Topic": ("created_at",),
     "TaskComment": ("created_at",),
+    "ProjectComment": ("created_at",),
+    "ExternalRef": ("updated_at", "created_at"),
 }
 
 
@@ -2661,6 +2837,7 @@ _AUTHORED_TYPES = (
     "WorkflowTrace",
     "Task",
     "TaskComment",
+    "ProjectComment",
 )
 
 
@@ -3037,6 +3214,8 @@ _MERGE_TASK_FIELDS = (
     "blocked_by",
     "assignee",
     "external_uri",
+    "tracker_ref",
+    "change_refs",
     "resolution",
     "author",
     "symbol_refs",
@@ -3841,6 +4020,12 @@ _AUTHORSHIP_SOURCES = (
         "set_task_comment_author",
         False,
     ),
+    (
+        "ProjectComment",
+        "list_all_project_comment_authors",
+        "set_project_comment_author",
+        False,
+    ),
 )
 
 
@@ -3856,7 +4041,7 @@ def claim_authorship(was: str, apply: bool = False) -> dict:
     ``was`` is the identity the rows currently carry: your local ``cfg.author``
     (``WITAN_AUTHOR`` / git ``user.name`` / ``$USER``) at the time you merged,
     which is what ``witan whoami`` contrasts against your deployed identity.
-    Every matching row across all five authored node types is restamped to the
+    Every matching row across every authored node type is restamped to the
     calling actor.
 
     Dry by default — pass ``apply=True`` to write. Idempotent: a second run
@@ -5820,6 +6005,7 @@ def workflow_project_create(
     fanout_concurrency: StrictInt | None = None,
     fanout_harnesses: list[Harness] | None = None,
     fanout_labels: list[str] | None = None,
+    tracker_url: str | None = None,
 ) -> dict:
     """
     Create a new workflow project to track an engineering objective.
@@ -5868,6 +6054,9 @@ def workflow_project_create(
     fanout_labels:
         Labels a runner must advertise to claim from this project, e.g.
         ``docker`` or ``gpu``.
+    tracker_url:
+        The issue (or other URL) this project is the work for. Refused if
+        another task or project already has it.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -5897,10 +6086,16 @@ def workflow_project_create(
         for r in _search_project_rows(title, "active")[:3]
     ]
 
-    client.change(
+    tracker = (
+        None
+        if tracker_url is None
+        else _ref_from_url(tracker_url, repo_set[0] if repo_set else None)
+    )
+    insert: _Step = (
         "mutations.gq",
         "insert_workflow_project",
         {
+            "tracker_ref": tracker.slug if tracker else None,
             "slug": slug,
             "title": title,
             "description": description,
@@ -5922,6 +6117,10 @@ def workflow_project_create(
             "updated_at": now,
         },
     )
+    if tracker is None:
+        client.change_many([insert])
+    else:
+        _write_linked([insert], slug, tracker)
     return _with_ui_url(
         {"slug": slug, "repos": repo_set, "phase": phase, "similar": similar},
         ui_routes.project_url(slug),
@@ -5971,7 +6170,8 @@ def workflow_project_get(slug: str) -> dict | None:
     project["blocks"] = blocks
     project["blockers"] = _project_blockers(project.get("blocked_by") or [])
     return live_pr.tool_result(
-        "workflow_project_get", _with_ui_url(project, ui_routes.project_url(slug))
+        "workflow_project_get",
+        _with_ui_url(_with_ref_urls(project), ui_routes.project_url(slug)),
     )
 
 
@@ -6222,6 +6422,7 @@ def workflow_project_update(
     fanout_concurrency: StrictInt | None = None,
     fanout_harnesses: list[Harness] | None = None,
     fanout_labels: list[str] | None = None,
+    tracker_url: str | None = None,
 ) -> dict | None:
     """
     Correct a project's metadata after creation, or change what blocks it.
@@ -6275,6 +6476,9 @@ def workflow_project_update(
         Replaces the allowed harnesses; ``[]`` clears, which allows any.
     fanout_labels:
         Replaces the labels a runner must advertise; ``[]`` clears.
+    tracker_url:
+        The issue (or other URL) this project is the work for. Refused if
+        another task or project already has it.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -6294,6 +6498,12 @@ def workflow_project_update(
     if not rows:
         return None
     current = rows[0]
+    tracker = None
+    if tracker_url is not None:
+        repos_now = _project_repos(current)
+        tracker = _ref_from_url(tracker_url, repos_now[0] if repos_now else None)
+        # Ahead of the edge deletes below, which commit on their own.
+        _refuse_if_linked(tracker, slug)
 
     # Canonicalize every caller-supplied repo the same way `repo.detect` does,
     # so a differently-cased spelling of a repo already in the set updates that
@@ -6332,6 +6542,7 @@ def workflow_project_update(
     # the removed `workflow_project_block` had the same race.
     lists_only = (
         bool(policy)
+        or tracker is not None
         or any(
             v is not None
             for v in (
@@ -6398,10 +6609,20 @@ def workflow_project_update(
     # edge to delete and drops it.
     if unlinks:
         client.change_many(unlinks)
-    client.change_many(steps)
+    if tracker is None:
+        client.change_many(steps)
+    else:
+        steps.append(
+            (
+                "mutations.gq",
+                "set_workflow_project_tracker_ref",
+                {"slug": slug, "tracker_ref": tracker.slug, "updated_at": now},
+            )
+        )
+        _write_linked(steps, slug, tracker)
 
     updated = client.read("read.gq", "get_workflow_project", {"slug": slug})
-    return updated[0] if updated else payload
+    return _with_ref_urls(updated[0]) if updated else payload
 
 
 @_tool(DESTRUCTIVE)
@@ -7862,6 +8083,7 @@ def _update_task(
     extra_steps: _ExtraSteps | None = None,
     default_if_missing: dict[str, Callable[[], object]] | None = None,
     require: Callable[[dict], None] | None = None,
+    fenced_steps: Callable[[dict], list[_Step]] | None = None,
 ) -> dict | None:
     """Read a task, merge ``changes`` over its mutable fields, write it back.
 
@@ -7892,6 +8114,10 @@ def _update_task(
     written, and raises to refuse the write. It decides on the same snapshot
     the precondition names, so a write that then succeeds proves the row still
     looked that way when it landed. ``task_claim`` checks claimability here.
+
+    ``fenced_steps`` is called with the row, after ``require``, and returns
+    more steps for the same commit. Its reads are covered by the fence, which
+    is what linking a tracker item needs (:func:`_ref_steps`).
 
     ``extra_steps`` ride in the SAME commit as the update — for a caller whose
     change is one logical edit spanning a row and an edge. ``task_update`` with
@@ -7929,6 +8155,7 @@ def _update_task(
             extra_steps=extra_steps,
             default_if_missing=default_if_missing,
             require=require,
+            fenced_steps=fenced_steps,
         ),
         f"{slug} was not updated: {_TASK_WRITE_MAX_ATTEMPTS} attempts each found "
         "the graph changed since the task was read. Nothing was written; retry "
@@ -7943,6 +8170,7 @@ def _update_task_once(
     extra_steps: _ExtraSteps | None,
     default_if_missing: dict[str, Callable[[], object]] | None,
     require: Callable[[dict], None] | None,
+    fenced_steps: Callable[[dict], list[_Step]] | None,
 ) -> dict | None:
     """One fenced attempt of :func:`_update_task`. Raises ``OmnigraphConflict``
     when the store refuses the precondition or another writer moved the head."""
@@ -7955,6 +8183,8 @@ def _update_task_once(
     read_commit = _fence_on(read_commit, slug)
     if require is not None:
         require(current)
+    if fenced_steps is not None:
+        extra_steps = [*(extra_steps or []), *fenced_steps(current)]
     if callable(changes):
         changes = changes(current)
     if changes is None:
@@ -8042,6 +8272,8 @@ def _update_task_once(
         "blocked_by": changes.get("blocked_by", current.get("blocked_by")),
         "assignee": changes.get("assignee", current.get("assignee")),
         "external_uri": changes.get("external_uri", current.get("external_uri")),
+        "tracker_ref": changes.get("tracker_ref", current.get("tracker_ref")),
+        "change_refs": changes.get("change_refs", current.get("change_refs")),
         "resolution": changes.get("resolution", current.get("resolution")),
         "symbol_refs": changes.get("symbol_refs", current.get("symbol_refs")),
         "tags": changes.get("tags", current.get("tags")),
@@ -8096,6 +8328,8 @@ async def task_create(
     tags: list[str] | None = None,
     all_repos: bool = False,
     ctx: Context | None = None,
+    tracker_url: str | None = None,
+    change_urls: list[str] | None = None,
 ) -> dict:
     """
     Create a task in the work-coordination graph.
@@ -8139,6 +8373,11 @@ async def task_create(
         Optional free-form tags.
     all_repos:
         Create the task under no repo, so every repo's task reads include it.
+    tracker_url:
+        The issue (or other URL) this task is the work for. Refused if another
+        task or project already has it.
+    change_urls:
+        Pull requests that deliver this task.
     """
     now = now_iso()
     # Offer to scope the task when nothing is detected; falls back to an
@@ -8147,6 +8386,12 @@ async def task_create(
         repo = await elicit.repo_or_detect(ctx, repo)
     detected_repo = _scope(repo, all_repos)
     slug = _make_slug("task", _slug_text("insert_task", "title", title, detected_repo))
+    tracker = (
+        None
+        if tracker_url is None
+        else await _offload(_ref_from_url, tracker_url, detected_repo)
+    )
+    changes = await _offload(_change_refs_from_urls, change_urls or [], detected_repo)
     # Soft duplicate check (tk-phase-0-bm25-task-search-project-search).
     # Warn-only — never blocks the create — since a lexical hit is a decent
     # duplicate signal but nowhere near certain; the caller decides whether a
@@ -8192,6 +8437,8 @@ async def task_create(
                 "blocked_by": blocked_by,
                 "assignee": None,
                 "external_uri": external_uri,
+                "tracker_ref": tracker.slug if tracker else None,
+                "change_refs": [r.slug for r in changes] or None,
                 "author": _current_author(),
                 "symbol_refs": symbol_refs,
                 "tags": tags,
@@ -8222,7 +8469,10 @@ async def task_create(
         steps.append(
             ("mutations.gq", "link_discovered_from", {"from": slug, "to": source})
         )
-    await _offload(client.change_many, steps)
+    if tracker or changes:
+        await _offload(_write_linked, steps, slug, tracker, changes)
+    else:
+        await _offload(client.change_many, steps)
 
     return _with_ui_url(
         {
@@ -8275,7 +8525,9 @@ def task_get(slug: str) -> dict | None:
         "task_get",
         _with_ui_url(
             {
-                **_with_lease_flag(screen.attach(client, "Task", rows)[0]),
+                **_with_ref_urls(
+                    _with_lease_flag(screen.attach(client, "Task", rows)[0])
+                ),
                 "comments": screen.attach(client, "TaskComment", _task_comments(slug)),
                 "blocks": [r["slug"] for r in blocks],
                 "children": [
@@ -8748,6 +9000,8 @@ def task_update(
     session_id: str | None = None,
     force: bool = False,
     if_no_outcome_since: str | None = None,
+    tracker_url: str | None = None,
+    change_urls: list[str] | None = None,
 ) -> dict | None:
     """
     Update a task's mutable fields. Only non-null arguments are applied.
@@ -8801,6 +9055,12 @@ def task_update(
         An ISO timestamp. Refuse (``reason: "outcome_recorded"``), writing
         nothing, if an outcome was recorded at or after it. Journal replay
         passes the time the write was queued.
+    tracker_url:
+        The issue (or other URL) this task is the work for. Refused if another
+        task or project already has it.
+    change_urls:
+        Pull requests that deliver this task. Replaces the list, so include
+        the ones already there (``task_get``'s ``change_urls``).
     """
     # The write is fenced on the read it merged from (the whole branch head)
     # and re-merged up to five times, so an edit cannot revert a claim that
@@ -8858,6 +9118,19 @@ def task_update(
         changes["symbol_refs"] = symbol_refs
     if tags is not None:
         changes["tags"] = tags
+    tracker, change_refs = None, []
+    if tracker_url is not None or change_urls is not None:
+        # The repo picks the scan overlay the URL is judged under.
+        rows = client.read("read.gq", "get_task", {"slug": slug})
+        if not rows:
+            return None
+        overlay_repo = repo or rows[0].get("repo")
+        if tracker_url is not None:
+            tracker = _ref_from_url(tracker_url, overlay_repo)
+            changes["tracker_ref"] = tracker.slug
+        if change_urls is not None:
+            change_refs = _change_refs_from_urls(change_urls, overlay_repo)
+            changes["change_refs"] = [r.slug for r in change_refs] or None
     # tk-task-update-can-still-manufacture-an-unnameable--9ba86a: a lease with
     # no named holder is unrepresentable through this surface, not just
     # discouraged. Resolved inside `_update_task`, against the read IT takes
@@ -8913,6 +9186,15 @@ def task_update(
         if require_closable is not None:
             require_closable(current)
 
+    def link(current: dict) -> list[_Step]:
+        return _ref_steps(
+            slug,
+            tracker,
+            change_refs,
+            linked_ref=current.get("tracker_ref"),
+            trackers=tracker_cfg,
+        )
+
     try:
         updated = _update_task(
             slug,
@@ -8920,6 +9202,7 @@ def task_update(
             extra_steps=extra_steps,
             default_if_missing=default_if_missing or None,
             require=require,
+            fenced_steps=link if tracker or change_refs else None,
         )
     except _TaskWriteRefused as refused:
         return refused.result
@@ -8928,7 +9211,7 @@ def task_update(
     if status == "closed" and updated is not None:
         updated = _with_unswept_warning(updated, _unblock_dependents())
 
-    return updated
+    return None if updated is None else _with_ref_urls(updated)
 
 
 @_tool(DESTRUCTIVE_IDEMPOTENT)

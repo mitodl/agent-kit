@@ -241,6 +241,7 @@ query insert_workflow_project(
     $tags: [String]?,
     $github_issue: String?,
     $github_pr: String?,
+    $tracker_ref: String?,
     $preauthorized: [String]?,
     $reserved_decisions: [String]?,
     $preauthorized_set_by: String?,
@@ -264,6 +265,7 @@ query insert_workflow_project(
         tags: $tags,
         github_issue: $github_issue,
         github_pr: $github_pr,
+        tracker_ref: $tracker_ref,
         preauthorized: $preauthorized,
         reserved_decisions: $reserved_decisions,
         preauthorized_set_by: $preauthorized_set_by,
@@ -419,6 +421,16 @@ query update_workflow_project_fanout_labels(
             fanout_set_by: $fanout_set_by,
             updated_at: $updated_at
         }
+        where slug = $slug
+}
+
+query set_workflow_project_tracker_ref(
+    $slug: String,
+    $tracker_ref: String?,
+    $updated_at: DateTime
+) {
+    update WorkflowProject
+        set { tracker_ref: $tracker_ref, updated_at: $updated_at }
         where slug = $slug
 }
 
@@ -705,6 +717,8 @@ query insert_task(
     $blocked_by: [String]?,
     $assignee: String?,
     $external_uri: String?,
+    $tracker_ref: String?,
+    $change_refs: [String]?,
     $author: String,
     $symbol_refs: [String]?,
     $tags: [String]?,
@@ -730,6 +744,8 @@ query insert_task(
         blocked_by: $blocked_by,
         assignee: $assignee,
         external_uri: $external_uri,
+        tracker_ref: $tracker_ref,
+        change_refs: $change_refs,
         author: $author,
         symbol_refs: $symbol_refs,
         tags: $tags,
@@ -759,6 +775,8 @@ query update_task(
     $blocked_by: [String]?,
     $assignee: String?,
     $external_uri: String?,
+    $tracker_ref: String?,
+    $change_refs: [String]?,
     $resolution: String?,
     $symbol_refs: [String]?,
     $tags: [String]?,
@@ -791,6 +809,8 @@ query update_task(
             blocked_by: $blocked_by,
             assignee: $assignee,
             external_uri: $external_uri,
+            tracker_ref: $tracker_ref,
+            change_refs: $change_refs,
             resolution: $resolution,
             symbol_refs: $symbol_refs,
             tags: $tags,
@@ -832,6 +852,8 @@ query merge_task(
     $blocked_by: [String]?,
     $assignee: String?,
     $external_uri: String?,
+    $tracker_ref: String?,
+    $change_refs: [String]?,
     $resolution: String?,
     $author: String,
     $symbol_refs: [String]?,
@@ -862,6 +884,8 @@ query merge_task(
             blocked_by: $blocked_by,
             assignee: $assignee,
             external_uri: $external_uri,
+            tracker_ref: $tracker_ref,
+            change_refs: $change_refs,
             resolution: $resolution,
             author: $author,
             symbol_refs: $symbol_refs,
@@ -1041,5 +1065,64 @@ query set_task_author($slug: String, $author: String, $updated_at: DateTime) {
 query set_task_comment_author($slug: String, $author: String) {
     update TaskComment
         set { author: $author }
+        where slug = $slug
+}
+
+query set_project_comment_author($slug: String, $author: String) {
+    update ProjectComment
+        set { author: $author }
+        where slug = $slug
+}
+
+// ── External references (ADR 0014) ──────────────────────────────────
+// An insert of an existing slug replaces the row, so each runs only inside a
+// fenced write that read no row under that slug.
+
+query insert_external_ref(
+    $slug: String,
+    $provider: String,
+    $item: String,
+    $url: String,
+    $tracker: String?,
+    $synced: Bool,
+    $trigger_at: DateTime?,
+    $close_handled_at: DateTime?,
+    $inbound_cursor: DateTime?,
+    $created_at: DateTime,
+    $updated_at: DateTime
+) {
+    insert ExternalRef {
+        slug: $slug,
+        provider: $provider,
+        item: $item,
+        url: $url,
+        tracker: $tracker,
+        synced: $synced,
+        trigger_at: $trigger_at,
+        close_handled_at: $close_handled_at,
+        inbound_cursor: $inbound_cursor,
+        created_at: $created_at,
+        updated_at: $updated_at
+    }
+}
+
+// What linking changes on an item already recorded. Everything else is sync
+// state, which a link must not lose.
+query link_external_ref(
+    $slug: String,
+    $tracker: String?,
+    $synced: Bool,
+    $trigger_at: DateTime?,
+    $close_handled_at: DateTime?,
+    $inbound_cursor: DateTime?
+) {
+    update ExternalRef
+        set {
+            tracker: $tracker,
+            synced: $synced,
+            trigger_at: $trigger_at,
+            close_handled_at: $close_handled_at,
+            inbound_cursor: $inbound_cursor
+        }
         where slug = $slug
 }

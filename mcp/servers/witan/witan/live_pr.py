@@ -50,7 +50,8 @@ _GH_TIMEOUT_SECONDS = 5.0
 # state changes in practice, and the rendered line carries its fetch time.
 _CACHE_TTL_SECONDS = 120.0
 
-# The URL fields that link a record to GitHub, by the tool that returns it.
+# The single-URL field that links a record to GitHub, by the tool that returns
+# it. A record's tracker_url and change_urls are read too (`linked_urls`).
 LINKED_FIELDS = {"task_get": "external_uri", "workflow_project_get": "github_pr"}
 
 _URL = re.compile(
@@ -146,8 +147,37 @@ def live_state(url: str) -> dict[str, Any]:
         return {"error": f"live state lookup failed: {exc}"}
 
 
+def linked_urls(record: dict, field: str) -> list[str]:
+    """The GitHub URLs whose live state ``record`` should show.
+
+    Its pull requests (``change_urls``, then ``field`` when that is one not
+    already listed), or failing any, the item it tracks (``tracker_url``, else
+    ``field``).
+    """
+
+    def parsed(url: object) -> tuple[str, str, str] | None:
+        return parse(url) if isinstance(url, str) else None
+
+    legacy = parsed(record.get(field))
+    found = {
+        p[1]: None
+        for p in (parsed(u) for u in record.get("change_urls") or [])
+        if p is not None
+    }
+    if legacy and legacy[0] == "pr":
+        found[legacy[1]] = None
+    if found:
+        return list(found)
+    item = parsed(record.get("tracker_url")) or legacy
+    return [item[1]] if item else []
+
+
 def annotate(record: Any, field: str) -> Any:
-    """Add ``live_pr`` to ``record`` when its ``field`` is a GitHub URL.
+    """Add ``live_pr`` to ``record`` for the GitHub URLs it links.
+
+    ``field`` is the record's single-URL field (:data:`LINKED_FIELDS`);
+    :func:`linked_urls` decides what is looked up. ``live_pr`` is the last of
+    them, and ``live_prs`` holds every one when there are several.
 
     Returns ``record`` unchanged when it is not a dict, carries no such URL
     (a URL that is not GitHub's is not an error worth reporting on every
@@ -155,10 +185,14 @@ def annotate(record: Any, field: str) -> Any:
     """
     if not enabled() or not isinstance(record, dict):
         return record
-    url = record.get(field)
-    if not isinstance(url, str) or parse(url) is None:
+    urls = linked_urls(record, field)
+    if not urls:
         return record
-    return {**record, "live_pr": live_state(url)}
+    states = [live_state(url) for url in urls]
+    annotated = {**record, "live_pr": states[-1]}
+    if len(states) > 1:
+        annotated["live_prs"] = states
+    return annotated
 
 
 def annotate_tool_results() -> None:

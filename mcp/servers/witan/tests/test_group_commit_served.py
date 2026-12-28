@@ -284,6 +284,8 @@ def test_a_server_refused_fence_spares_the_writes_riding_with_it(served, burst):
                 "blocked_by",
                 "assignee",
                 "external_uri",
+                "tracker_ref",
+                "change_refs",
                 "resolution",
                 "symbol_refs",
                 "tags",

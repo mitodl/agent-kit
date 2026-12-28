@@ -35,6 +35,7 @@ whose title matches, a soft duplicate check that never blocks creation.
 | `fanout_concurrency` | int? | `null` | Most runner-claimed tasks in flight at once, across all runners. At<br>least 1; unset reads as 1. |
 | `fanout_harnesses` | list[`claude` \| `pi` \| `codex` \| `copilot` \| `opencode`]? | `null` | Harnesses a runner may start for this project's tasks; unset allows<br>any. |
 | `fanout_labels` | list[str]? | `null` | Labels a runner must advertise to claim from this project, e.g.<br>``docker`` or ``gpu``. |
+| `tracker_url` | str? | `null` | The issue (or other URL) this project is the work for. Refused if<br>another task or project already has it. |
 
 ## `workflow_project_get`
 
@@ -142,6 +143,7 @@ projects; for tasks use ``task_link(kind="blocks")``.
 | `fanout_concurrency` | int? | `null` | Most runner-claimed tasks in flight at once, across all runners; at<br>least 1. |
 | `fanout_harnesses` | list[`claude` \| `pi` \| `codex` \| `copilot` \| `opencode`]? | `null` | Replaces the allowed harnesses; ``[]`` clears, which allows any. |
 | `fanout_labels` | list[str]? | `null` | Replaces the labels a runner must advertise; ``[]`` clears. |
+| `tracker_url` | str? | `null` | The issue (or other URL) this project is the work for. Refused if<br>another task or project already has it. |
 
 ## `workflow_project_advance`
 
