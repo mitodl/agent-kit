@@ -57,9 +57,9 @@ Confirmed against omnigraph `docs/user/operations/policy.md`, the
 
 ### D1 — Three groups: per-user humans + two distinct service accounts
 
-*(Four as of the 2026-08-05 amendment at the end of this section, and five as of
-the 2026-12-27 one. `witan-probe`, added since, is described in
-`policy/README.md`.)*
+*(Four as of the 2026-08-05 amendment at the end of this section, five since
+2026-09-03, when `witan-probe` was added (described in `policy/README.md`), and
+six as of the 2026-12-27 amendment.)*
 
 - `witan-users` — one `act-<sub>` per authenticated human, from the Keycloak claim.
 - `witan-ci` (`act-svc-witan-ci`) — the code-graph **data** pipeline
@@ -83,7 +83,7 @@ below: the break-glass maintenance principal of
 exists for (`witan migrate topics` / `repo-keys` / `merge`, a forced schema
 apply) go through the **server**, not direct storage.
 
-**Amended 2026-12-27: a fifth group, `witan-sync`.** Decided in
+**Amended 2026-12-27: a sixth group, `witan-sync`.** Decided in
 [ADR 0014](0014-tracker-sync.md), and added to the memory bundle ahead of the
 sync itself, because the image that knows the actor has to be running before its
 token is provisioned. `act-svc-witan-sync` is the account `witan sync` writes as. It gets
@@ -175,7 +175,7 @@ ol-infrastructure `docs/witan-admin-break-glass-runbook.md`.
 `policy/check.sh` (1) runs `lint_bundles.py` — a structural lint of all four
 bundles including the server bundle; (2) converges a fixture cluster
 (`policy/cluster.yaml`, stub graphs `memory`/`code-example`/`bridge`) and runs
-`omnigraph policy validate`; (3) runs 123 declarative `policy test` cases across
+`omnigraph policy validate`; (3) runs 126 declarative `policy test` cases across
 the three per-graph bundles. It runs as the `witan (Cedar policy bundle)` job in
 `witan-tests.yml`. The fixture is a test harness; the deployed cluster.yaml is
 templated by ol-infrastructure.

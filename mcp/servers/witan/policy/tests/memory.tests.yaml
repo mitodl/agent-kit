@@ -148,6 +148,11 @@ cases:
     action: read
     branch: main
     expect: allow
+  - id: sync-reads-memory-other-branch
+    actor: act-svc-witan-sync
+    action: read
+    branch: act-alice/feature-x
+    expect: allow
   - id: sync-invokes-memory
     actor: act-svc-witan-sync
     action: invoke_query
@@ -177,6 +182,10 @@ cases:
     action: branch_create
     target_branch: act-svc-witan-sync/x
     expect: deny
+  - id: sync-cannot-admin-memory
+    actor: act-svc-witan-sync
+    action: admin
+    expect: deny
   - id: sync-cannot-merge-into-memory-main
     actor: act-svc-witan-sync
     action: branch_merge
@@ -200,4 +209,9 @@ cases:
     actor: act-svc-witan-sync
     action: branch_claim
     target_branch: main
+    expect: deny
+  - id: sync-cannot-merge-into-memory-other-branch
+    actor: act-svc-witan-sync
+    action: branch_merge
+    target_branch: act-alice/feature-x
     expect: deny

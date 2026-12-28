@@ -129,8 +129,9 @@ Five distinct non-human identities, deliberately kept separate:
   token simply drops the group at boot, per "Group membership is rendered at
   boot" below).
 - **`witan-sync` (`act-svc-witan-sync`) — tracker sync.** The account
-  `witan sync` writes as
-  (`docs/adr/0014-tracker-sync.md`). Gets `read`, `invoke_query` and `change`
+  `witan sync` will write as
+  (`docs/adr/0014-tracker-sync.md`). The command does not exist yet; the group
+  lands first so the token can be provisioned. Gets `read`, `invoke_query` and `change`
   on any branch of the **memory** graph only: no `export`, no `schema_apply`,
   no `branch_*`, no maintenance, no `graph_list`, no code or bridge graph. Kept
   apart from `witan-admin` so it cannot change the schema and so its writes are
@@ -173,13 +174,13 @@ Five distinct non-human identities, deliberately kept separate:
 uv run python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 export PATH="$HOME/.local/bin:$PATH"
 
-./policy/check.sh          # lint all 4 bundles, validate 3, run 123 test cases
+./policy/check.sh          # lint all 4 bundles, validate 3, run 126 test cases
 ```
 
 `check.sh` does three things: (1) `lint_bundles.py` — a structural lint of
 **every** bundle including `server.policy.yaml` (group references resolve,
 actions are known, scopes match their actions, allow-only); (2) `policy
-validate` on the three per-graph bundles; (3) `policy test` — 123 declarative
+validate` on the three per-graph bundles; (3) `policy test` — 126 declarative
 allow/deny cases. It runs in CI as the `witan (Cedar policy bundle)` job in
 `.github/workflows/witan-tests.yml`. `cluster.yaml` here is a **CI test
 harness**, not the deployed config — it wires the bundles onto three stub graphs
@@ -281,8 +282,8 @@ rendering on that path means the token map and the policy can never disagree.
 
 **The `act-` prefix is the trap.** Humans are `act-<slug>`
 (`witan_core.identity.derive_actor_id`), but the service accounts in the token
-map are **not** prefixed — they are `svc-witan-ci`, `svc-witan-admin`, and
-`svc-witan-probe`. The ids committed here (`act-svc-witan-ci`, …) are fixtures
+map are **not** prefixed — they are `svc-witan-ci`, `svc-witan`,
+`svc-witan-admin`, `svc-witan-probe`, and `svc-witan-sync`. The ids committed here (`act-svc-witan-ci`, …) are fixtures
 for `policy test` and match nothing in a deployed cluster; applying a bundle
 unrendered would authenticate the CI and break-glass identities and then deny
 them everything. The mapping the renderer applies:
