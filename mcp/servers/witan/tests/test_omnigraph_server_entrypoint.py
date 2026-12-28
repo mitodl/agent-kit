@@ -411,9 +411,26 @@ def test_an_allow_listed_drop_on_another_graph_refuses():
 
 def test_a_drop_kind_this_does_not_know_refuses():
     plan = drop_plan()
-    plan["changes"][1]["migration"]["steps"] = [{"kind": "drop_edge_key", "x": "y"}]
-    with pytest.raises(BootRefused, match="drop_edge_key"):
-        entrypoint.check_plan(plan, frozenset(), COUNCIL_DROPS)
+    plan["changes"][1]["migration"]["steps"] = [{"kind": "drop_edge_key"}]
+    listed = COUNCIL_DROPS | {'council:{"kind": "drop_edge_key"}'}
+    with pytest.raises(BootRefused, match="cannot allow-list.*drop_edge_key"):
+        entrypoint.check_plan(plan, frozenset(), listed)
+
+
+@pytest.mark.parametrize(
+    ("entry", "why"),
+    [
+        ("ExternalRef", "an entry is"),
+        ("council:Task.a.b", "an entry is"),
+        ("council:", "an entry is"),
+        ("counsel:Task.external_uri", "does not declare"),
+    ],
+)
+def test_a_schema_drop_entry_that_can_match_nothing_refuses(entry, why):
+    env = {"OMNIGRAPH_SCHEMA_DROP_ALLOWLIST": f"council:ExternalRef,{entry}"}
+    with pytest.raises(BootRefused, match=why) as refusal:
+        entrypoint.schema_drop_allowlist(env, ["council", "code-a"])
+    assert repr(entry) in str(refusal.value)
 
 
 def test_a_rename_is_not_a_drop():
@@ -1817,6 +1834,21 @@ def test_real_allow_listed_schema_drop_is_applied(rolled_back):
     rows = _real_rows(config, "memory")
     assert set(rows) == {"n1"}
     assert "note" not in rows["n1"]
+
+
+@requires_persisted_locks
+@requires_omnigraph_server
+def test_real_drop_behind_branch_views_is_refused_once_they_are_gone(rolled_back):
+    config, env = rolled_back
+    real_branch(config, "code-example", "act-alice/feat_x")
+    change_stub_schema(config)
+    env = {**env, "OMNIGRAPH_BRANCH_DROP_ALLOWLIST": "code-example"}
+    with pytest.raises(BootRefused) as refusal:
+        entrypoint.converge(config, env, entrypoint.NoPeers(may_unlock=True))
+    for entry in REAL_DROPS:
+        assert entry in str(refusal.value)
+    assert real_branches(config, "code-example") == []
+    assert real_lock(config)["locked"] is False
 
 
 def real_branch(

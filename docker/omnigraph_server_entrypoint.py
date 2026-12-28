@@ -90,7 +90,8 @@ rows included. A drop is therefore refused unless
 OMNIGRAPH_SCHEMA_DROP_ALLOWLIST names it. A rollback boots the older image's
 own entrypoint, so this protects a rollback only to an image that has it. A
 plan blocked by branch views lists no drops for any graph, so those are refused
-by the plan made once the views are gone.
+by the plan made once the views are gone. A drop kind this does not know is
+refused whatever the list says.
 
 BRANCH VIEWS AND SCHEMA CHANGES
 
@@ -132,6 +133,7 @@ import functools
 import http.client
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -199,6 +201,7 @@ NON_MAIN_BRANCHES_MESSAGE = "schema apply requires a graph with only main"
 # The migration steps that delete stored values are `drop_type` and
 # `drop_property`. A kind a later release adds under this prefix is refused too.
 SCHEMA_DROP_PREFIX = "drop_"
+SCHEMA_DROP_ENTRY = re.compile(r"[^:\s]+:\w+(\.\w+)?")
 MAIN_BRANCH = "main"
 # The prefix of every code-graph id: witan-code's `graph_id` and the
 # ol-infrastructure stack's `code_graph_id` derive them byte for byte the same
@@ -1218,6 +1221,7 @@ def schema_drops(plan: dict[str, Any]) -> list[str]:
 
     :returns: ``<graph>:<Type>`` and ``<graph>:<Type>.<property>`` entries, as
         OMNIGRAPH_SCHEMA_DROP_ALLOWLIST spells them.
+    :raises BootRefused: on a drop kind this does not know.
     """
     return sorted(
         f"{change['resource'].removeprefix('schema.')}:{_dropped_name(step)}"
@@ -1229,11 +1233,19 @@ def schema_drops(plan: dict[str, Any]) -> list[str]:
 
 
 def _dropped_name(step: dict[str, Any]) -> str:
+    """
+    :raises BootRefused: on a drop kind this does not know, which no
+        allow-list entry can name.
+    """
     if step["kind"] == "drop_type":
         return step["name"]
     if step["kind"] == "drop_property":
         return f"{step['type_name']}.{step['property_name']}"
-    return json.dumps(step)
+    msg = (
+        "the schema change has a drop this entrypoint does not know and cannot "
+        f"allow-list: {json.dumps(step)}"
+    )
+    raise BootRefused(msg)
 
 
 def check_plan(
@@ -1330,6 +1342,34 @@ def branch_drop_allowlist(
     if unknown:
         msg = (
             f"OMNIGRAPH_BRANCH_DROP_ALLOWLIST names {unknown}, which "
+            "cluster.yaml does not declare"
+        )
+        raise BootRefused(msg)
+    return allowed
+
+
+def schema_drop_allowlist(
+    env: dict[str, str], declared_graphs: list[str]
+) -> frozenset[str]:
+    """The types and properties a schema change may drop.
+
+    :raises BootRefused: on an entry that is not ``<graph>:<Type>`` or
+        ``<graph>:<Type>.<property>``, or whose graph `cluster.yaml` does not
+        declare. It would allow nothing, and the drop it was meant for would
+        be refused with the entry apparently in place.
+    """
+    allowed = name_list(env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST")
+    malformed = sorted(e for e in allowed if not SCHEMA_DROP_ENTRY.fullmatch(e))
+    if malformed:
+        msg = (
+            f"OMNIGRAPH_SCHEMA_DROP_ALLOWLIST has {malformed}; an entry is "
+            "<graph>:<Type> or <graph>:<Type>.<property>"
+        )
+        raise BootRefused(msg)
+    unknown = sorted(e for e in allowed if e.split(":")[0] not in declared_graphs)
+    if unknown:
+        msg = (
+            f"OMNIGRAPH_SCHEMA_DROP_ALLOWLIST has {unknown}, whose graph "
             "cluster.yaml does not declare"
         )
         raise BootRefused(msg)
@@ -1577,8 +1617,9 @@ def blocked_graphs(
     is not allow-listed and has branches. Without one, the refusal stands.
     """
     removable = name_list(env, "OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST")
-    droppable_schema = name_list(env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST")
-    droppable = branch_drop_allowlist(env, cluster_layout(config_dir)[1])
+    declared = cluster_layout(config_dir)[1]
+    droppable_schema = schema_drop_allowlist(env, declared)
+    droppable = branch_drop_allowlist(env, declared)
     plan = cluster.plan()
     blocked = branch_blocked_graphs(plan)
     check_plan(
