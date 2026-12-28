@@ -47,6 +47,7 @@ names fails to install and gets reported as a stale witan-core floor.
 Run it as `just check-core-floor`, or one package with `--package witan-code`.
 """
 
+import email
 import json
 import re
 import shutil
@@ -56,10 +57,12 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import NamedTuple
 
 import cyclopts
+from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -315,6 +318,20 @@ def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
 
 
+def required_core_extras(wheel: Path) -> set[str]:
+    """The witan-core extras the built wheel requires unconditionally."""
+    with zipfile.ZipFile(wheel) as archive:
+        name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+        metadata = email.message_from_bytes(archive.read(name))
+    requirements = map(Requirement, metadata.get_all("Requires-Dist", []))
+    return {
+        extra
+        for requirement in requirements
+        if requirement.name == "witan-core" and requirement.marker is None
+        for extra in requirement.extras
+    }
+
+
 def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     """Return a failure description, or None when the server imports cleanly."""
     lowest = [v for v in published_versions("witan-core") if v in floor.specifier]
@@ -353,6 +370,13 @@ def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     wheel = next(iter(sorted(dist.glob("*.whl"))), None)
     if wheel is None:
         return f"uv build produced no wheel for {floor.server}"
+    # Read off the wheel: installing cannot show the extra missing, because
+    # fastmcp brings joserfc in too.
+    if "github-app" not in required_core_extras(wheel):
+        return (
+            "does not require witan-core with the `github-app` extra, which "
+            "carries what `witan_core.github_app` needs to sign."
+        )
 
     venv = workdir / f"venv-{floor.server}"
     # Built OUTSIDE the repo, so nothing about the workspace can reach it: the
