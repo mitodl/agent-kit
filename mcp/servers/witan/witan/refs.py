@@ -143,7 +143,8 @@ def item_urls(record: dict, field: str) -> list[str]:
         return parse_ref(url).slug or url
 
     known = [tracker, *(record.get("change_urls") or []), record.get("github_pr")]
-    differs = old and old.strip() and names(old) not in {names(u) for u in known if u}
+    known = {names(url) for url in known if url and url.strip()}
+    differs = old and old.strip() and names(old) not in known
     return [tracker, old] if differs else [tracker]
 
 

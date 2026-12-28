@@ -193,18 +193,19 @@ def linked_urls(record: dict, field: str) -> list[str]:
         return parse(url) if isinstance(url, str) else None
 
     legacy = parsed(record.get(field))
+    # Keyed on the item, since GitHub ignores case in `owner/repo`.
     found = {
-        p[1]: None
+        p[2].lower(): p[1]
         for p in (parsed(u) for u in record.get("change_urls") or [])
         if p is not None
     }
     if legacy and legacy[0] == "pr":
-        found[legacy[1]] = None
+        found.setdefault(legacy[2].lower(), legacy[1])
     if found:
-        return list(found)
+        return list(found.values())
     # `tracker_url` last: `live_pr` reports the last of them.
     items = [legacy, parsed(record.get("tracker_url"))]
-    return list(dict.fromkeys(p[1] for p in items if p is not None))
+    return list({p[2].lower(): p[1] for p in items if p is not None}.values())
 
 
 def annotate(record: Any, field: str) -> Any:

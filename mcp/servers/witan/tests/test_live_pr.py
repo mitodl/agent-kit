@@ -505,6 +505,12 @@ _ISSUE = "https://github.com/o/r/issues/3"
         ({"change_urls": _PRS[:1], "external_uri": _PRS[1]}, _PRS),
         ({"tracker_url": _ISSUE}, [_ISSUE]),
         ({"external_uri": _ISSUE}, [_ISSUE]),
+        # One item, spelled two ways.
+        (
+            {"tracker_url": _ISSUE, "external_uri": _ISSUE.replace("o/r", "O/R")},
+            [_ISSUE],
+        ),
+        ({"change_urls": _PRS, "external_uri": _PRS[0].replace("o/r", "O/R")}, _PRS),
         ({"tracker_url": "https://example.org/x"}, []),
     ],
 )

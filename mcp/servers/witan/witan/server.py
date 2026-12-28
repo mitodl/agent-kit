@@ -1336,14 +1336,18 @@ def _ref_from_url(url: str) -> refs.Ref:
     url = url.strip()
     if client.guard is not None:
         client.guard.refuse_blocked("insert_external_ref", {"url": url})
+    stored = _slug_text("insert_external_ref", "url", url, None)
     if not refs.is_url(url):
         raise ValueError(
-            f"{url!r} is not a single http(s) URL, and only one can be linked. "
+            f"{stored!r} is not a single http(s) URL, and only one can be linked. "
             "Include the https:// prefix. Nothing was written."
         )
-    stored = _slug_text("insert_external_ref", "url", url, None)
-    if not refs.is_url(stored) or (
-        (ref := refs.parse_ref(stored)).slug != refs.parse_ref(url).slug
+    # `ref.url` is scanned as well: parsing decodes `%41`, which hides a secret
+    # from the first scan.
+    if (
+        not refs.is_url(stored)
+        or (ref := refs.parse_ref(stored)).slug != refs.parse_ref(url).slug
+        or _slug_text("insert_external_ref", "url", ref.url, None) != ref.url
     ):
         # The URL is not echoed: it is what the scanner objected to.
         raise ValueError(

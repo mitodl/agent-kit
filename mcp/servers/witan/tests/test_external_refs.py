@@ -1517,8 +1517,9 @@ def test_a_url_a_scanner_failed_on_is_not_linked(server, monkeypatch):
     [
         f"https://example.org/?key={SECRET}",
         f"https://github.com/o/{SECRET}/issues/5",
+        f"https://github.com/o/%41{SECRET[1:]}/issues/5",
     ],
-    ids=["web query", "repo name"],
+    ids=["web query", "repo name", "encoded repo name"],
 )
 def test_a_url_redaction_would_change_is_not_linked(server, monkeypatch, tmp_path, url):
     _guard(server, monkeypatch, secret_action="redact")
@@ -1529,6 +1530,16 @@ def test_a_url_redaction_would_change_is_not_linked(server, monkeypatch, tmp_pat
     assert SECRET not in str(refused.value)
     assert server.task_list() == []
     assert SECRET not in _stored(server, tmp_path)
+
+
+def test_a_malformed_url_is_echoed_as_scanned(server, monkeypatch):
+    _guard(server, monkeypatch, secret_action="redact")
+
+    with pytest.raises(ValueError, match="not a single http") as refused:
+        _task(server, tracker_url=f"github.com/o/r/issues/1?k={SECRET}")
+
+    assert "github.com/o/r/issues/1" in str(refused.value)
+    assert SECRET not in str(refused.value)
 
 
 def test_redaction_that_leaves_the_item_named_is_linked(server, monkeypatch, tmp_path):
@@ -1677,6 +1688,11 @@ def test_a_served_merge_keeps_a_node_made_meanwhile(served, monkeypatch):
 # ── a new value in an old field ───────────────────────────────────
 
 OTHER = "https://github.com/mitodl/hq/issues/9"
+
+
+def test_a_blank_pull_request_names_nothing():
+    record = {"tracker_url": ISSUE, "github_issue": OTHER, "github_pr": "  "}
+    assert refs.item_urls(record, "github_issue") == [ISSUE, OTHER]
 
 
 def test_the_run_prompts_show_a_differing_old_value():
