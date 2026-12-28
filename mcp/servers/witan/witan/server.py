@@ -7052,8 +7052,9 @@ def workflow_project_update(
     tracker_url:
         The issue (or other URL) this project is the work for. An issue another
         task or project already has is refused; a web link may be shared.
-        ``""`` removes the link, and ``github_issue`` when that names it. The
-        item removed or replaced stops syncing.
+        ``""`` removes the link. ``github_issue``, when it names the item
+        removed or replaced, is emptied or takes the new URL. That item stops
+        syncing unless another record holds it.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -9640,8 +9641,9 @@ def task_update(
     tracker_url:
         The issue (or other URL) this task is the work for. An issue another
         task or project already has is refused; a web link may be shared.
-        ``""`` removes the link, and ``external_uri`` when that names it. The
-        item removed or replaced stops syncing.
+        ``""`` removes the link. ``external_uri``, when it names the item
+        removed or replaced, is emptied or takes the new URL. That item stops
+        syncing unless another record holds it.
     change_urls:
         Pull requests that deliver this task. Replaces the list, so include
         the ones already there (``task_get``'s ``change_urls``).

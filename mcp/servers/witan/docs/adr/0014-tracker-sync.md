@@ -127,8 +127,10 @@ neither, and the next run cannot create a second task.
 Amended 2026-12-28: `tracker_url: ""` on either update tool removes a record's
 link. Removing or re-pointing it sets `synced: false` on the old node in the
 same fenced commit and keeps the rest of its sync state, so no item keeps
-syncing with no record behind it. Removing also empties `external_uri` or
-`github_issue` when it names that item, or the migration would link it again.
+syncing with no record behind it. A node another record still holds is left as
+it is. When `external_uri` or `github_issue` names the old item, removing
+empties it and re-pointing sets it to the new URL, or the migration would link
+the old item again.
 
 The node may already exist, from the migration or an earlier link. The same
 fenced read finds it, and linking then updates only `tracker`, `synced` and the

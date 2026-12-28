@@ -143,7 +143,7 @@ projects; for tasks use ``task_link(kind="blocks")``.
 | `fanout_concurrency` | int? | `null` | Most runner-claimed tasks in flight at once, across all runners; at<br>least 1. |
 | `fanout_harnesses` | list[`claude` \| `pi` \| `codex` \| `copilot` \| `opencode`]? | `null` | Replaces the allowed harnesses; ``[]`` clears, which allows any. |
 | `fanout_labels` | list[str]? | `null` | Replaces the labels a runner must advertise; ``[]`` clears. |
-| `tracker_url` | str? | `null` | The issue (or other URL) this project is the work for. An issue another<br>task or project already has is refused; a web link may be shared.<br>``""`` removes the link, and ``github_issue`` when that names it. The<br>item removed or replaced stops syncing. |
+| `tracker_url` | str? | `null` | The issue (or other URL) this project is the work for. An issue another<br>task or project already has is refused; a web link may be shared.<br>``""`` removes the link. ``github_issue``, when it names the item<br>removed or replaced, is emptied or takes the new URL. That item stops<br>syncing unless another record holds it. |
 
 ## `workflow_project_advance`
 

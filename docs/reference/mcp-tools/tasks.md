@@ -155,7 +155,7 @@ Re-prioritise, re-parent, reassign, fix the repo, or attach an
 | `session_id` | str? | `null` | Your agent session id, for the assignee ``in_progress`` fills in; see<br>instructions. |
 | `force` | bool | `False` | With ``status="closed"``, close despite another person's live claim. |
 | `if_no_outcome_since` | str? | `null` | An ISO timestamp. Refuse (``reason: "outcome_recorded"``), writing<br>nothing, if an outcome was recorded at or after it. Journal replay<br>passes the time the write was queued. |
-| `tracker_url` | str? | `null` | The issue (or other URL) this task is the work for. An issue another<br>task or project already has is refused; a web link may be shared.<br>``""`` removes the link, and ``external_uri`` when that names it. The<br>item removed or replaced stops syncing. |
+| `tracker_url` | str? | `null` | The issue (or other URL) this task is the work for. An issue another<br>task or project already has is refused; a web link may be shared.<br>``""`` removes the link. ``external_uri``, when it names the item<br>removed or replaced, is emptied or takes the new URL. That item stops<br>syncing unless another record holds it. |
 | `change_urls` | list[str]? | `null` | Pull requests that deliver this task. Replaces the list, so include<br>the ones already there (``task_get``'s ``change_urls``). |
 
 ## `task_claim`
