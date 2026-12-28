@@ -138,49 +138,73 @@ def test_a_second_record_for_an_item_is_refused(server, second):
     assert (project["tracker_ref"], project["title"]) == (None, "other project")
 
 
-def _race_two_links(server, monkeypatch):
-    srv = server._module
-    real = srv._records_linked_to
-    # Both writers check before either writes, so only the fence can stop the
-    # second.
+def _race(monkeypatch, srv, link):
+    """Run ``link("one")`` and ``link("two")`` so both check before either writes."""
+    real = srv._ref_steps
+    # Both writers have made their checks, inside their fenced attempts, before
+    # either commits, so only the fence can stop the second.
     both_checked = threading.Barrier(2, timeout=60)
     seen = threading.local()
 
-    def check(ref_slug):
-        found = real(ref_slug)
+    def steps(*args, **kwargs):
+        made = real(*args, **kwargs)
         if not getattr(seen, "waited", False):
             seen.waited = True
             both_checked.wait()
-        return found
+        return made
 
-    monkeypatch.setattr(srv, "_records_linked_to", check)
+    monkeypatch.setattr(srv, "_ref_steps", steps)
     linked, refused = [], []
 
-    def create(title):
+    def attempt(name):
         try:
-            linked.append(_task(server, title, tracker_url=ISSUE))
+            linked.append(link(name))
         except srv.AlreadyLinked as exc:
             refused.append(exc)
 
-    threads = [threading.Thread(target=create, args=(t,)) for t in ("one", "two")]
+    threads = [threading.Thread(target=attempt, args=(t,)) for t in ("one", "two")]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    monkeypatch.setattr(srv, "_ref_steps", real)
 
     assert (len(linked), len(refused)) == (1, 1)
-    assert real(ISSUE_SLUG) == linked
-    assert [t["slug"] for t in server.task_list()] == linked
+    assert srv._records_linked_to(ISSUE_SLUG) == linked
+
+
+def _race_creates(server, monkeypatch):
+    _race(
+        monkeypatch,
+        server._module,
+        lambda title: _task(server, title, tracker_url=ISSUE),
+    )
+    assert len(server.task_list()) == 1
 
 
 def test_concurrent_links_to_one_item(server, monkeypatch):
-    _race_two_links(server, monkeypatch)
+    _race_creates(server, monkeypatch)
 
 
 @requires_omnigraph_server
 def test_concurrent_links_to_one_item_on_a_server(served, monkeypatch):
     # Served writes are group committed, which has its own fencing.
-    _race_two_links(served[0], monkeypatch)
+    _race_creates(served[0], monkeypatch)
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_concurrent_updates_to_one_item(server, monkeypatch, kind):
+    make, update = {
+        "task": (_task, server.task_update),
+        "project": (_project, server.workflow_project_update),
+    }[kind]
+    slugs = {name: make(server, name) for name in ("one", "two")}
+
+    def link(name):
+        update(slugs[name], tracker_url=ISSUE)
+        return slugs[name]
+
+    _race(monkeypatch, server._module, link)
 
 
 def test_linking_an_existing_node_keeps_its_sync_state(server, engineering, tmp_path):
@@ -254,15 +278,26 @@ def test_a_url_holding_a_secret_is_refused(server, monkeypatch):
 # ── all or nothing ────────────────────────────────────────────────
 
 
-def _fail_the_commit(monkeypatch, srv):
-    """Make the engine reject each commit after accepting its earlier steps."""
+def _fail_the_ref_commit(monkeypatch, srv):
+    """Make the engine reject the commit that inserts an ``ExternalRef``, after
+    accepting its other steps.
+
+    Every other commit goes through, so a record written by a commit of its own,
+    before or after, is left behind for the test to find.
+    """
     real = srv.client.change_many
+    rejected: list[set[str]] = []
 
     def broken(steps, **kwargs):
-        bad = ("mutations.gq", "link_parent_of", {"from": "tk-no", "to": "tk-such"})
-        real([*steps, bad], **kwargs)
+        queries = {query for _, query, _ in steps}
+        if queries & {"insert_external_ref", "migrate_external_ref"}:
+            rejected.append(queries)
+            bad = ("mutations.gq", "link_parent_of", {"from": "tk-no", "to": "tk-such"})
+            steps = [*steps, bad]
+        real(steps, **kwargs)
 
     monkeypatch.setattr(srv.client, "change_many", broken)
+    return rejected
 
 
 @pytest.mark.parametrize("how", ["create", "update"])
@@ -270,13 +305,16 @@ def test_a_link_that_stops_partway_leaves_neither(server, monkeypatch, tmp_path,
     srv = server._module
     existing = _task(server)
     with monkeypatch.context() as broken:
-        _fail_the_commit(broken, srv)
+        rejected = _fail_the_ref_commit(broken, srv)
         with pytest.raises(LookupError):
             if how == "create":
                 _task(server, "new", tracker_url=ISSUE)
             else:
                 server.task_update(existing, tracker_url=ISSUE)
 
+    # The record's own write was in the rejected commit.
+    [queries] = rejected
+    assert queries & {"insert_task", "update_task"}
     assert _rows(srv.client, "ExternalRef", tmp_path) == {}
     assert [t["slug"] for t in server.task_list()] == [existing]
     assert server.task_get(existing)["tracker_ref"] is None
@@ -394,9 +432,10 @@ def test_a_migration_that_stops_is_finished_by_the_next(server, monkeypatch, tmp
     srv = server._module
     task = _task(server, external_uri=ISSUE)
     with monkeypatch.context() as broken:
-        _fail_the_commit(broken, srv)
+        rejected = _fail_the_ref_commit(broken, srv)
         with pytest.raises(RuntimeError, match="not found"):
             srv.migrate_external_refs()
+    assert rejected == [{"migrate_task_refs", "migrate_external_ref"}]
     assert server.task_get(task)["tracker_ref"] is None
     assert _rows(srv.client, "ExternalRef", tmp_path) == {}
 
