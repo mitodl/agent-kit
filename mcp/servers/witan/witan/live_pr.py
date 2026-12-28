@@ -115,9 +115,10 @@ def _decode_unreserved(url: str) -> str:
 def parse(url: str) -> tuple[str, str, str] | None:
     """``(kind, canonical url, "owner/repo#N")`` for a GitHub PR or issue URL.
 
-    ``kind`` is ``"pr"`` or ``"issue"``. Accepts a URL without a scheme
-    (``github.com/o/r/pull/1``, the form the project-tracker skill shows) and
-    anything after the number (``/files``, ``#issuecomment-…``).
+    ``kind`` is ``"pr"`` or ``"issue"``. Accepts anything after the number
+    (``/files``, ``#issuecomment-…``), and a URL without a scheme
+    (``github.com/o/r/pull/1``) so values already stored that way still resolve.
+    The ``tracker_url`` and ``change_urls`` parameters refuse that form.
     """
     url = url.strip()
     if has_gap(url) or not (match := _URL.match(_decode_unreserved(url))):

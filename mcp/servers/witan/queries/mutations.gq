@@ -1166,13 +1166,13 @@ query unlink_external_ref($slug: String, $updated_at: DateTime) {
         where slug = $slug
 }
 
-query clear_task_external_uri($slug: String, $external_uri: String?) {
+query set_task_external_uri($slug: String, $external_uri: String?) {
     update Task
         set { external_uri: $external_uri }
         where slug = $slug
 }
 
-query clear_project_github_issue($slug: String, $github_issue: String?) {
+query set_project_github_issue($slug: String, $github_issue: String?) {
     update WorkflowProject
         set { github_issue: $github_issue }
         where slug = $slug

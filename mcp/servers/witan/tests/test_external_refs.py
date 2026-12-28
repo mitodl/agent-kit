@@ -1067,6 +1067,69 @@ def test_a_link_made_during_a_merge_keeps_the_targets_task(server):
     assert kept_by({"updated_at": LATER}, row, linked) == "link_changed"
 
 
+# ── repairing and re-linking ──────────────────────────────────────
+
+
+def _double(server, tmp_path, task: str, ref: str = ISSUE_SLUG) -> None:
+    """Point a second record at ``ref``, as an unfenced load can."""
+    client = server._module.client
+    row = _rows(client, "Task", tmp_path)[task]
+    _load(
+        client.graph_uri,
+        tmp_path,
+        [{"type": "Task", "data": {**row, "tracker_ref": ref}}],
+    )
+
+
+@pytest.mark.parametrize("how", ["clear", "re-point"])
+def test_unlinking_one_of_a_doubled_pair_leaves_the_sync_running(
+    server, engineering, tmp_path, how
+):
+    _task(server, "keeps", tracker_url=ISSUE)
+    extra = _task(server, "extra")
+    _double(server, tmp_path, extra)
+    client = server._module.client
+    before = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+
+    server.task_update(extra, tracker_url="" if how == "clear" else DOC)
+
+    assert _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG] == before
+
+
+@pytest.mark.parametrize("extra", [{}, {"title": "renamed"}], ids=["alone", "titled"])
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_a_replaced_link_does_not_come_back(server, kind, extra):
+    make, update, get, old_field = _kind(server, kind)
+    srv = server._module
+    record = make(server, **{old_field: ISSUE})
+    srv.migrate_external_refs()
+    other = "https://github.com/mitodl/hq/issues/9"
+
+    update(record, tracker_url=other, **extra)
+    # A reader of the old field sees the item the record is linked to now.
+    assert get(record)[old_field] == other
+    update(record, tracker_url="")
+    srv.migrate_external_refs()
+
+    assert get(record)["tracker_ref"] is None
+    assert get(record)[old_field] is None
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_re_pointing_leaves_an_old_value_the_caller_sets(server, kind):
+    make, update, get, old_field = _kind(server, kind)
+    record = make(server, **{old_field: ISSUE, "tracker_url": ISSUE})
+
+    update(record, tracker_url=DOC, **{old_field: PR})
+
+    assert get(record)[old_field] == PR
+
+
+def test_a_refused_scheme_less_url_says_what_to_add(server):
+    with pytest.raises(ValueError, match="https://"):
+        _task(server, tracker_url="github.com/o/r/issues/5")
+
+
 # ── upgrading a store ─────────────────────────────────────────────
 
 

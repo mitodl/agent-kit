@@ -1337,7 +1337,7 @@ def _ref_from_url(url: str, repo: str | None) -> refs.Ref:
     if not refs.is_url(url):
         raise ValueError(
             f"{url!r} is not a single http(s) URL, and only one can be linked. "
-            "Nothing was written."
+            "Include the https:// prefix. Nothing was written."
         )
     return refs.parse_ref(_slug_text("insert_external_ref", "url", url, repo))
 
@@ -1393,16 +1393,22 @@ def _ref_steps(
     naming it again is not a new link.
 
     Re-pointing the link, or removing it with ``clear``, stops the old item
-    syncing and keeps the rest of its sync state. ``old_value`` is the record's
-    ``external_uri``/``github_issue``, which ``clear`` also empties when it
-    names the item removed, or ``migrate external-refs`` would link it again.
+    syncing, unless another record still holds it, and keeps the rest of its
+    sync state. ``old_value`` is the record's ``external_uri``/``github_issue``.
+    When it names the item dropped it takes the new URL, or is emptied by
+    ``clear``, or ``migrate external-refs`` would link that item again.
     """
     wanted = {r.slug: r for r in [*changes, *([tracker] if tracker else [])]}
     now = now_iso()
     steps: list[_Step] = []
     dropped = linked_ref and (clear or (tracker and tracker.slug != linked_ref))
     # A web node is shared and never synced, so there is nothing to stop.
-    if dropped and not linked_ref.startswith("web:"):
+    # Another record still on the item keeps its sync.
+    if (
+        dropped
+        and not linked_ref.startswith("web:")
+        and not [s for s in _records_linked_to(linked_ref) if s != record]
+    ):
         steps.append(
             (
                 "mutations.gq",
@@ -1411,13 +1417,17 @@ def _ref_steps(
             )
         )
     old = (old_value or "").strip()
-    if clear and linked_ref and old and refs.parse_ref(old).slug == linked_ref:
+    # The old field follows the link away from the item it named, to nothing or
+    # to the new URL, so a reader of it sees the current link and
+    # `migrate external-refs` cannot bring the replaced one back.
+    if dropped and old and refs.parse_ref(old).slug == linked_ref:
         query, field = (
-            ("clear_task_external_uri", "external_uri")
+            ("set_task_external_uri", "external_uri")
             if record.startswith("tk-")
-            else ("clear_project_github_issue", "github_issue")
+            else ("set_project_github_issue", "github_issue")
         )
-        steps.append(("mutations.gq", query, {"slug": record, field: None}))
+        value = tracker.url if tracker else None
+        steps.append(("mutations.gq", query, {"slug": record, field: value}))
     if not wanted:
         return steps
     existing = {
