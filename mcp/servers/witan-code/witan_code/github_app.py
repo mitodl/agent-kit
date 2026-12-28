@@ -76,6 +76,7 @@ from witan_core.github_app import (
     api_headers,
     from_env,
     installation_token,
+    transport_error,
 )
 from witan_core.observability import get_logger
 
@@ -207,17 +208,20 @@ def repo_is_private(
     owns = client is None
     http = client or httpx2.Client(timeout=_HTTP_TIMEOUT)
     url = f"{api_url.rstrip('/')}/repos/{owner}/{name}"
+    failure = None
     try:
         response = http.get(
             url,
             headers=api_headers(token),
         )
-    except httpx2.HTTPError as exc:
-        raise GitHubAppError(f"Could not reach {url}: {exc}") from exc
+    except (httpx2.HTTPError, UnicodeError) as exc:
+        failure = transport_error(url, exc)
     finally:
         if owns:
             http.close()
 
+    if failure:
+        raise failure
     if response.status_code != _HTTP_OK:
         raise GitHubAppError(
             f"GitHub would not describe {owner}/{name} "
@@ -289,7 +293,10 @@ def main(argv: list[str] | None = None) -> int:
         # Loki alongside the indexer's other events. The `usage:` line above
         # stays a bare print on purpose — argument feedback to a human at a
         # terminal is presentation, not a service diagnostic.
-        logger.exception("witan.code.github_app.failed", error=str(exc))
+        # Never `exception` or `exc_info` here: logging is unconfigured in this
+        # entry point, and the default renderer prints frame locals, which hold
+        # the token and key.
+        logger.error("witan.code.github_app.failed", error=str(exc))
         return EXIT_ERROR
     return EXIT_OK
 
