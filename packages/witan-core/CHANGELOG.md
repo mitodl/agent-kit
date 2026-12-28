@@ -18,6 +18,10 @@ a MINOR bump may include breaking changes).
   App has its own variables.
 - A `github-app` extra carrying `joserfc` and `httpx2`.
 
+### Security
+
+- Errors raised by `witan_core.github_app` do not quote keys or tokens.
+
 ## [0.64.0] - 2026-12-08
 
 ### Added

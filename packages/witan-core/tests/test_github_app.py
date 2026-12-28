@@ -231,3 +231,74 @@ def test_credentials_repr_does_not_leak_the_key(credentials):
     """These land in tracebacks; the PEM must not ride along."""
     assert "BEGIN" not in repr(credentials)
     assert "<redacted>" in repr(credentials)
+
+
+# ── what the errors say ───────────────────────────────────────────────────────
+
+_TOKEN = "ghs_MadeUpTokenForTests0123456789"
+
+
+def _assert_no_secret(exc: BaseException, pem: str, *secrets: str) -> None:
+    """Neither the error nor anything chained to it spells out a credential."""
+    chain: list[BaseException] = [exc]
+    for link in chain:
+        chain.extend(c for c in (link.__cause__, link.__context__) if c is not None)
+    text = "".join(str(link) + repr(link) for link in chain)
+    for secret in (_TOKEN, *pem.strip().splitlines()[1:-1], *secrets):
+        assert secret[:20] not in text
+
+
+@pytest.mark.parametrize("kind", ["truncated", "public", "no header"])
+def test_an_unusable_key_is_not_in_the_error(pem, kind):
+    broken = {
+        "truncated": pem[: len(pem) // 2],
+        "public": RSAKey.import_key(pem).as_pem(private=False).decode(),
+        "no header": pem.split("\n", 1)[1],
+    }[kind]
+    with pytest.raises(GitHubAppError) as caught:
+        app_jwt(AppCredentials(app_id="1", installation_id="2", private_key=broken))
+    _assert_no_secret(caught.value, broken if kind == "public" else pem)
+
+
+def test_a_non_utf8_key_file_is_not_in_the_error(tmp_path, pem):
+    env = _env(tmp_path, pem)
+    (tmp_path / "app.pem").write_bytes(pem.encode() + b"\xff")
+    with pytest.raises(GitHubAppError) as caught:
+        from_env(PREFIX, env)
+    _assert_no_secret(caught.value, pem)
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_key_text_given_as_the_path_is_not_in_the_error(tmp_path, pem, flatten):
+    value = pem.replace("\n", "") if flatten else pem
+    with pytest.raises(GitHubAppError, match=KEY_FILE_ENV_VAR) as caught:
+        from_env(PREFIX, _env(tmp_path, pem, **{KEY_FILE_ENV_VAR: value}))
+    _assert_no_secret(caught.value, pem, value)
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, f'{{"token": "{_TOKEN}"}}'),
+        (202, _TOKEN),
+        (201, f'{{"token": "{_TOKEN}"'),
+        (201, f'["{_TOKEN}"]'),
+    ],
+)
+def test_a_successful_response_body_is_not_in_the_error(credentials, pem, status, body):
+    client = _client(lambda _: httpx2.Response(status, text=body))
+    with pytest.raises(GitHubAppError) as caught:
+        installation_token(credentials, client=client)
+    _assert_no_secret(caught.value, pem)
+
+
+def test_an_illegal_header_error_does_not_quote_the_header(credentials, pem):
+    presented = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        presented.append(request.headers["Authorization"])
+        raise httpx2.LocalProtocolError(f"Illegal header value {presented[0]!r}")
+
+    with pytest.raises(GitHubAppError, match="LocalProtocolError") as caught:
+        installation_token(credentials, client=_client(handler))
+    _assert_no_secret(caught.value, pem, presented[0].removeprefix("Bearer "))

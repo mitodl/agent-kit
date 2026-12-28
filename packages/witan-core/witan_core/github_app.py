@@ -4,6 +4,9 @@ An App authenticates with a short-lived RS256 JWT and trades it for an
 installation token that expires in an hour. Each caller has its own App, so the
 environment variables naming it take a caller-supplied prefix.
 
+No error raised here quotes a key, JWT or token. Tracebacks through this module
+still hold them in frame locals, so a caller must not render locals.
+
 Needs the ``github-app`` extra. joserfc and httpx2 are imported inside the
 functions that use them, so a caller that only reads configuration does not pay
 for either.
@@ -28,6 +31,7 @@ __all__ = [
     "app_jwt",
     "from_env",
     "installation_token",
+    "transport_error",
 ]
 
 GITHUB_API_URL = "https://api.github.com"
@@ -103,16 +107,24 @@ def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials |
         )
 
     key_file = Path(present[key_file_var])  # type: ignore[arg-type]
+    failure = None
     try:
         # UnicodeError alongside OSError: a PEM is ASCII, so non-UTF-8 bytes
         # mean the mount is not the file this expects — a truncated or binary
         # Secret. That deserves the same explicit message as an unreadable
         # path rather than an unhandled traceback out of a CronJob.
         private_key = key_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
+    except OSError as exc:
+        failure = exc.strerror
+    except UnicodeError as exc:
+        failure = exc.reason
+    if failure:
+        # Raised outside the handler: a UnicodeDecodeError holds the file's
+        # bytes. A value that is not an absolute path may be the key itself.
+        where = key_file if key_file.is_absolute() else f"the path in {key_file_var}"
         raise GitHubAppError(
-            f"Cannot read the GitHub App private key at {key_file}: {exc}"
-        ) from exc
+            f"Cannot read the GitHub App private key at {where}: {failure}"
+        )
     if not private_key.strip():
         raise GitHubAppError(
             f"The GitHub App private key at {key_file} is empty. A Vault-synced "
@@ -135,6 +147,24 @@ def api_headers(token: str) -> dict[str, str]:
     }
 
 
+def transport_error(url: str, exc: Exception) -> GitHubAppError:
+    """The error for a request that got no response.
+
+    Raise it outside the ``except`` block, so that ``exc`` is not chained.
+
+    :param url: what was requested.
+    :param exc: what the HTTP client raised.
+    :returns: an error that does not quote the request headers.
+    :rtype: GitHubAppError
+    """
+    import httpx2
+
+    # These two quote the header value, which is the credential.
+    quotes_headers = isinstance(exc, httpx2.LocalProtocolError | UnicodeError)
+    detail = type(exc).__name__ if quotes_headers else str(exc)
+    return GitHubAppError(f"Could not reach {url}: {detail}")
+
+
 def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
     """A short-lived RS256 JWT authenticating as the App itself.
 
@@ -146,21 +176,19 @@ def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
 
     issued = (int(time.time()) if now is None else now) - _JWT_BACKDATE_SECONDS
     try:
-        key = RSAKey.import_key(credentials.private_key)
+        return jwt.encode(
+            {"alg": "RS256"},
+            {
+                "iat": issued,
+                "exp": issued + _JWT_LIFETIME_SECONDS,
+                "iss": credentials.app_id,
+            },
+            RSAKey.import_key(credentials.private_key),
+        )
     except Exception as exc:
         raise GitHubAppError(
             f"The GitHub App private key is not a usable RSA PEM: {exc}"
         ) from exc
-
-    return jwt.encode(
-        {"alg": "RS256"},
-        {
-            "iat": issued,
-            "exp": issued + _JWT_LIFETIME_SECONDS,
-            "iss": credentials.app_id,
-        },
-        key,
-    )
 
 
 def installation_token(
@@ -189,27 +217,32 @@ def installation_token(
         f"{api_url.rstrip('/')}/app/installations/"
         f"{credentials.installation_id}/access_tokens"
     )
+    failure = None
     try:
         response = http.post(url, headers=api_headers(app_jwt(credentials, now=now)))
     except httpx2.HTTPError as exc:
-        raise GitHubAppError(f"Could not reach {url}: {exc}") from exc
+        failure = transport_error(url, exc)
     finally:
         if owns:
             http.close()
 
+    if failure:
+        raise failure
     if response.status_code != _HTTP_CREATED:
+        # A 2xx body may carry a token.
+        body = "" if response.is_success else f": {response.text[:_ERROR_BODY_LIMIT]}"
         raise GitHubAppError(
             f"GitHub refused an installation token for installation "
-            f"{credentials.installation_id} (HTTP {response.status_code}): "
-            f"{response.text[:_ERROR_BODY_LIMIT]}"
+            f"{credentials.installation_id} (HTTP {response.status_code}){body}"
         )
 
     try:
         token = response.json()["token"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise GitHubAppError(
-            f"GitHub returned no token in its response to {url}"
-        ) from exc
+    except (ValueError, KeyError, TypeError):
+        # Not chained: a decoding error holds the body.
+        token = None
+    if token is None:
+        raise GitHubAppError(f"GitHub returned no token in its response to {url}")
     if not isinstance(token, str) or not token:
         raise GitHubAppError(f"GitHub returned an empty token in response to {url}")
     return token
