@@ -124,6 +124,12 @@ that no other record names the item. `task_create` is not fenced today, so
 linking adds that. A run that stops during intake therefore leaves both or
 neither, and the next run cannot create a second task.
 
+Amended 2026-12-28: `tracker_url: ""` on either update tool removes a record's
+link. Removing or re-pointing it sets `synced: false` on the old node in the
+same fenced commit and keeps the rest of its sync state, so no item keeps
+syncing with no record behind it. Removing also empties `external_uri` or
+`github_issue` when it names that item, or the migration would link it again.
+
 The node may already exist, from the migration or an earlier link. The same
 fenced read finds it, and linking then updates only `tracker`, `synced` and the
 three times below. It never replaces the row, which would lose the comment id

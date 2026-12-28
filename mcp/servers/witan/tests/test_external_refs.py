@@ -526,6 +526,111 @@ def test_a_dry_run_shows_the_choices_and_writes_nothing(
     assert _rows(srv.client, "ExternalRef", tmp_path) == {}
 
 
+# ── unlinking ─────────────────────────────────────────────────────
+
+
+def _kind(server, kind: str):
+    """``(make, update, get, old field)`` for tasks or projects."""
+    return {
+        "task": (_task, server.task_update, server.task_get, "external_uri"),
+        "project": (
+            _project,
+            server.workflow_project_update,
+            server.workflow_project_get,
+            "github_issue",
+        ),
+    }[kind]
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_an_empty_tracker_url_clears_the_link(server, engineering, tmp_path, kind):
+    make, update, get, old_field = _kind(server, kind)
+    client = server._module.client
+    record = make(server, **{old_field: ISSUE, "tracker_url": ISSUE})
+    _load(
+        client.graph_uri,
+        tmp_path,
+        [
+            {
+                "type": "ExternalRef",
+                "data": {
+                    **_rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG],
+                    "comment_id": "c-1",
+                },
+            }
+        ],
+    )
+    linked = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+
+    update(record, tracker_url="")
+
+    cleared = get(record)
+    assert cleared["tracker_ref"] is None
+    assert "tracker_url" not in cleared
+    # Or the next `migrate external-refs` would link it again.
+    assert cleared[old_field] is None
+    server._module.migrate_external_refs()
+    assert get(record)["tracker_ref"] is None
+    node = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    assert node == {**linked, "synced": False, "updated_at": node["updated_at"]}
+
+    update(make(server, "next"), tracker_url=ISSUE)
+    node = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    assert (node["synced"], node["tracker"], node["comment_id"]) == (
+        True,
+        "engineering",
+        "c-1",
+    )
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_re_pointing_unsyncs_the_old_item(server, engineering, tmp_path, kind):
+    make, update, get, old_field = _kind(server, kind)
+    other = "https://github.com/mitodl/hq/issues/8"
+    record = make(server, **{old_field: DOC, "tracker_url": ISSUE})
+
+    update(record, tracker_url=other)
+
+    nodes = _rows(server._module.client, "ExternalRef", tmp_path)
+    assert nodes[ISSUE_SLUG]["synced"] is False
+    assert nodes["github:mitodl/hq#8"]["synced"] is True
+    # The old field named something else, so it is not this link's to remove.
+    update(record, tracker_url="")
+    assert get(record)[old_field] == DOC
+
+
+def test_clearing_a_shared_web_link_leaves_the_others(server, tmp_path):
+    first = _task(server, "one", tracker_url=DOC)
+    second = _task(server, "two", tracker_url=DOC)
+    client = server._module.client
+    before = _rows(client, "ExternalRef", tmp_path)
+
+    server.task_update(first, tracker_url="")
+
+    assert server.task_get(first)["tracker_ref"] is None
+    assert server.task_get(second)["tracker_url"] == DOC
+    assert _rows(client, "ExternalRef", tmp_path) == before
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_an_unlink_that_stops_partway_changes_nothing(
+    server, engineering, monkeypatch, tmp_path, kind
+):
+    make, update, get, old_field = _kind(server, kind)
+    client = server._module.client
+    record = make(server, **{old_field: ISSUE, "tracker_url": ISSUE})
+    with monkeypatch.context() as broken:
+        rejected = _fail_the_ref_commit(broken, server._module)
+        with pytest.raises(LookupError):
+            update(record, tracker_url="")
+
+    [queries] = rejected
+    assert queries & {"update_task", "set_workflow_project_tracker_ref"}
+    assert get(record)["tracker_ref"] == ISSUE_SLUG
+    assert get(record)[old_field] == ISSUE
+    assert _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]["synced"] is True
+
+
 # ── all or nothing ────────────────────────────────────────────────
 
 
@@ -541,7 +646,11 @@ def _fail_the_ref_commit(monkeypatch, srv):
 
     def broken(steps, **kwargs):
         queries = {query for _, query, _ in steps}
-        if queries & {"insert_external_ref", "migrate_external_ref"}:
+        if queries & {
+            "insert_external_ref",
+            "migrate_external_ref",
+            "unlink_external_ref",
+        }:
             rejected.append(queries)
             bad = ("mutations.gq", "link_parent_of", {"from": "tk-no", "to": "tk-such"})
             steps = [*steps, bad]

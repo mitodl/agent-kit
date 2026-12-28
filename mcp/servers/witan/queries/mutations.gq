@@ -1160,6 +1160,24 @@ query migrate_external_ref(
     }
 }
 
+query unlink_external_ref($slug: String, $updated_at: DateTime) {
+    update ExternalRef
+        set { synced: false, updated_at: $updated_at }
+        where slug = $slug
+}
+
+query clear_task_external_uri($slug: String, $external_uri: String?) {
+    update Task
+        set { external_uri: $external_uri }
+        where slug = $slug
+}
+
+query clear_project_github_issue($slug: String, $github_issue: String?) {
+    update WorkflowProject
+        set { github_issue: $github_issue }
+        where slug = $slug
+}
+
 query migrate_task_refs(
     $slug: String,
     $tracker_ref: String?,

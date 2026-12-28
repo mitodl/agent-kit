@@ -1381,23 +1381,49 @@ def _ref_steps(
     linked_ref: str | None,
     trackers: list[cfg_module.TrackerConfig],
     insert: str = "insert_external_ref",
+    clear: bool = False,
+    old_value: str | None = None,
 ) -> list[_Step]:
-    """The ``ExternalRef`` writes that go with ``record`` naming these items.
+    """The writes that go with ``record`` naming these items, or none.
 
     Call inside a fenced attempt, after the read whose commit fences it, and
     commit the steps with the record's own: the check that no other record
     holds ``tracker``, and that an item has no row yet, are only true of that
     head. ``linked_ref`` is the ``tracker_ref`` the record already has, and
     naming it again is not a new link.
+
+    Re-pointing the link, or removing it with ``clear``, stops the old item
+    syncing and keeps the rest of its sync state. ``old_value`` is the record's
+    ``external_uri``/``github_issue``, which ``clear`` also empties when it
+    names the item removed, or ``migrate external-refs`` would link it again.
     """
     wanted = {r.slug: r for r in [*changes, *([tracker] if tracker else [])]}
+    now = now_iso()
+    steps: list[_Step] = []
+    dropped = linked_ref and (clear or (tracker and tracker.slug != linked_ref))
+    # A web node is shared and never synced, so there is nothing to stop.
+    if dropped and not linked_ref.startswith("web:"):
+        steps.append(
+            (
+                "mutations.gq",
+                "unlink_external_ref",
+                {"slug": linked_ref, "updated_at": now},
+            )
+        )
+    old = (old_value or "").strip()
+    if clear and linked_ref and old and refs.parse_ref(old).slug == linked_ref:
+        query, field = (
+            ("clear_task_external_uri", "external_uri")
+            if record.startswith("tk-")
+            else ("clear_project_github_issue", "github_issue")
+        )
+        steps.append(("mutations.gq", query, {"slug": record, field: None}))
     if not wanted:
-        return []
+        return steps
     existing = {
         row["slug"]
         for row in client.read("read.gq", "external_refs", {"slugs": list(wanted)})
     }
-    now = now_iso()
     unlinked = {
         "tracker": None,
         "synced": False,
@@ -1406,7 +1432,6 @@ def _ref_steps(
         "inbound_cursor": None,
     }
     link: dict = {}
-    steps: list[_Step] = []
     # A web link gets no link state: its node is shared, and nothing reads it.
     if tracker and tracker.provider != "web" and tracker.slug != linked_ref:
         _refuse_if_linked(tracker, record)
@@ -1448,6 +1473,9 @@ def _write_linked(
     record: str,
     tracker: refs.Ref | None,
     changes: list[refs.Ref] | None = None,
+    *,
+    clear: bool = False,
+    drop_old_value: bool = True,
 ) -> None:
     """Commit ``steps`` and the references ``record`` names, together or not at all."""
 
@@ -1464,6 +1492,8 @@ def _write_linked(
             changes or [],
             linked_ref=rows[0].get("tracker_ref") if rows else None,
             trackers=tracker_cfg,
+            clear=clear,
+            old_value=rows[0].get("github_issue") if rows and drop_old_value else None,
         )
         client.change_many(
             [*steps, *ref_steps], surface_conflict=True, if_commit=read_commit
@@ -6756,6 +6786,8 @@ def workflow_project_update(
     tracker_url:
         The issue (or other URL) this project is the work for. An issue another
         task or project already has is refused; a web link may be shared.
+        ``""`` removes the link, and ``github_issue`` when that names it. The
+        item removed or replaced stops syncing.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -6775,8 +6807,8 @@ def workflow_project_update(
     if not rows:
         return None
     current = rows[0]
-    tracker = None
-    if tracker_url is not None:
+    tracker, clear = None, tracker_url == ""
+    if tracker_url is not None and not clear:
         repos_now = _project_repos(current)
         tracker = _ref_from_url(tracker_url, repos_now[0] if repos_now else None)
         # Ahead of the edge deletes below, which commit on their own.
@@ -6819,7 +6851,7 @@ def workflow_project_update(
     # the removed `workflow_project_block` had the same race.
     lists_only = (
         bool(policy)
-        or tracker is not None
+        or tracker_url is not None
         or any(
             v is not None
             for v in (
@@ -6886,17 +6918,24 @@ def workflow_project_update(
     # edge to delete and drops it.
     if unlinks:
         client.change_many(unlinks)
-    if tracker is None:
+    if tracker is None and not clear:
         client.change_many(steps)
     else:
         steps.append(
             (
                 "mutations.gq",
                 "set_workflow_project_tracker_ref",
-                {"slug": slug, "tracker_ref": tracker.slug, "updated_at": now},
+                {
+                    "slug": slug,
+                    "tracker_ref": tracker.slug if tracker else None,
+                    "updated_at": now,
+                },
             )
         )
-        _write_linked(steps, slug, tracker)
+        # A `github_issue` passed in this call is the caller's, not the old one.
+        _write_linked(
+            steps, slug, tracker, clear=clear, drop_old_value=github_issue is None
+        )
 
     updated = client.read("read.gq", "get_workflow_project", {"slug": slug})
     return _with_ref_urls(updated[0]) if updated else payload
@@ -9335,6 +9374,8 @@ def task_update(
     tracker_url:
         The issue (or other URL) this task is the work for. An issue another
         task or project already has is refused; a web link may be shared.
+        ``""`` removes the link, and ``external_uri`` when that names it. The
+        item removed or replaced stops syncing.
     change_urls:
         Pull requests that deliver this task. Replaces the list, so include
         the ones already there (``task_get``'s ``change_urls``).
@@ -9396,13 +9437,16 @@ def task_update(
     if tags is not None:
         changes["tags"] = tags
     tracker, change_refs = None, []
-    if tracker_url is not None or change_urls is not None:
+    clear = tracker_url == ""
+    if clear:
+        changes["tracker_ref"] = None
+    if (tracker_url is not None and not clear) or change_urls is not None:
         # The repo picks the scan overlay the URL is judged under.
         rows = client.read("read.gq", "get_task", {"slug": slug})
         if not rows:
             return None
         overlay_repo = repo or rows[0].get("repo")
-        if tracker_url is not None:
+        if tracker_url is not None and not clear:
             tracker = _ref_from_url(tracker_url, overlay_repo)
             changes["tracker_ref"] = tracker.slug
         if change_urls is not None:
@@ -9470,6 +9514,8 @@ def task_update(
             change_refs,
             linked_ref=current.get("tracker_ref"),
             trackers=tracker_cfg,
+            clear=clear,
+            old_value=current.get("external_uri") if external_uri is None else None,
         )
 
     try:
@@ -9479,7 +9525,7 @@ def task_update(
             extra_steps=extra_steps,
             default_if_missing=default_if_missing or None,
             require=require,
-            fenced_steps=link if tracker or change_refs else None,
+            fenced_steps=link if tracker or change_refs or clear else None,
         )
     except _TaskWriteRefused as refused:
         return refused.result
