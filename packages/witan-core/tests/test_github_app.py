@@ -292,6 +292,47 @@ def test_a_successful_response_body_is_not_in_the_error(credentials, pem, status
     _assert_no_secret(caught.value, pem)
 
 
+def test_an_echoed_jwt_is_redacted_from_a_refusal(credentials, pem):
+    presented = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        presented.append(request.headers["Authorization"].removeprefix("Bearer "))
+        return httpx2.Response(
+            502, text=f"Bad gateway. Authorization: Bearer {presented[0]}"
+        )
+
+    with pytest.raises(GitHubAppError, match="Bad gateway.*<redacted>") as caught:
+        installation_token(credentials, client=_client(handler))
+    _assert_no_secret(caught.value, pem, presented[0])
+
+
+@pytest.mark.parametrize("value", ["multiline", "flat"])
+def test_a_key_given_as_the_installation_id_is_not_in_the_error(tmp_path, pem, value):
+    pasted = pem if value == "multiline" else pem.replace("\n", "")
+    env = _env(tmp_path, pem, **{INSTALLATION_ID_ENV_VAR: pasted})
+    with pytest.raises(GitHubAppError, match=INSTALLATION_ID_ENV_VAR) as caught:
+        from_env(PREFIX, env)
+    _assert_no_secret(caught.value, pem, pasted)
+
+
+def test_an_invalid_request_url_is_not_quoted(pem):
+    broken = AppCredentials(app_id="1", installation_id=pem, private_key=pem)
+    with pytest.raises(GitHubAppError, match="not valid") as caught:
+        installation_token(broken)
+    _assert_no_secret(caught.value, pem)
+
+
+def test_an_os_error_without_a_message_still_raises(tmp_path, pem, monkeypatch):
+    env = _env(tmp_path, pem)
+
+    def fail(*args, **kwargs):
+        raise OSError
+
+    monkeypatch.setattr("pathlib.Path.read_text", fail)
+    with pytest.raises(GitHubAppError, match="Cannot read.*OSError"):
+        from_env(PREFIX, env)
+
+
 def test_an_illegal_header_error_does_not_quote_the_header(credentials, pem):
     presented = []
 

@@ -76,6 +76,7 @@ from witan_core.github_app import (
     api_headers,
     from_env,
     installation_token,
+    quoted_body,
     transport_error,
 )
 from witan_core.observability import get_logger
@@ -124,9 +125,6 @@ GH_TOKEN_ENV_VAR = "WITAN_CODE_GH_TOKEN"
 
 _HTTP_TIMEOUT = 15
 _HTTP_OK = 200
-# Enough of an error body to identify the failure, bounded so a stray HTML
-# error page does not land in the job log in full.
-_ERROR_BODY_LIMIT = 500
 
 
 logger = get_logger("witan.code.github_app")
@@ -139,7 +137,10 @@ def api_repo_host(api_url: str) -> str:
     (``https://ghe.example/api/v3``) serves its own host. Used to refuse a repo
     URI whose host this API cannot speak for — see :func:`repo_owner_name`.
     """
-    netloc = urlsplit(api_url.strip()).netloc.lower()
+    try:
+        netloc = urlsplit(api_url.strip()).netloc.lower()
+    except ValueError:
+        raise GitHubAppError(f"{API_URL_ENV_VAR} is not a valid URL") from None
     return netloc.removeprefix("api.") if netloc == "api.github.com" else netloc
 
 
@@ -214,7 +215,7 @@ def repo_is_private(
             url,
             headers=api_headers(token),
         )
-    except (httpx2.HTTPError, UnicodeError) as exc:
+    except (httpx2.HTTPError, httpx2.InvalidURL, UnicodeError) as exc:
         failure = transport_error(url, exc)
     finally:
         if owns:
@@ -225,7 +226,7 @@ def repo_is_private(
     if response.status_code != _HTTP_OK:
         raise GitHubAppError(
             f"GitHub would not describe {owner}/{name} "
-            f"(HTTP {response.status_code}): {response.text[:_ERROR_BODY_LIMIT]}"
+            f"(HTTP {response.status_code}): {quoted_body(response.text, token)}"
         )
 
     try:
@@ -237,7 +238,7 @@ def repo_is_private(
     if not isinstance(private, bool):
         raise GitHubAppError(
             f"GitHub returned a non-boolean `private` field for {owner}/{name}: "
-            f"{private!r}"
+            f"{quoted_body(repr(private), token)}"
         )
     return private
 

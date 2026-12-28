@@ -145,6 +145,34 @@ def test_a_key_file_that_is_not_utf8_is_not_printed(tmp_path, pem, github):
     assert "Cannot read" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("args", "api_url"),
+    [
+        ((), "http://["),
+        (("--visibility", "https://github.com/o/n"), "http://["),
+        ((), "http://127.0.0.1:port"),
+    ],
+)
+def test_a_malformed_api_url_is_logged_not_raised(tmp_path, pem, github, args, api_url):
+    host, _ = github
+    result = _run(
+        tmp_path,
+        pem.encode(),
+        host,
+        *args,
+        **{API_URL_ENV_VAR: api_url, GH_TOKEN_ENV_VAR: TOKEN},
+    )
+    _assert_clean(result, pem)
+    assert "Traceback" not in result.stderr
+
+
+def test_a_key_given_as_the_installation_id_is_not_printed(tmp_path, pem, github):
+    host, _ = github
+    result = _run(tmp_path, pem.encode(), host, **{INSTALLATION_ID_ENV_VAR: pem})
+    _assert_clean(result, pem)
+    assert INSTALLATION_ID_ENV_VAR in result.stderr
+
+
 def test_key_text_where_the_path_belongs_is_not_printed(tmp_path, pem, github):
     host, _ = github
     result = _run(tmp_path, b"", host, **{KEY_FILE_ENV_VAR: pem})

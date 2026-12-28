@@ -31,6 +31,7 @@ __all__ = [
     "app_jwt",
     "from_env",
     "installation_token",
+    "quoted_body",
     "transport_error",
 ]
 
@@ -115,10 +116,10 @@ def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials |
         # path rather than an unhandled traceback out of a CronJob.
         private_key = key_file.read_text(encoding="utf-8")
     except OSError as exc:
-        failure = exc.strerror
+        failure = exc.strerror or type(exc).__name__
     except UnicodeError as exc:
         failure = exc.reason
-    if failure:
+    if failure is not None:
         # Raised outside the handler: a UnicodeDecodeError holds the file's
         # bytes. A value that is not an absolute path may be the key itself.
         where = key_file if key_file.is_absolute() else f"the path in {key_file_var}"
@@ -130,6 +131,11 @@ def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials |
             f"The GitHub App private key at {key_file} is empty. A Vault-synced "
             "Secret that has not been fulfilled yet looks exactly like this."
         )
+
+    # It goes into the request URL and into error messages, so a secret put here
+    # by mistake is refused without being quoted.
+    if not present[installation_var].isdigit():  # type: ignore[union-attr]
+        raise GitHubAppError(f"{installation_var} is not a numeric installation id")
 
     return AppCredentials(
         app_id=present[id_var],  # type: ignore[arg-type]
@@ -159,10 +165,31 @@ def transport_error(url: str, exc: Exception) -> GitHubAppError:
     """
     import httpx2
 
+    if isinstance(exc, httpx2.InvalidURL):
+        return GitHubAppError(
+            "The request URL is not valid. Check the API URL and installation id."
+        )
     # These two quote the header value, which is the credential.
     quotes_headers = isinstance(exc, httpx2.LocalProtocolError | UnicodeError)
     detail = type(exc).__name__ if quotes_headers else str(exc)
     return GitHubAppError(f"Could not reach {url}: {detail}")
+
+
+def quoted_body(body: str, credential: str) -> str:
+    """A response body fit to put in an error message.
+
+    A proxy's error page can echo the request headers, so the credential sent
+    with the request is redacted, before truncating so none of it survives.
+
+    :param body: the response text.
+    :param credential: the JWT or token the request carried.
+    :returns: the start of the body, without the credential.
+    :rtype: str
+    """
+    sent = credential.strip()
+    if sent:
+        body = body.replace(sent, "<redacted>")
+    return body[:_ERROR_BODY_LIMIT]
 
 
 def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
@@ -219,8 +246,9 @@ def installation_token(
     )
     failure = None
     try:
-        response = http.post(url, headers=api_headers(app_jwt(credentials, now=now)))
-    except httpx2.HTTPError as exc:
+        app_token = app_jwt(credentials, now=now)
+        response = http.post(url, headers=api_headers(app_token))
+    except (httpx2.HTTPError, httpx2.InvalidURL) as exc:
         failure = transport_error(url, exc)
     finally:
         if owns:
@@ -230,7 +258,9 @@ def installation_token(
         raise failure
     if response.status_code != _HTTP_CREATED:
         # A 2xx body may carry a token.
-        body = "" if response.is_success else f": {response.text[:_ERROR_BODY_LIMIT]}"
+        body = (
+            "" if response.is_success else f": {quoted_body(response.text, app_token)}"
+        )
         raise GitHubAppError(
             f"GitHub refused an installation token for installation "
             f"{credentials.installation_id} (HTTP {response.status_code}){body}"

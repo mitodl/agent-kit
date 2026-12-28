@@ -244,6 +244,20 @@ def test_repo_is_private_raises_when_the_answer_is_not_a_boolean(body):
         )
 
 
+def test_an_echoed_token_is_redacted_from_a_failed_lookup():
+    token = "ghs_MadeUpTokenForTests0123456789"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        echoed = request.headers["Authorization"]
+        return httpx2.Response(502, text=f"Bad gateway. Authorization: {echoed}")
+
+    with pytest.raises(GitHubAppError, match="Bad gateway.*<redacted>") as caught:
+        repo_is_private(
+            "https://github.com/mitodl/agent-kit", token, client=_client(handler)
+        )
+    assert token not in str(caught.value)
+
+
 def test_repo_is_private_raises_when_github_is_unreachable():
     def handler(_: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("no route")

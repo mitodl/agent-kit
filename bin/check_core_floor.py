@@ -332,6 +332,12 @@ def required_core_extras(wheel: Path) -> set[str]:
     }
 
 
+MISSING_EXTRA = (
+    "does not require witan-core with the `github-app` extra, which carries what "
+    "`witan_core.github_app` needs to sign."
+)
+
+
 def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     """Return a failure description, or None when the server imports cleanly."""
     lowest = [v for v in published_versions("witan-core") if v in floor.specifier]
@@ -373,10 +379,7 @@ def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     # Read off the wheel: installing cannot show the extra missing, because
     # fastmcp brings joserfc in too.
     if "github-app" not in required_core_extras(wheel):
-        return (
-            "does not require witan-core with the `github-app` extra, which "
-            "carries what `witan_core.github_app` needs to sign."
-        )
+        return MISSING_EXTRA
 
     venv = workdir / f"venv-{floor.server}"
     # Built OUTSIDE the repo, so nothing about the workspace can reach it: the
@@ -477,17 +480,28 @@ def main(*, package: str | None = None, root: str = ".") -> None:
     # Flushed, or the progress lines land after the failure block in a CI log
     # that merges the two streams — which reads as if the check ran twice.
     sys.stdout.flush()
-    print("\nWITAN-CORE FLOOR IS STALE\n", file=sys.stderr)
+    stale = any(failure != MISSING_EXTRA for _, failure in problems)
+    heading = (
+        "WITAN-CORE FLOOR IS STALE" if stale else "WITAN-CORE REQUIREMENT IS INCOMPLETE"
+    )
+    print(f"\n{heading}\n", file=sys.stderr)
     for server, failure in problems:
         print(f"  {server} {failure}\n", file=sys.stderr)
-    print(
-        "A server that imports a witan_core symbol added in the same change "
-        "must raise its floor in that same change: the workspace resolves "
-        "witan-core by path, so nothing else can catch it. Raise the "
-        "`witan-core[...]>=X` pin in the server's pyproject.toml to the "
-        "version that introduces the symbol named above.",
-        file=sys.stderr,
-    )
+    if stale:
+        print(
+            "A server that imports a witan_core symbol added in the same change "
+            "must raise its floor in that same change: the workspace resolves "
+            "witan-core by path, so nothing else can catch it. Raise the "
+            "`witan-core[...]>=X` pin in the server's pyproject.toml to the "
+            "version that introduces the symbol named above.",
+            file=sys.stderr,
+        )
+    if any(failure == MISSING_EXTRA for _, failure in problems):
+        print(
+            "Add `github-app` to the extras of the `witan-core[...]` requirement "
+            "in the server's pyproject.toml.",
+            file=sys.stderr,
+        )
     raise SystemExit(1)
 
 

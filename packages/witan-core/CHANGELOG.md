@@ -21,6 +21,7 @@ a MINOR bump may include breaking changes).
 ### Security
 
 - Errors raised by `witan_core.github_app` do not quote keys or tokens.
+- `from_env` refuses an installation id that is not a number.
 
 ## [0.64.0] - 2026-12-08
 
