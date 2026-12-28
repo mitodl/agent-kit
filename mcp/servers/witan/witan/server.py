@@ -1319,7 +1319,7 @@ class AlreadyLinked(ValueError, Refusal):
 
     def __init__(self, ref: refs.Ref, record: str) -> None:
         super().__init__(
-            f"{ref.url} is already linked to {record}, and one item links to one "
+            f"{ref.url} is already linked to {record}, and one issue links to one "
             "record. Nothing was written."
         )
 
@@ -1366,6 +1366,9 @@ def _records_linked_to(ref_slug: str) -> list[str]:
 
 
 def _refuse_if_linked(ref: refs.Ref, record: str) -> None:
+    # Nothing syncs to a web link, so any number of records may name one.
+    if ref.provider == "web":
+        return
     if others := [s for s in _records_linked_to(ref.slug) if s != record]:
         raise AlreadyLinked(ref, others[0])
 
@@ -1404,7 +1407,8 @@ def _ref_steps(
     }
     link: dict = {}
     steps: list[_Step] = []
-    if tracker is not None and tracker.slug != linked_ref:
+    # A web link gets no link state: its node is shared, and nothing reads it.
+    if tracker and tracker.provider != "web" and tracker.slug != linked_ref:
         _refuse_if_linked(tracker, record)
         name = refs.tracker_for(trackers, tracker)
         link = {
@@ -2398,7 +2402,36 @@ def _migrate_note(record: _Record, ref: refs.Ref) -> None:
     _fenced_record_write(record, plan)
 
 
-def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
+def _is_live(record: _Record) -> bool:
+    """Whether a task is not closed, or a project is active."""
+    if record.node_type == "Task":
+        return record.row.get("status") != "closed"
+    return (record.row.get("status") or "active") == "active"
+
+
+def _settle(
+    holders: list[str], claimants: list[_Record], keep: str | None
+) -> tuple[str | None, str]:
+    """``(record that gets a shared item, why)``; ``(None, "")`` when no rule
+    picks one.
+    """
+    if keep:
+        return keep, "--keep"
+    if holders:
+        return (holders[0], "already linked") if len(holders) == 1 else (None, "")
+    for reason, matches in (
+        ("the only record", claimants),
+        ("the only project", [c for c in claimants if c.node_type != "Task"]),
+        ("the only live record", [c for c in claimants if _is_live(c)]),
+    ):
+        if len(matches) == 1:
+            return matches[0].slug, reason
+    return None, ""
+
+
+def migrate_external_refs(
+    keep: dict[str, str] | None = None, *, dry_run: bool = False
+) -> dict:
     """Carry ``external_uri`` and ``github_issue`` over to the reference fields.
 
     A task's pull request URL goes into ``change_refs``; an issue or any other
@@ -2406,21 +2439,26 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
     A value that is not one URL is added to the record's description as it is,
     and no reference is made for it. The old fields are left as they are.
 
-    One item links to at most one record. Where several name one, none of them
-    is linked and they are listed under ``duplicates`` until ``keep``
-    (``{url: record slug}``) says which gets the link; the others get the URL
-    added to their description. So do a record already linked to another item,
-    and a project whose ``github_issue`` is a pull request other than its
-    ``github_pr``.
+    Any number of records may name one web link, and each is linked to it.
+    Anything else links to at most one record. Where several name one, it goes
+    to the record ``keep`` (``{url: record slug}``) names, else the one already
+    linked, else the only project among them, else the only task not closed or
+    project active. The others get the URL added to their description. So do a
+    record already linked to another item, and a project whose ``github_issue``
+    is a pull request other than its ``github_pr``. An item no rule settles is
+    linked to nothing and listed under ``duplicates``.
 
     Idempotent: a record that already carries its value (:func:`refs.carried`)
     is skipped, so a run that stopped partway is finished by the next one.
 
+    :param dry_run: Report what would be written and write nothing.
     :returns: ``records_scanned``, ``linked``, ``changes`` and ``noted`` (lists
-        of ``{"record", "url"}``) and ``duplicates`` (``{"url", "records",
-        "linked"}``).
-    :raises ValueError: when a ``keep`` entry names no such item, a record that
-        does not name it, or one other than the record already linked to it.
+        of ``{"record", "url"}``), ``chosen`` (each shared item this settled:
+        ``{"url", "record", "reason", "noted"}``), ``duplicates`` (``{"url",
+        "records", "linked"}``) and ``dry_run``.
+    :raises ValueError: when a ``keep`` entry names a web link, no such item, a
+        record that does not name it, or one other than the record already
+        linked to it.
     """
     scanned = 0
     pending: list[tuple[_Record, refs.Ref]] = []
@@ -2443,7 +2481,12 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
     # Every `keep` is checked before anything is written.
     chosen: dict[str, str] = {}
     for url, slug in (keep or {}).items():
-        ref_slug = refs.parse_ref(url).slug
+        ref = refs.parse_ref(url)
+        ref_slug = ref.slug
+        if ref.provider == "web":
+            raise ValueError(
+                f"--keep {url}={slug}: a web link is shared by every record naming it"
+            )
         holders = _records_linked_to(ref_slug)
         claimants = [r.slug for r in claims.get(ref_slug, (None, []))[1]]
         if slug not in (holders or claimants):
@@ -2457,23 +2500,38 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
 
     links: list[tuple[_Record, refs.Ref]] = []
     duplicates = []
+    settled = []
     for ref_slug, (ref, claimants) in claims.items():
+        if ref.provider == "web":
+            links.extend((record, ref) for record in claimants)
+            continue
         holders = _records_linked_to(ref_slug)
-        names = [*holders, *(r.slug for r in claimants)]
-        kept = chosen.get(ref_slug, names[0] if len(names) == 1 else None)
+        kept, reason = _settle(holders, claimants, chosen.get(ref_slug))
         if kept is None:
+            names = [*holders, *(r.slug for r in claimants)]
             duplicates.append({"url": ref.url, "records": names, "linked": holders})
             continue
-        for record in claimants:
-            (links if record.slug == kept else notes).append((record, ref))
+        losers = [r for r in claimants if r.slug != kept]
+        links.extend((r, ref) for r in claimants if r.slug == kept)
+        notes.extend((r, ref) for r in losers)
+        if losers:
+            settled.append(
+                {
+                    "url": ref.url,
+                    "record": kept,
+                    "reason": reason,
+                    "noted": [r.slug for r in losers],
+                }
+            )
 
-    for write, items in (
-        (_migrate_change, changes),
-        (_migrate_link, links),
-        (_migrate_note, notes),
-    ):
-        for record, ref in items:
-            write(record, ref)
+    if not dry_run:
+        for write, items in (
+            (_migrate_change, changes),
+            (_migrate_link, links),
+            (_migrate_note, notes),
+        ):
+            for record, ref in items:
+                write(record, ref)
 
     def report(items: list[tuple[_Record, refs.Ref]]) -> list[dict]:
         return [{"record": r.slug, "url": ref.url} for r, ref in items]
@@ -2483,7 +2541,9 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
         "linked": report(links),
         "changes": report(changes),
         "noted": report(notes),
+        "chosen": settled,
         "duplicates": duplicates,
+        "dry_run": dry_run,
     }
 
 
@@ -6272,8 +6332,8 @@ def workflow_project_create(
         Labels a runner must advertise to claim from this project, e.g.
         ``docker`` or ``gpu``.
     tracker_url:
-        The issue (or other URL) this project is the work for. Refused if
-        another task or project already has it.
+        The issue (or other URL) this project is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -6694,8 +6754,8 @@ def workflow_project_update(
     fanout_labels:
         Replaces the labels a runner must advertise; ``[]`` clears.
     tracker_url:
-        The issue (or other URL) this project is the work for. Refused if
-        another task or project already has it.
+        The issue (or other URL) this project is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -8591,8 +8651,8 @@ async def task_create(
     all_repos:
         Create the task under no repo, so every repo's task reads include it.
     tracker_url:
-        The issue (or other URL) this task is the work for. Refused if another
-        task or project already has it.
+        The issue (or other URL) this task is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
     change_urls:
         Pull requests that deliver this task.
     """
@@ -9273,8 +9333,8 @@ def task_update(
         nothing, if an outcome was recorded at or after it. Journal replay
         passes the time the write was queued.
     tracker_url:
-        The issue (or other URL) this task is the work for. Refused if another
-        task or project already has it.
+        The issue (or other URL) this task is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
     change_urls:
         Pull requests that deliver this task. Replaces the list, so include
         the ones already there (``task_get``'s ``change_urls``).

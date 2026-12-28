@@ -379,6 +379,153 @@ def test_free_text_is_noted_once(server, value):
     assert server.workflow_project_get(project)["description"] == expected
 
 
+# ── web links are shared ──────────────────────────────────────────
+
+
+def test_records_share_a_web_link(server, engineering, tmp_path):
+    first = _task(server, "one", tracker_url=DOC)
+    second = _task(server, "two", tracker_url=DOC)
+    third = _task(server, "three")
+    server.task_update(third, tracker_url=DOC)
+    project = _project(server, tracker_url=DOC)
+
+    records = [server.task_get(t) for t in (first, second, third)]
+    records.append(server.workflow_project_get(project))
+    assert {r["tracker_ref"] for r in records} == {f"web:{DOC}"}
+    [node] = _rows(server._module.client, "ExternalRef", tmp_path).values()
+    assert node["synced"] is False
+    # Nothing syncs a web link, so no link time means anything on it.
+    for field in ("tracker", "trigger_at", "close_handled_at", "inbound_cursor"):
+        assert node.get(field) is None
+
+
+def test_migration_links_every_record_to_a_shared_web_link(server, tmp_path):
+    srv = server._module
+    tasks = [_task(server, name, external_uri=DOC) for name in ("one", "two")]
+    project = _project(server, github_issue=DOC)
+
+    result = srv.migrate_external_refs()
+
+    assert result["duplicates"] == result["noted"] == result["chosen"] == []
+    assert {e["record"] for e in result["linked"]} == {*tasks, project}
+    assert [server.task_get(t)["tracker_ref"] for t in tasks] == [f"web:{DOC}"] * 2
+    assert len(_rows(srv.client, "ExternalRef", tmp_path)) == 1
+    with pytest.raises(ValueError, match="shared"):
+        srv.migrate_external_refs(keep={DOC: project})
+
+
+# ── which record the migration gives a shared issue ───────────────
+
+
+def _claimants(server, spec: str) -> dict[str, str]:
+    """``{name: slug}`` for records naming ``ISSUE``, one per word of ``spec``.
+
+    ``task`` and ``project`` are live, ``closed`` is a closed task and
+    ``ended`` an abandoned project. A digit tells two of a kind apart.
+    """
+    made = {}
+    for name in spec.split():
+        kind = name.rstrip("12")
+        if kind in ("task", "closed"):
+            made[name] = _task(server, name, external_uri=ISSUE)
+            if kind == "closed":
+                server.task_close(made[name], resolution="done")
+        else:
+            made[name] = _project(server, name, github_issue=ISSUE)
+            if kind == "ended":
+                server.workflow_project_update(made[name], status="abandoned")
+    return made
+
+
+def _get(server, slug: str) -> dict:
+    get = server.task_get if slug.startswith("tk-") else server.workflow_project_get
+    return get(slug)
+
+
+@pytest.mark.parametrize(
+    ("spec", "winner", "reason"),
+    [
+        ("project task1 task2", "project", "the only project"),
+        ("ended task", "ended", "the only project"),
+        ("task closed1 closed2", "task", "the only live record"),
+        ("project ended", "project", "the only live record"),
+        ("closed1 closed2 task1", "task1", "the only live record"),
+    ],
+)
+def test_migration_settles_a_shared_issue(server, spec, winner, reason):
+    srv = server._module
+    made = _claimants(server, spec)
+
+    result = srv.migrate_external_refs()
+
+    assert result["duplicates"] == []
+    [choice] = result["chosen"]
+    assert (choice["url"], choice["record"]) == (ISSUE, made[winner])
+    assert choice["reason"] == reason
+    losers = [slug for name, slug in made.items() if name != winner]
+    assert sorted(choice["noted"]) == sorted(losers)
+    assert _get(server, made[winner])["tracker_ref"] == ISSUE_SLUG
+    for slug in losers:
+        loser = _get(server, slug)
+        assert loser["tracker_ref"] is None
+        assert loser["description"] == f"d\n\nRelated tracker item: {ISSUE}"
+    again = srv.migrate_external_refs()
+    assert again["linked"] == again["noted"] == again["duplicates"] == []
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "project1 project2",
+        "project1 project2 task",
+        "task1 task2",
+        "closed1 closed2",
+        "ended1 ended2 closed",
+    ],
+)
+def test_migration_lists_what_no_rule_settles(server, spec):
+    srv = server._module
+    made = _claimants(server, spec)
+
+    result = srv.migrate_external_refs()
+
+    assert result["chosen"] == result["linked"] == result["noted"] == []
+    [duplicate] = result["duplicates"]
+    assert sorted(duplicate["records"]) == sorted(made.values())
+
+
+def test_keep_overrides_the_automatic_choice(server):
+    srv = server._module
+    made = _claimants(server, "project task1 task2")
+
+    result = srv.migrate_external_refs(keep={ISSUE: made["task2"]})
+
+    [choice] = result["chosen"]
+    assert (choice["record"], choice["reason"]) == (made["task2"], "--keep")
+    assert server.task_get(made["task2"])["tracker_ref"] == ISSUE_SLUG
+    assert server.workflow_project_get(made["project"])["tracker_ref"] is None
+
+
+def test_a_dry_run_shows_the_choices_and_writes_nothing(
+    server, monkeypatch, capsys, tmp_path
+):
+    from witan.cli import migrate as cli_migrate
+
+    srv = server._module
+    monkeypatch.setattr(cli_migrate, "_srv", lambda: srv)
+    made = _claimants(server, "project task")
+    before = _rows(srv.client, "Task", tmp_path)
+
+    cli_migrate.external_refs(dry_run=True)
+
+    out = capsys.readouterr().out
+    assert "Dry run" in out
+    assert f"{made['project']} (the only project)" in " ".join(out.split())
+    assert made["task"] in out
+    assert _rows(srv.client, "Task", tmp_path) == before
+    assert _rows(srv.client, "ExternalRef", tmp_path) == {}
+
+
 # ── all or nothing ────────────────────────────────────────────────
 
 
@@ -465,7 +612,7 @@ def test_migration_lists_duplicates_until_kept(server, monkeypatch, capsys):
 
     srv = server._module
     monkeypatch.setattr(cli_migrate, "_srv", lambda: srv)
-    project = _project(server, github_issue=ISSUE)
+    other = _task(server, "also", external_uri=ISSUE)
     task = _task(server, external_uri=f"{ISSUE}#issuecomment-2")
     alone = _task(server, "alone", external_uri=DOC)
 
@@ -474,23 +621,23 @@ def test_migration_lists_duplicates_until_kept(server, monkeypatch, capsys):
 
     assert exit_info.value.code == 1
     out = capsys.readouterr().out
-    assert task in out and project in out
+    assert task in out and other in out
     assert server.task_get(task)["tracker_ref"] is None
-    assert server.workflow_project_get(project)["tracker_ref"] is None
+    assert server.task_get(other)["tracker_ref"] is None
     assert server.task_get(task)["description"] == "d"
     assert server.task_get(alone)["tracker_ref"] == f"web:{DOC}"
 
     cli_migrate.external_refs(keep=[f"{ISSUE}={task}"])
 
     assert server.task_get(task)["tracker_ref"] == ISSUE_SLUG
-    loser = server.workflow_project_get(project)
+    loser = server.task_get(other)
     assert loser["tracker_ref"] is None
     assert loser["description"] == f"d\n\nRelated tracker item: {ISSUE}"
 
     # A rerun, with or without the choice, changes nothing.
     cli_migrate.external_refs()
     cli_migrate.external_refs(keep=[f"{ISSUE}={task}"])
-    assert server.workflow_project_get(project)["description"] == loser["description"]
+    assert server.task_get(other)["description"] == loser["description"]
 
 
 def test_migration_does_not_take_an_item_from_its_holder(server):
@@ -498,15 +645,17 @@ def test_migration_does_not_take_an_item_from_its_holder(server):
     holder = _task(server, "holder", tracker_url=ISSUE)
     late = _task(server, "late", external_uri=ISSUE)
 
-    [duplicate] = srv.migrate_external_refs()["duplicates"]
-    assert (duplicate["records"], duplicate["linked"]) == ([holder, late], [holder])
-
     with pytest.raises(ValueError, match="already linked"):
         srv.migrate_external_refs(keep={ISSUE: late})
 
-    srv.migrate_external_refs(keep={ISSUE: holder})
+    result = srv.migrate_external_refs()
+
+    assert result["duplicates"] == []
+    [choice] = result["chosen"]
+    assert (choice["record"], choice["reason"]) == (holder, "already linked")
+    assert choice["noted"] == [late]
+    assert server.task_get(late)["tracker_ref"] is None
     assert server.task_get(late)["description"].endswith(ISSUE)
-    assert srv.migrate_external_refs()["duplicates"] == []
 
 
 def test_a_bad_keep_writes_nothing(server):

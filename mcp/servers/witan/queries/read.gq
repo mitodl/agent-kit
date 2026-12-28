@@ -1675,7 +1675,8 @@ query task_external_fields() {
         $t: Task
     }
     return {
-        $t.slug, $t.external_uri, $t.tracker_ref, $t.change_refs, $t.description
+        $t.slug, $t.status, $t.external_uri, $t.tracker_ref, $t.change_refs,
+        $t.description
     }
 }
 
@@ -1684,6 +1685,7 @@ query project_external_fields() {
         $p: WorkflowProject
     }
     return {
-        $p.slug, $p.github_issue, $p.github_pr, $p.tracker_ref, $p.description
+        $p.slug, $p.status, $p.github_issue, $p.github_pr, $p.tracker_ref,
+        $p.description
     }
 }

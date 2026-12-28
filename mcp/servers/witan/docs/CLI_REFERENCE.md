@@ -644,13 +644,23 @@ Carry `external_uri` and `github_issue` over to `tracker_ref` and
 synced, the old fields are left in place, and it is safe to re-run.
 
 ```bash
+witan migrate external-refs --dry-run
 witan migrate external-refs
 witan migrate external-refs --keep https://github.com/org/repo/issues/7=tk-the-work-abc123
 ```
 
-When several records name one item, they are listed, none is linked and the
-command exits non-zero until `--keep <url>=<slug>` picks one for each. The
-others get the URL added to their description.
+Records sharing a web link are all linked to it, since nothing syncs to one. An
+issue several records name goes to, in order:
+
+1. the record already linked to it;
+2. the only project among them;
+3. the only one still live (a task not closed, an active project).
+
+Each such choice is printed. An issue none of these settles is listed, linked to
+nothing, and makes the command exit non-zero until `--keep <url>=<slug>` picks
+one. The records that do not get an issue have its URL added to their
+description. `--keep` overrides rules 2 and 3, on a run before the choice is
+written, so look at `--dry-run` first.
 
 A value that is not one URL (free text, or a URL followed by more) is added to
 the record's description as it is. No reference is made for it, so it is never
