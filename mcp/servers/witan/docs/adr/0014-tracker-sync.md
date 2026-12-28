@@ -39,7 +39,11 @@ the mitodl org.
 3. `LabeledEvent`, `RenamedTitleEvent` and `ProjectV2ItemStatusChangedEvent`
    all carry an `actor` and a time.
    Other board fields, such as our Custom Type, have no such timeline event,
-   so who set them cannot be checked there.
+   so who set them cannot be checked there. `ClosedEvent` has an actor and a
+   time too. Body edits are not timeline events: they are in the issue's
+   `userContentEdits`, each with an `editor` and `editedAt`. The two most
+   edited issues we looked at returned exactly 100 edits, the newest ones plus
+   the original, so a long history can have a gap.
 4. Setting a board field takes `projectId`, `itemId`, `fieldId` and `value`.
    There is no expected-value argument, so a board write cannot be fenced.
 5. A board's collaborators are users and teams. We found no way to limit a
@@ -86,9 +90,11 @@ node ExternalRef {
     board_state:     enum(pending, confirmed, released)?
     board_from:      String?
     board_to:        String?
+    board_event_at:  DateTime?      // newest status change seen when the move was recorded
     inbound_cursor:  DateTime?
     trigger_at:      DateTime?      // time of the last intake trigger acted on
     close_handled_at: DateTime?     // time of the last issue close acted on
+    settled_at:  DateTime?          // read time of the run that published the final state
     created_at:  DateTime
     updated_at:  DateTime
 }
@@ -137,9 +143,14 @@ The migration has three steps, because a removed field cannot be read back:
 1. Add the node and the new fields.
 2. Run `witan migrate external-refs`. A GitHub PR URL becomes a `change_refs`
    entry, an issue URL becomes `tracker_ref`, and any other URL becomes a `web`
-   reference. When several records name one issue, the command lists them and
-   links none. Every row it creates has `synced: false`.
-3. Drop the old fields in a later release, once every deployment has migrated.
+   reference. Every row it creates has `synced: false`. When several records
+   name one issue, the command lists them, links none and exits non-zero. A
+   person reruns it with `--keep <issue-url>=<slug>` to say which record gets
+   the link. Each of the others gets the URL added to its description, so the
+   association is not lost.
+3. Drop the old fields in a later release. The schema migration in that release
+   refuses to run while any record has a value in an old field that step 2 has
+   not carried over, so an unresolved duplicate blocks the drop.
 
 `live_pr` and the context hook read the new fields from step 2 onward.
 
@@ -157,6 +168,7 @@ class TrackerAdapter(Protocol):
     def get_items(self, refs: Sequence[ItemRef]) -> list[Item]: ...
     def find_intake(self, trigger: Trigger) -> list[IntakeCandidate]: ...
     def comments_since(self, ref: ItemRef, since: datetime) -> list[Comment]: ...
+    def status_changes(self, ref: ItemRef) -> list[StatusChange]: ...
     def change_state(self, refs: Sequence[ItemRef]) -> list[ChangeState]: ...
     def can_write(self, login: str, ref: ItemRef) -> bool: ...
     def upsert_status_comment(
@@ -183,9 +195,22 @@ as private. `Item` reports its repository's visibility the same way.
 
 ### 4. `witan sync` compares full state on a schedule
 
-Each run reads every `ExternalRef` with `synced: true` whose item or record is
-still open, reads the same items from the tracker, computes what the tracker
-should show, and writes only the differences.
+Each run reads every `ExternalRef` with `synced: true` that is not settled,
+reads the same items from the tracker, computes what the tracker should show,
+and writes only the differences.
+
+A reference is settled once its item, its record and, for a project, every task
+under it are closed, and a run has published that final state with no error and
+no close left to handle. That run sets `settled_at` to the time it read them. A
+task and an issue that both close between two runs therefore still get their
+last update.
+
+The reference is unsettled again if its record or any such task is open or has
+an `updated_at` later than `settled_at`, or if its item is open. To find
+reopened items, each run reads the open or closed state of settled items in
+batches, and nothing else about them. A comment on an issue that stays closed
+is not brought in unless a run finds the
+issue open again.
 
 There is no watermark. The second fact above lists three changes a watermark on
 `updated_at` would miss, and the set is small: linked issues, not the whole
@@ -193,14 +218,26 @@ task graph. A run that fails is repaired by the next one.
 
 - `witan sync` performs one run and exits. `--dry-run` prints the planned
   writes and performs none. `--tracker <name>` limits it to one tracker.
-- Runs do not overlap. The deployment uses a CronJob with
-  `concurrencyPolicy: Forbid`, every five minutes by default.
+- Two runs never write to one tracker at once. The deployment's CronJob uses
+  `concurrencyPolicy: Forbid`, every five minutes by default, but that does not
+  cover a run started by hand. So a run with something to write, backfill
+  included, first takes a lease on the tracker: a `SyncLease` node keyed by
+  tracker name, with an expiry and an id unique to the run, written with the
+  same fence as a task claim. The actor cannot be the holder, since a manual and
+  a scheduled run may share one. The run then reads and compares again, because
+  another may have just finished. Before each tracker write it checks that it
+  still holds the lease with time to spare, renews it when it does not have
+  enough, and stops if it has lost it. It releases the lease when it finishes. A
+  run that finds the lease held writes nothing and says which run holds it. A
+  run that stalls between the check and the write can still overlap another,
+  because the tracker cannot check the lease.
 - An error on one item is logged and the run continues. The exit status is
   non-zero if any item failed.
 - `max_writes_per_run` (default 50) caps tracker writes, so a bad mapping
   cannot rewrite a whole board before someone notices. Reaching it is a failure.
-- A graph write happens only when stored state changes. Task writes are fenced
-  on the whole graph head, so an idle run that wrote would slow every agent.
+- A graph write happens only when there is something to change. Task writes are
+  fenced on the whole graph head, so an idle run that wrote would slow every
+  agent. An idle run takes no lease for the same reason.
 
 ### 5. witan moves a card forward, and a person who moves it wins
 
@@ -223,8 +260,9 @@ card only out of columns it set, but read literally it could never make the
 first move, since a person placed every new card. A card in Needs Triage stays
 there: linking work to it does not triage it.
 
-Every move is recorded as `pending` with its from and to columns, then made,
-then recorded as `confirmed`. A move is made only to a column later in the
+Every move is recorded as `pending` with its from and to columns and the time of
+the card's newest status change (`board_event_at`), then made, then recorded as
+`confirmed`. A move is made only to a column later in the
 configured order than the one the card is in. So a project in spec whose card is
 already in Ready stays in Ready until implementation starts.
 
@@ -235,13 +273,17 @@ The state recorded on `ExternalRef` decides who holds the card:
 | nothing | a starting column | move to the mapped column |
 | nothing | any other column | leave it |
 | `pending` | `board_to` | record `confirmed`; an earlier run stopped after the write |
-| `pending` | `board_from` | make the move again |
+| `pending` | `board_from`, no status change after `board_event_at` | make the move again; the write never happened |
+| `pending` | `board_from`, with a later status change | record `released`; the card moved and someone put it back |
 | `confirmed` | `board_to` | move if the witan state now maps to a later column |
 | `pending` or `confirmed` | a starting column later than `board_to` | move to the mapped column; a person has handed it on |
 | `pending` or `confirmed` | anywhere else | record `released` |
 | `released` | anywhere | leave it |
 
-The sixth row is the design review. witan puts a card in In Design, a person
+If the card's status history cannot be read, a `pending` card is left alone and
+checked again on the next run.
+
+The row for a card handed on is the design review. witan puts a card in In Design, a person
 approves the design by moving it to Ready, and witan takes it to In Progress
 when implementation starts.
 
@@ -291,7 +333,10 @@ it is a new one. An issue is accepted only when all of these hold:
 - the person who applied the trigger has write access to the repository;
 - every change to its title or body since the trigger was made by someone who
   also has write access. Otherwise an author without access could replace the
-  text after it was approved;
+  text after it was approved. Title changes come from `RenamedTitleEvent` and
+  body edits from `userContentEdits`, read in the same request as the text that
+  is copied. The issue is rejected if a change has no author, or if the edit
+  history is at its limit and could be hiding edits made since the trigger;
 - the repository is in the tracker's `repos` list.
 
 A rejected issue gets one comment saying which condition failed. Its marker
@@ -342,15 +387,26 @@ here would be the sync. For a comment with a `source_url` it shows
 `source_actor`, says the text came from the tracker, and includes the record's
 screening notice.
 
-Closing the issue. Each close is handled once, by comparing its time with
-`close_handled_at`, so a task someone reopens in witan stays open. What happens
-depends on what is linked:
+Closing the issue. The sync acts on the latest close of an issue that is still
+closed, and only when its time is later than `close_handled_at`. The change to
+the record and the new `close_handled_at` go in one fenced commit. A run that
+stops partway therefore cannot replay the close, and a task someone reopens in
+witan stays open. What happens depends on what is linked:
 
-- A task is closed, with a resolution naming the issue and its close reason.
-  If someone holds a live claim, `task_close` already refuses. The sync then
-  comments on the task and tries again on later runs, so the task closes when
-  the claim ends. The close event's URL is the comment's `source_url`, which
-  keeps it to one comment.
+- If the task is already closed, only `close_handled_at` is set. Its own
+  resolution is kept.
+- An open task is closed, with a resolution naming the issue and its close reason, if
+  the person who closed the issue has write access to the repository. GitHub
+  lets authors close their own issues without it, and closing a task unblocks
+  the tasks waiting on it.
+- If that person has no write access, or the close has no author, the task stays
+  open and gets a comment saying who closed the issue. That counts as handled.
+  If the access check itself fails, nothing is recorded and the next run tries
+  again. An automation that closes issues is treated like any other author.
+- If someone holds a live claim on the task, `task_close` already refuses. The
+  sync comments on the task, leaves `close_handled_at` unchanged and tries again
+  on later runs, so the task closes when the claim ends. The close event's URL
+  is the comment's `source_url`, which keeps it to one comment.
 - A project is not closed, because it may have open tasks. The sync adds a
   project comment, which agents see in their context, and the status comment
   lists the open tasks still under it.
@@ -401,7 +457,8 @@ Reusing witan-code's App would be worse: it is installed on every repo, so
 adding Issues write there would grant it on all of them. The code that signs
 the JWT and fetches a token is reused instead. It moves from
 `witan_code/github_app.py` to witan-core, with the environment variable prefix
-as a parameter. Tokens last an hour, longer than a run.
+as a parameter. `python -m witan_code.github_app` stays, because the indexer's
+script calls it. Tokens last an hour, longer than a run.
 
 In the graph the sync is `svc-witan-sync`, in a new `witan-sync` group granted
 `read`, `invoke_query` and `change` on any branch of the memory graph. It is not
@@ -470,6 +527,12 @@ Each step ships alone and is useful without the next.
 1. Outbound. The data model and migration, the adapter interface, the GitHub
    adapter, `witan sync` with sections 5 and 6, the App and the CronJob. It
    covers items a person or agent links after launch, by setting `tracker_ref`.
+   The change that moves the token code also raises the `witan-core` floor in
+   both servers to the release that contains it, and `just check-core-floor`
+   checks that. The code signs the JWT with `joserfc`, which only witan-code
+   declares today, so witan-core gains an extra that carries it and both servers
+   depend on that extra. The import is inside a function, so the floor check
+   would not notice it missing.
 2. Intake, as in section 7.
 3. Conversation: comments, closes and decisions, as in section 8.
 4. Backfill. `witan sync backfill --tracker <name>` sets `synced: true` on
@@ -491,6 +554,8 @@ These could not be tested without the App, and each has a fallback.
   App is installed there as well.
 - That the App can move a card on a private organization board with only the
   permissions above.
+- That the App's token can read an issue's status-change events for a private
+  board. If not, a move interrupted partway is left for a person.
 - Which of our board's automations fire on a merged pull request, and on which
   cards. An automation that moves a linked issue's card reads as a person's
   move, and releases it.
@@ -518,6 +583,9 @@ These could not be tested without the App, and each has a fallback.
 ## Consequences
 
 - The board shows agent progress up to one interval late.
+- A manual run started while another is writing does nothing, and has to be
+  started again. After a crash, the tracker gets no updates until the lease
+  expires.
 - Issue text becomes agent instructions. The write-access and edit checks limit
   who can do that, and the content scan blocks secrets. None of them makes the
   text safe, and records stay labelled unscreened until a classifier is configured.

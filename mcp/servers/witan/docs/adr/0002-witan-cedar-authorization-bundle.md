@@ -1,6 +1,6 @@
 # 2. witan v1 Cedar authorization bundle
 
-- Status: Accepted, amended by [0006](0006-code-graph-branch-ownership-and-reaping.md)
+- Status: Accepted, amended by [0006](0006-code-graph-branch-ownership-and-reaping.md) and [0014](0014-tracker-sync.md)
 - Date: 2026-07-07
 - Deciders: witan platform owners
 - Tracking: task `tk-witan-v1-cedar-policy-bundle-team-repo-scoped-re-77655e`, project `wp-witan-multi-user-service-deployment-dcf6ee`
@@ -47,7 +47,8 @@ Confirmed against omnigraph `docs/user/operations/policy.md`, the
 
 ### D1 — Three groups: per-user humans + two distinct service accounts
 
-*(Four as of the 2026-08-05 amendment at the end of this section.)*
+*(Four as of the 2026-08-05 amendment at the end of this section, and five once
+the 2026-12-27 one ships.)*
 
 - `witan-users` — one `act-<sub>` per authenticated human, from the Keycloak claim.
 - `witan-ci` (`act-svc-witan-ci`) — the code-graph **data** pipeline
@@ -70,6 +71,12 @@ below: the break-glass maintenance principal of
 `act-svc-witan-admin`, needs Cedar rules after all, because the operations it
 exists for (`witan migrate topics` / `repo-keys` / `merge`, a forced schema
 apply) go through the **server**, not direct storage.
+
+**Amended 2026-12-27: a fifth group, `witan-sync`.** Decided in
+[ADR 0014](0014-tracker-sync.md), and added to the bundles when its outbound step
+ships. `act-svc-witan-sync` is the account `witan sync` writes as. It gets
+`read`, `invoke_query` and `change` on the memory graph only, with no
+`schema_apply` and no role on the code or bridge graphs.
 
 ### D2 — One bundle per graph scope, mapped to the layer topology
 
