@@ -208,6 +208,35 @@ def test_concurrent_updates_to_one_item(server, monkeypatch, kind):
     _race(monkeypatch, server._module, link)
 
 
+def test_adding_a_change_does_not_overwrite_a_node_linked_meanwhile(
+    server, monkeypatch, tmp_path
+):
+    """Why a ``change_urls``-only write is fenced: inserting a node that exists
+    replaces its row, so "there is none yet" has to still be true at commit."""
+    srv = server._module
+    tracker = cfg_mod.TrackerConfig(
+        name="engineering", provider="github", repos=["mitodl/agent-kit"]
+    )
+    monkeypatch.setattr(srv, "tracker_cfg", [tracker])
+    tracked = _task(server, "tracked")
+    real = srv._ref_steps
+    raced = []
+
+    def steps(*args, **kwargs):
+        made = real(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            server.task_update(tracked, tracker_url=PR)
+        return made
+
+    monkeypatch.setattr(srv, "_ref_steps", steps)
+
+    _task(server, "delivers", change_urls=[PR])
+
+    node = _rows(srv.client, "ExternalRef", tmp_path)[PR_SLUG]
+    assert (node["synced"], node.get("tracker")) == (True, "engineering")
+
+
 def test_linking_an_existing_node_keeps_its_sync_state(server, engineering, tmp_path):
     store = server._module.client.graph_uri
     _load(
