@@ -1513,15 +1513,8 @@ def _with_ref_urls(row: dict) -> dict:
     slugs = [*([tracker] if tracker else []), *changes]
     if not slugs:
         return row
-    urls = {
-        r["slug"]: r["url"]
-        for r in client.read("read.gq", "external_refs", {"slugs": slugs})
-    }
-    if tracker in urls:
-        row = {**row, "tracker_url": urls[tracker]}
-    if changes:
-        row = {**row, "change_urls": [urls[s] for s in changes if s in urls]}
-    return row
+    found = client.read("read.gq", "external_refs", {"slugs": slugs})
+    return refs.with_urls(row, {r["slug"]: r["url"] for r in found})
 
 
 def _project_repos(row: dict) -> list[str]:
@@ -6789,7 +6782,8 @@ def workflow_project_list(
     if fanout_enabled:
         rows = fanout.enabled_projects(rows)
 
-    return rows[:_SEARCH_LIMIT] if query else rows
+    rows = rows[:_SEARCH_LIMIT] if query else rows
+    return refs.attach(client.read, "WorkflowProject", rows)
 
 
 def _search_project_rows(query: str, status: str | None) -> list[dict]:
@@ -10256,7 +10250,8 @@ def task_ready(
         and _holder_matches(r.get("assignee"), assignee)
     ]
     ready.sort(key=lambda r: _PRIORITY_ORDER.get(r.get("priority"), 9))
-    return [_with_lease_flag(r) for r in ready[:limit]]
+    rows = refs.attach(client.read, "Task", ready[:limit])
+    return [_with_lease_flag(r) for r in rows]
 
 
 @_tool(READ)
@@ -10282,11 +10277,12 @@ def task_for_branch(branch: str, repo: str | None = None) -> list[dict]:
     detected = _scope(repo)
     if not detected or not branch:
         return []
-    return client.read(
+    rows = client.read(
         "read.gq",
         "code_branch_tasks",
         {"branch_slug": _code_branch_slug(detected, branch)},
     )
+    return refs.attach(client.read, "Task", rows)
 
 
 @_tool(DESTRUCTIVE)

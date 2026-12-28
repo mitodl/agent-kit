@@ -1285,3 +1285,26 @@ def test_consolidated_claimed_run_states_each_claims_lease(server, monkeypatch):
     prompt = launched[0][3]
     assert prompt.count("lapses after 60 minutes") == len(picked)
     assert "reports as lease_seconds" not in prompt
+
+
+def test_the_run_prompts_show_the_reference_fields():
+    from witan.cli.run_helpers import _project_run_prompt, _run_prompt
+
+    issue, pr = "https://github.com/o/r/issues/1", "https://github.com/o/r/pull/2"
+    task = _run_prompt(
+        {
+            "slug": "tk-a",
+            "title": "T",
+            "external_uri": "https://old.example.org",
+            "tracker_url": issue,
+            "change_urls": [pr],
+        },
+        claimed=True,
+    )
+    project = _project_run_prompt(
+        {"slug": "wp-x", "title": "T", "tracker_url": issue}, []
+    )
+
+    assert f"Reference: {issue}" in task
+    assert f"Changes:   {pr}" in task
+    assert f"Issue:    {issue}" in project

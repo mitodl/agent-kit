@@ -1689,3 +1689,23 @@ query project_external_fields() {
         $p.description
     }
 }
+
+query task_refs_by_slugs($slugs: [String]) {
+    match {
+        $t: Task
+        $t.slug in $slugs
+    }
+    return {
+        $t.slug, $t.tracker_ref, $t.change_refs
+    }
+}
+
+query project_refs_by_slugs($slugs: [String]) {
+    match {
+        $p: WorkflowProject
+        $p.slug in $slugs
+    }
+    return {
+        $p.slug, $p.tracker_ref
+    }
+}

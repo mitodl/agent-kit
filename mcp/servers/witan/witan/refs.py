@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 import string
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import Literal, NamedTuple
 
 from . import live_pr
 from .config import TrackerConfig
@@ -83,6 +84,50 @@ def tracker_for(trackers: list[TrackerConfig], ref: Ref) -> str | None:
 def note_line(ref: Ref) -> str:
     """The description line that keeps an association no field can hold."""
     return f"Related tracker item: {ref.url}"
+
+
+def with_urls(row: dict, urls: dict[str, str]) -> dict:
+    """``row`` with ``tracker_url`` and ``change_urls`` for the references it names.
+
+    ``urls`` maps an ``ExternalRef`` slug to its URL.
+    """
+    tracker, changes = row.get("tracker_ref"), row.get("change_refs") or []
+    if tracker in urls:
+        row = {**row, "tracker_url": urls[tracker]}
+    if changes:
+        row = {**row, "change_urls": [urls[s] for s in changes if s in urls]}
+    return row
+
+
+def attach(
+    read: Callable, node_type: Literal["Task", "WorkflowProject"], rows: list[dict]
+) -> list[dict]:
+    """``rows`` from a list read, with the reference fields of those that have any.
+
+    The list queries do not select them: the context hook runs those against a
+    local store that may not have the fields yet. ``read`` is a client's.
+    """
+    if not rows:
+        return rows
+    query = "task_refs_by_slugs" if node_type == "Task" else "project_refs_by_slugs"
+    named = {
+        r["slug"]: {k: v for k, v in r.items() if k != "slug" and v}
+        for r in read("read.gq", query, {"slugs": [r["slug"] for r in rows]})
+    }
+    slugs = sorted(
+        {
+            slug
+            for fields in named.values()
+            for slug in [fields.get("tracker_ref"), *fields.get("change_refs", [])]
+            if slug
+        }
+    )
+    if not slugs:
+        return rows
+    urls = {
+        r["slug"]: r["url"] for r in read("read.gq", "external_refs", {"slugs": slugs})
+    }
+    return [with_urls({**row, **named.get(row["slug"], {})}, urls) for row in rows]
 
 
 def url_of(slug: str) -> str:

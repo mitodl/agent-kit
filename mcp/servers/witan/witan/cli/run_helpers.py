@@ -340,13 +340,14 @@ def _run_prompt(
         f"Title:    {t.get('title', '')}",
         f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}",
     ]
-    for label, key in (
-        ("Repo", "repo"),
-        ("Project", "project_slug"),
-        ("Reference", "external_uri"),
+    for label, value in (
+        ("Repo", t.get("repo")),
+        ("Project", t.get("project_slug")),
+        ("Reference", t.get("tracker_url") or t.get("external_uri")),
+        ("Changes", " ".join(t.get("change_urls") or [])),
     ):
-        if t.get(key):
-            lines.append(f"{label}:{' ' * (10 - len(label))}{t[key]}")
+        if value:
+            lines.append(f"{label}:{' ' * (10 - len(label))}{value}")
     if t.get("symbol_refs"):
         lines.append(
             f"Symbols:  {', '.join(t['symbol_refs'])}  (use the code_* tools to inspect)"
@@ -408,8 +409,8 @@ def _project_run_prompt(
     repos = p.get("repos") or []
     if repos:
         lines.append(f"Repos:    {', '.join(repos)}")
-    if p.get("github_issue"):
-        lines.append(f"Issue:    {p['github_issue']}")
+    if issue := p.get("tracker_url") or p.get("github_issue"):
+        lines.append(f"Issue:    {issue}")
     lines += [
         "",
         "Description:",

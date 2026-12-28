@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import threading
@@ -629,6 +630,24 @@ def test_an_unlink_that_stops_partway_changes_nothing(
     assert get(record)["tracker_ref"] == ISSUE_SLUG
     assert get(record)[old_field] == ISSUE
     assert _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]["synced"] is True
+
+
+# ── lists carry the fields ────────────────────────────────────────
+
+
+def test_the_list_reads_carry_the_reference_fields(server):
+    slug = _task(server, tracker_url=ISSUE, change_urls=[PR])
+    plain = _task(server, "plain")
+    project = _project(server, tracker_url=DOC)
+    asyncio.run(server._module.task_claim(slug))
+
+    for rows in (server.task_list(), server.task_ready()):
+        by_slug = {r["slug"]: r for r in rows}
+        assert "tracker_url" not in by_slug[plain]
+    [linked] = [r for r in server.task_list() if r["slug"] == slug]
+    assert (linked["tracker_url"], linked["change_urls"]) == (ISSUE, [PR])
+    [listed] = server.workflow_project_list(all_repos=True)
+    assert (listed["slug"], listed["tracker_url"]) == (project, DOC)
 
 
 # ── all or nothing ────────────────────────────────────────────────
