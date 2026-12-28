@@ -189,6 +189,17 @@ for line in other:
 sys.exit(1 if floor else 0)
 """
 
+# `witan_core.github_app` imports joserfc inside the function that signs, so
+# importing every module cannot show it missing. Signing once does, and it is
+# also what checks the floor of a server that does not import the module yet.
+SIGN_APP_JWT = """
+from joserfc.jwk import RSAKey
+from witan_core.github_app import AppCredentials, app_jwt
+
+pem = RSAKey.generate_key(2048).as_pem(private=True).decode()
+app_jwt(AppCredentials(app_id="1", installation_id="2", private_key=pem))
+"""
+
 app = cyclopts.App(
     name="check-core-floor",
     help="Assert each server imports cleanly against the witan-core floor it declares.",
@@ -390,6 +401,12 @@ def check(root: Path, floor: Floor, workdir: Path) -> str | None:
             f"declares witan-core{floor.specifier}, but does not IMPORT against "
             f"{target} (from {source}):\n\n"
             f"{imported.stdout.strip()}\n{imported.stderr.strip()}"
+        )
+    signed = run([str(venv / "bin" / "python"), "-c", SIGN_APP_JWT], cwd=workdir)
+    if signed.returncode != 0:
+        return (
+            f"declares witan-core{floor.specifier}, but cannot sign a GitHub App "
+            f"JWT against {target} (from {source}):\n\n{signed.stderr.strip()}"
         )
     for line in imported.stdout.strip().splitlines():
         print(
