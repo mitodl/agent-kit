@@ -1194,6 +1194,12 @@ query migrate_task_description($slug: String, $description: String) {
         where slug = $slug
 }
 
+query set_task_screen_digest($slug: String, $screen_digest: String) {
+    update Task
+        set { screen_digest: $screen_digest }
+        where slug = $slug
+}
+
 query migrate_project_tracker_ref($slug: String, $tracker_ref: String?) {
     update WorkflowProject
         set { tracker_ref: $tracker_ref }

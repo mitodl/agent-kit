@@ -372,6 +372,16 @@ records name. `--keep <url>=<slug>` changes a choice, only before it is written.
 It exits non-zero while an issue is left that no rule settles; give each a
 `--keep` and re-run.
 
+## Links and sync state in a merge
+
+A merge never moves or doubles an issue link. A task or project the target
+already links keeps that link, and one whose incoming issue another record holds
+arrives without it. Either way the incoming URL is added to the record's
+description and `witan migrate merge` lists it. An `ExternalRef` the target
+already holds is never overwritten, so its status comment and board state stay.
+A link removed in the source (`tracker_url ""`) is not removed from the target:
+remove it there too.
+
 ## Fallback: no `witan` CLI, only `omnigraph`
 
 ```bash

@@ -12,7 +12,7 @@ from testsupport.omnigraph_server import requires_omnigraph_server
 
 from witan import config as cfg_mod
 from witan import graph as graph_mod
-from witan import refs
+from witan import refs, screen
 
 from .conftest import requires_omnigraph
 
@@ -790,6 +790,28 @@ def test_migration_notes_what_no_field_can_hold(server):
     assert srv.migrate_external_refs()["noted"] == []
 
 
+@pytest.mark.parametrize("verdict", ["flagged", "clean"])
+def test_a_migration_note_leaves_only_a_flag_standing(server, tmp_path, verdict):
+    client = server._module.client
+    _task(server, "holder", tracker_url=ISSUE)
+    record = _task(server, external_uri=ISSUE)
+    row = _rows(client, "Task", tmp_path)[record]
+    screened = {
+        "screen_verdict": verdict,
+        "screen_version": "v",
+        "screen_digest": screen.text_digest("Task", row),
+    }
+    _load(client.graph_uri, tmp_path, [{"type": "Task", "data": {**row, **screened}}])
+
+    server._module.migrate_external_refs()
+
+    task = server.task_get(record)
+    assert task["description"].endswith(ISSUE)
+    # The note is text no classifier has read, so a clean verdict lapses.
+    expected = "flagged" if verdict == "flagged" else "unscreened"
+    assert task["screening"]["verdict"] == expected
+
+
 def test_a_migration_that_stops_is_finished_by_the_next(server, monkeypatch, tmp_path):
     srv = server._module
     task = _task(server, external_uri=ISSUE)
@@ -803,6 +825,198 @@ def test_a_migration_that_stops_is_finished_by_the_next(server, monkeypatch, tmp
 
     srv.migrate_external_refs()
     assert server.task_get(task)["tracker_ref"] == ISSUE_SLUG
+
+
+# ── merging stores ────────────────────────────────────────────────
+
+LATER = "2030-01-01T00:00:00"
+
+
+@pytest.fixture(params=["in_process", "tool"])
+def merge(server, request, tmp_path):
+    """``merge(rows)`` through ``merge_store`` or the ``store_merge`` tool."""
+
+    def run(rows: list[dict], **kwargs) -> dict:
+        if request.param == "tool":
+            return server.store_merge(rows=rows, **kwargs)
+        source = tmp_path / "incoming.jsonl"
+        source.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return server._module.merge_store(str(source), **kwargs)
+
+    return run
+
+
+def _row(server, tmp_path, node_type: str, of: str, /, **changes) -> dict:
+    """The store's row for ``of`` as a source store would export it, edited."""
+    data = _rows(server._module.client, node_type, tmp_path)[of]
+    return {"type": node_type, "data": {**data, "updated_at": LATER, **changes}}
+
+
+def _decision(result: dict, slug: str) -> dict:
+    [found] = [d for d in result["decisions"] if d.get("slug") == slug]
+    return found
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_a_merge_does_not_give_an_item_a_second_record(
+    server, engineering, merge, tmp_path, kind
+):
+    make, _, get, _ = _kind(server, kind)
+    node_type = "Task" if kind == "task" else "WorkflowProject"
+    holder = _task(server, "holder", tracker_url=ISSUE)
+    other = make(server, "other")
+    new = f"{'tk' if kind == 'task' else 'wp'}-from-elsewhere"
+    incoming = [
+        _row(server, tmp_path, node_type, other, slug=new, tracker_ref=ISSUE_SLUG)
+    ]
+
+    assert _decision(merge(incoming, dry_run=True), new)["unlinked"] == ISSUE
+    result = merge(incoming)
+
+    assert _decision(result, new)["unlinked"] == ISSUE
+    assert server._module._records_linked_to(ISSUE_SLUG) == [holder]
+    assert get(new)["description"] == f"d\n\nRelated tracker item: {ISSUE}"
+    merge(incoming)
+    assert get(new)["description"] == f"d\n\nRelated tracker item: {ISSUE}"
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_a_merge_does_not_move_a_link(server, merge, tmp_path, kind):
+    make, _, get, _ = _kind(server, kind)
+    node_type = "Task" if kind == "task" else "WorkflowProject"
+    record = make(server, tracker_url=ISSUE)
+    other = "https://github.com/mitodl/hq/issues/8"
+    incoming = _row(
+        server, tmp_path, node_type, record, tracker_ref="github:mitodl/hq#8"
+    )
+
+    result = merge([incoming])
+
+    assert get(record)["tracker_ref"] == ISSUE_SLUG
+    assert _decision(result, record)["unlinked"] == other
+    assert get(record)["description"] == f"d\n\nRelated tracker item: {other}"
+
+
+def test_a_merge_of_two_incoming_records_links_one(server, merge, tmp_path):
+    template = _task(server, "template")
+    incoming = [
+        _row(server, tmp_path, "Task", template, slug=slug, tracker_ref=ISSUE_SLUG)
+        for slug in ("tk-first", "tk-second")
+    ]
+
+    result = merge(incoming)
+
+    assert server._module._records_linked_to(ISSUE_SLUG) == ["tk-first"]
+    # Neither store held a node for it, so the URL comes from the slug.
+    assert _decision(result, "tk-second")["unlinked"] == ISSUE.lower()
+
+
+def test_a_merge_shares_a_web_link(server, merge, tmp_path):
+    holder = _task(server, "holder", tracker_url=DOC)
+    incoming = _row(server, tmp_path, "Task", holder, slug="tk-too")
+
+    result = merge([incoming])
+
+    assert server.task_get("tk-too")["tracker_url"] == DOC
+    assert "unlinked" not in _decision(result, "tk-too")
+
+
+def test_a_merge_keeps_links_the_source_never_had(server, merge, tmp_path):
+    record = _task(server, tracker_url=ISSUE, change_urls=[PR])
+    incoming = _row(server, tmp_path, "Task", record, title="renamed elsewhere")
+    del incoming["data"]["tracker_ref"], incoming["data"]["change_refs"]
+
+    merge([incoming])
+
+    task = server.task_get(record)
+    assert (task["title"], task["tracker_ref"], task["change_refs"]) == (
+        "renamed elsewhere",
+        ISSUE_SLUG,
+        [PR_SLUG],
+    )
+
+
+def test_a_merge_keeps_the_targets_sync_state(server, engineering, merge, tmp_path):
+    client = server._module.client
+    _task(server, tracker_url=ISSUE)
+    synced = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    _load(
+        client.graph_uri,
+        tmp_path,
+        [
+            {
+                "type": "ExternalRef",
+                "data": {**synced, "comment_id": "c-1", "board_state": "released"},
+            }
+        ],
+    )
+    before = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    # A store's own copy of the node: newer, and knowing nothing of the sync.
+    bare = {
+        key: synced[key] for key in ("slug", "provider", "item", "url", "created_at")
+    }
+
+    result = merge(
+        [
+            {
+                "type": "ExternalRef",
+                "data": {**bare, "synced": False, "updated_at": LATER},
+            }
+        ]
+    )
+
+    assert _decision(result, ISSUE_SLUG)["decision"] == "kept-target"
+    assert _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG] == before
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["existing", "added"])
+def test_a_merge_note_leaves_a_flagged_task_flagged(server, merge, tmp_path, held):
+    client = server._module.client
+    _task(server, "holder", tracker_url=ISSUE)
+    record = _task(server, "flagged")
+    row = _rows(client, "Task", tmp_path)[record]
+    flagged = {
+        "screen_verdict": "flagged",
+        "screen_reason": "r",
+        "screen_version": "v",
+        "screen_digest": screen.text_digest("Task", row),
+    }
+    _load(client.graph_uri, tmp_path, [{"type": "Task", "data": {**row, **flagged}}])
+    slug = record if held else "tk-flagged-elsewhere"
+    incoming = _row(server, tmp_path, "Task", record, slug=slug, tracker_ref=ISSUE_SLUG)
+
+    merge([incoming])
+
+    task = server.task_get(slug)
+    assert task["description"].endswith(ISSUE)
+    assert task["screening"]["verdict"] == "flagged"
+
+
+def test_the_merge_command_reports_links_it_did_not_make(capsys):
+    from witan.cli import migrate as cli_migrate
+
+    row = {"type": "Task", "unlinked": ISSUE}
+
+    cli_migrate._report_unlinked(
+        {
+            "decisions": [
+                {**row, "slug": "tk-a", "decision": "added"},
+                {**row, "slug": "tk-lost", "decision": "kept-target"},
+            ]
+        }
+    )
+
+    out = capsys.readouterr().out
+    assert "1 incoming link(s) not made" in out
+    assert "tk-a" in out and "tk-lost" not in out
+
+
+def test_a_link_made_during_a_merge_keeps_the_targets_task(server):
+    kept_by = server._module._task_kept_by
+    row = {"updated_at": "2026-01-01T00:00:00"}
+    linked = {**row, "tracker_ref": ISSUE_SLUG}
+
+    assert kept_by({"updated_at": LATER}, row, linked) == "link_changed"
 
 
 # ── upgrading a store ─────────────────────────────────────────────

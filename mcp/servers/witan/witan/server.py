@@ -2406,6 +2406,29 @@ def _migrate_change(record: _Record, ref: refs.Ref) -> None:
     _fenced_record_write(record, plan)
 
 
+def _digest_keeping_flag(stored: dict, before: dict, after: dict) -> str | None:
+    """The ``screen_digest`` that keeps a flagged task flagged once a note has
+    changed its text, or ``None`` when it was not flagged.
+
+    A verdict counts only while its digest matches, so adding the note would
+    otherwise turn ``flagged`` into ``unscreened``. A clean verdict is left to
+    lapse: the note is text no classifier has read.
+    """
+    if stored.get("screen_verdict") != "flagged":
+        return None
+    if stored.get("screen_digest") != screen.text_digest("Task", before):
+        return None
+    return screen.text_digest("Task", after)
+
+
+def _set_screen_digest(slug: str, digest: str) -> _Step:
+    return (
+        "mutations.gq",
+        "set_task_screen_digest",
+        {"slug": slug, "screen_digest": digest},
+    )
+
+
 def _migrate_note(record: _Record, ref: refs.Ref) -> None:
     """Add the link to the record's description, where no field can hold it."""
     query = (
@@ -2417,17 +2440,20 @@ def _migrate_note(record: _Record, ref: refs.Ref) -> None:
     def plan(current: dict) -> list[_Step]:
         if refs.carried(current, ref):
             return []
-        description = current.get("description") or ""
-        return [
+        description = refs.with_note(current.get("description"), ref)
+        steps: list[_Step] = [
             (
                 "mutations.gq",
                 query,
-                {
-                    "slug": record.slug,
-                    "description": f"{description}\n\n{refs.note_line(ref)}".lstrip(),
-                },
+                {"slug": record.slug, "description": description},
             )
         ]
+        if record.node_type == "Task":
+            [stored] = client.read("read.gq", "task_screens", {"slugs": [record.slug]})
+            after = {**current, "description": description}
+            if digest := _digest_keeping_flag(stored, current, after):
+                steps.append(_set_screen_digest(record.slug, digest))
+        return steps
 
     _fenced_record_write(record, plan)
 
@@ -3325,6 +3351,9 @@ def _reconcile_nodes(
         src_dt = _parse_ts(src_ts)
         dst_dt = _parse_ts(dst_ts)
         won = _source_wins(src_dt, dst_dt)
+        # A node the target holds carries its sync state (the status comment,
+        # who holds the card), which no other store's copy knows.
+        won = won and row_type != "ExternalRef"
         decision = {
             "type": row_type,
             "slug": slug,
@@ -3354,7 +3383,74 @@ def _reconcile_nodes(
         decisions.append(decision)
         if won:
             winners.append(row)
-    return decisions, winners
+    return decisions, _keep_target_links(decisions, winners, source_nodes, target_nodes)
+
+
+def _keep_target_links(
+    decisions: list[dict],
+    winners: list[dict],
+    source_nodes: dict[tuple[str, str], dict],
+    target_nodes: dict[tuple[str, str], dict],
+) -> list[dict]:
+    """``winners``, rewritten so a merge neither moves a link nor doubles one.
+
+    A task or project the target already links keeps that link. One whose
+    incoming link another record holds arrives unlinked. Either way the
+    incoming URL goes into its description and its decision gains ``unlinked``.
+    Web links are shared, so holding one stops nobody.
+    """
+    linking = ("Task", "WorkflowProject")
+    held = {
+        ref
+        for (row_type, _), row in target_nodes.items()
+        if row_type in linking and (ref := row["data"].get("tracker_ref"))
+    }
+    by_key = {(d["type"], d["slug"]): d for d in decisions}
+    rewritten: list[dict] = []
+    for row in winners:
+        row_type = row.get("type")
+        if row_type not in linking:
+            rewritten.append(row)
+            continue
+        data = dict(row["data"])
+        out = {**row, "data": data}
+        rewritten.append(out)
+        existing = target_nodes.get((row_type, data["slug"]))
+        current = existing["data"] if existing else {}
+        # A source from before these fields has neither, which is no edit.
+        if current.get("change_refs") and not data.get("change_refs"):
+            data["change_refs"] = current["change_refs"]
+        kept, incoming = current.get("tracker_ref"), data.get("tracker_ref")
+        if kept:
+            data["tracker_ref"] = kept
+            if not incoming or incoming == kept:
+                continue
+        elif not incoming or incoming.startswith("web:") or incoming not in held:
+            held.add(incoming)
+            continue
+        else:
+            data["tracker_ref"] = None
+        node = source_nodes.get(("ExternalRef", incoming)) or target_nodes.get(
+            ("ExternalRef", incoming)
+        )
+        url = node["data"]["url"] if node else refs.url_of(incoming)
+        by_key[row_type, data["slug"]]["unlinked"] = url
+        ref = refs.parse_ref(url)
+        if refs.carried(data, ref):
+            continue
+        before = dict(data)
+        data["description"] = refs.with_note(data.get("description"), ref)
+        if row_type != "Task":
+            continue
+        if existing is None:
+            if digest := _digest_keeping_flag(before, before, data):
+                data["screen_digest"] = digest
+        # `merge_task` writes no screen column, so the target's verdict stays
+        # and only its digest has to follow the note. Text that differs from
+        # the target's loses the verdict with or without the note.
+        elif screen.text_digest("Task", before) == screen.text_digest("Task", current):
+            out["flag_digest"] = _digest_keeping_flag(current, current, data)
+    return rewritten
 
 
 def _reconcile_edges(
@@ -3571,6 +3667,10 @@ def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
     ``exported`` is the target row reconciliation compared ``source`` against;
     ``current`` is the same row as the fenced read just returned it.
     """
+    # Linked since the export: the source row's links were computed without it.
+    for field in ("tracker_ref", "change_refs"):
+        if exported.get(field) != current.get(field):
+            return "link_changed"
     for field in _CLAIM_FIELDS:
         before, after = exported.get(field), current.get(field)
         if field == "claimed_at":
@@ -3667,6 +3767,8 @@ def _write_task_batch_once(
         reason = _task_kept_by(data, exported, current[slug])
         if reason is None:
             steps.append(("mutations.gq", "merge_task", _merge_task_params(data)))
+            if digest := row.get("flag_digest"):
+                steps.append(_set_screen_digest(slug, digest))
         else:
             kept[slug] = reason
     store.change_many(steps, surface_conflict=True, if_commit=read_commit)

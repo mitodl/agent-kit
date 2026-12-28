@@ -274,6 +274,24 @@ def _since_marks(entry: dict | None) -> dict | None:
     return {"source_ts": entry.get("source_ts"), "target_ts": entry.get("target_ts")}
 
 
+def _report_unlinked(result: dict) -> None:
+    """Name the incoming links a merge did not make."""
+    unlinked = [
+        d
+        for d in result["decisions"]
+        if d.get("unlinked") and d["decision"] != "kept-target"
+    ]
+    if not unlinked:
+        return
+    console.print(
+        f"\n[yellow]{len(unlinked)} incoming link(s) not made[/yellow]: the target "
+        "already has another link for the record, or the item. The URL is in the "
+        "record's description:"
+    )
+    for d in unlinked:
+        console.print(f"  {d['type']:16} {esc(d['slug'])}  {esc(d['unlinked'])}")
+
+
 def _report_divergence(result: dict, since: dict | None, dry_run: bool) -> None:
     """Name the nodes both stores wrote, which reconciliation resolves by
     discarding one side's edit.
@@ -519,6 +537,7 @@ def _merge(
         # would tell the next run that everything up to here had already been
         # merged, when nothing had.
         _report_divergence(result, since, dry_run=True)
+        _report_unlinked(result)
         return
 
     console.print(
@@ -529,6 +548,7 @@ def _merge(
     )
     _report_accounting(result)
     _report_divergence(result, since, dry_run=False)
+    _report_unlinked(result)
     _record_watermark(source, key, result)
 
 

@@ -85,6 +85,20 @@ def note_line(ref: Ref) -> str:
     return f"Related tracker item: {ref.url}"
 
 
+def url_of(slug: str) -> str:
+    """A URL for ``slug`` when its node is not at hand."""
+    provider, _, item = slug.partition(":")
+    if provider != "github":
+        return item
+    repo, _, number = item.partition("#")
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def with_note(description: str | None, ref: Ref) -> str:
+    """``description`` with ``ref``'s note line added."""
+    return f"{description or ''}\n\n{note_line(ref)}".lstrip()
+
+
 def carried(record: dict, ref: Ref) -> bool:
     """Whether ``record`` still names ``ref`` without its old-field value.
 
