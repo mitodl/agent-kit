@@ -1064,7 +1064,182 @@ def test_a_link_made_during_a_merge_keeps_the_targets_task(server):
     row = {"updated_at": "2026-01-01T00:00:00"}
     linked = {**row, "tracker_ref": ISSUE_SLUG}
 
-    assert kept_by({"updated_at": LATER}, row, linked) == "link_changed"
+    assert kept_by("Task", {"updated_at": LATER}, row, linked) == "link_changed"
+
+
+# ── links made while a merge runs ─────────────────────────────────
+
+
+def _before_writing(monkeypatch, srv, act):
+    """Run ``act`` once, after the merge has exported the target and before it
+    writes anything, by load or by fenced mutation."""
+    done = []
+
+    def first(real):
+        def wrapped(*args, **kwargs):
+            if not done:
+                done.append(True)
+                act()
+            return real(*args, **kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(
+        srv.OmnigraphClient, "load_batch", first(srv.OmnigraphClient.load_batch)
+    )
+    monkeypatch.setattr(srv, "_write_task_batch", first(srv._write_task_batch))
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_a_link_made_during_a_merge_is_reported_when_it_doubles(
+    server, merge, monkeypatch, tmp_path, kind
+):
+    make, _, _, _ = _kind(server, kind)
+    node_type = "Task" if kind == "task" else "WorkflowProject"
+    local = make(server, "local")
+    new = f"{'tk' if kind == 'task' else 'wp'}-from-elsewhere"
+    incoming = [
+        _row(server, tmp_path, node_type, local, slug=new, tracker_ref=ISSUE_SLUG)
+    ]
+    holder = _task(server, "holder")
+    _before_writing(
+        monkeypatch,
+        server._module,
+        lambda: server.task_update(holder, tracker_url=ISSUE),
+    )
+
+    result = merge(incoming)
+
+    [doubled] = result["doubled"]
+    assert (doubled["url"], sorted(doubled["records"])) == (
+        ISSUE,
+        sorted([holder, new]),
+    )
+    # Rerunning finds nothing to write and still says so.
+    assert merge(incoming)["doubled"] == [doubled]
+
+
+def test_a_project_linked_during_a_merge_keeps_the_targets_row(
+    server, merge, monkeypatch, tmp_path
+):
+    project = _project(server)
+    incoming = _row(server, tmp_path, "WorkflowProject", project, title="elsewhere")
+    _before_writing(
+        monkeypatch,
+        server._module,
+        lambda: server.workflow_project_update(project, tracker_url=ISSUE),
+    )
+
+    result = merge([incoming])
+
+    kept = server.workflow_project_get(project)
+    assert (kept["tracker_ref"], kept["title"]) == (ISSUE_SLUG, "objective")
+    assert _decision(result, project)["fenced"] == "link_changed"
+
+
+def test_projects_alone_never_get_a_batch_refused(server, monkeypatch, tmp_path):
+    """A client from before they counted splits its batches by Task rows."""
+    srv = server._module
+    monkeypatch.setattr(srv.merge_bounds, "TASKS_PER_COMMIT", 1)
+    task = _task(server)
+    project = _project(server)
+    rows = [
+        _row(server, tmp_path, "Task", task, title="t2"),
+        _row(server, tmp_path, "WorkflowProject", project, title="p2"),
+    ]
+
+    server.store_merge(rows)
+
+    assert server.task_get(task)["title"] == "t2"
+    assert server.workflow_project_get(project)["title"] == "p2"
+
+
+def test_a_merge_writes_every_field_of_a_project_it_holds(server, merge, tmp_path):
+    project = _project(server)
+    changed = {
+        "title": "t2",
+        "description": "d2",
+        "repos": ["https://github.com/o/r"],
+        "status": "completed",
+        "phase": "delivery",
+        "tags": ["a"],
+        "github_issue": DOC,
+        "github_pr": PR,
+        "blocked_by": ["wp-other"],
+        "preauthorized": ["p"],
+        "reserved_decisions": ["r"],
+        "preauthorized_set_by": "u",
+        "reserved_decisions_set_by": "v",
+        "fanout_enabled": True,
+        "fanout_concurrency": 3,
+        "fanout_harnesses": ["pi"],
+        "fanout_labels": ["gpu"],
+        "fanout_set_by": "w",
+        "completed_at": "2029-01-01T00:00:00",
+        "author": "other",
+    }
+
+    merge([_row(server, tmp_path, "WorkflowProject", project, **changed)])
+
+    row = _rows(server._module.client, "WorkflowProject", tmp_path)[project]
+    for field, value in changed.items():
+        if field == "completed_at":
+            assert row[field] is not None
+        else:
+            assert row[field] == value, field
+
+
+def test_the_merge_command_fails_on_a_doubled_issue(monkeypatch, tmp_path, capsys):
+    from witan.cli import migrate as cli_migrate
+
+    result = {
+        "target": "t",
+        "decisions": [],
+        "added": 0,
+        "updated": 0,
+        "kept_target": 0,
+        "rows_loaded": 0,
+        "doubled": [{"url": ISSUE, "records": ["tk-a", "tk-b"]}],
+    }
+
+    class _Stub:
+        def merge_store(self, *args, **kwargs):
+            return result
+
+    monkeypatch.setattr(cli_migrate, "_merge_source", lambda s, f: "src")
+    monkeypatch.setattr(
+        cli_migrate, "_merge_destination", lambda t, target: (_Stub(), "t")
+    )
+    monkeypatch.setattr(cli_migrate, "_merge_source_author", lambda f: None)
+    monkeypatch.setattr(cli_migrate, "_merge_source_s3", lambda f: None)
+    monkeypatch.setattr(cli_migrate, "_merge_destination_s3", lambda t: None)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli_migrate._merge("src", None, dry_run=False)
+
+    assert exit_info.value.code == 1
+    out = capsys.readouterr().out
+    assert "tk-a" in out and "tk-b" in out
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_migration_lists_an_issue_two_records_already_hold(server, tmp_path, dry_run):
+    srv = server._module
+    one = _task(server, "one", tracker_url=ISSUE)
+    two = _task(server, "two")
+    _double(server, tmp_path, two)
+    _task(server, "shares", tracker_url=DOC)
+    _task(server, "also shares", tracker_url=DOC)
+    late = _task(server, "late", external_uri=ISSUE)
+
+    result = srv.migrate_external_refs(dry_run=dry_run)
+
+    [doubled] = result["doubled"]
+    assert (doubled["url"], sorted(doubled["records"])) == (ISSUE, sorted([one, two]))
+    # The record still waiting on the item is listed as before.
+    [waiting] = result["duplicates"]
+    assert sorted(waiting["records"]) == sorted([one, two, late])
+    assert server.task_get(late)["tracker_ref"] is None
 
 
 # ── repairing and re-linking ──────────────────────────────────────
@@ -1123,6 +1298,75 @@ def test_re_pointing_leaves_an_old_value_the_caller_sets(server, kind):
     update(record, tracker_url=DOC, **{old_field: PR})
 
     assert get(record)[old_field] == PR
+
+
+@pytest.mark.parametrize("kind", ["task", "project"])
+def test_a_merge_links_an_unlinked_node_as_a_link_would(
+    server, engineering, merge, tmp_path, kind
+):
+    make, update, _, _ = _kind(server, kind)
+    node_type = "Task" if kind == "task" else "WorkflowProject"
+    client = server._module.client
+    record = make(server, tracker_url=ISSUE)
+    update(record, tracker_url="")
+    node = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    _load(
+        client.graph_uri,
+        tmp_path,
+        [
+            {
+                "type": "ExternalRef",
+                "data": {
+                    **node,
+                    "comment_id": "c-1",
+                    "inbound_cursor": "2026-01-01T00:00:00",
+                },
+            }
+        ],
+    )
+    before = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    incoming = _row(server, tmp_path, node_type, record, tracker_ref=ISSUE_SLUG)
+
+    merge([incoming], dry_run=True)
+    assert _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG] == before
+    merge([incoming])
+
+    after = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    assert (after["synced"], after["tracker"]) == (True, "engineering")
+    assert after["comment_id"] == "c-1"
+    assert after["inbound_cursor"] != before["inbound_cursor"]
+    assert after["trigger_at"] == after["close_handled_at"] == after["inbound_cursor"]
+
+
+def test_a_merge_does_not_turn_sync_on_for_a_node_it_brings(
+    server, engineering, merge, tmp_path
+):
+    """A source store's migrated links are not backfilled by merging them."""
+    client = server._module.client
+    record = _task(server, "local", tracker_url=DOC)
+    stamp = "2026-01-01T00:00:00"
+    node = {
+        "slug": ISSUE_SLUG,
+        "provider": "github",
+        "item": "mitodl/hq#7",
+        "url": ISSUE,
+        "synced": False,
+        "created_at": stamp,
+        "updated_at": stamp,
+    }
+    incoming = _row(
+        server,
+        tmp_path,
+        "Task",
+        record,
+        slug="tk-brought",
+        tracker_ref=ISSUE_SLUG,
+    )
+
+    merge([incoming, {"type": "ExternalRef", "data": node}])
+
+    brought = _rows(client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    assert (brought["synced"], brought.get("tracker")) == (False, None)
 
 
 def test_a_refused_scheme_less_url_says_what_to_add(server):

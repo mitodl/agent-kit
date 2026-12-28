@@ -1211,3 +1211,68 @@ query migrate_project_description($slug: String, $description: String) {
         set { description: $description }
         where slug = $slug
 }
+
+// A merge's winning row over a project the target holds, fenced like
+// `merge_task`. Every column, because the row replaces the target's.
+query merge_workflow_project(
+    $slug: String,
+    $title: String,
+    $description: String,
+    $repos: [String]?,
+    $status: String,
+    $phase: String,
+    $author: String,
+    $created_at: DateTime,
+    $updated_at: DateTime,
+    $completed_at: DateTime?,
+    $tags: [String]?,
+    $github_issue: String?,
+    $github_pr: String?,
+    $tracker_ref: String?,
+    $blocked_by: [String]?,
+    $preauthorized: [String]?,
+    $reserved_decisions: [String]?,
+    $preauthorized_set_by: String?,
+    $reserved_decisions_set_by: String?,
+    $fanout_enabled: Bool?,
+    $fanout_concurrency: I64?,
+    $fanout_harnesses: [String]?,
+    $fanout_labels: [String]?,
+    $fanout_set_by: String?,
+    $screen_verdict: String?,
+    $screen_reason: String?,
+    $screen_version: String?,
+    $screen_digest: String?
+) {
+    update WorkflowProject
+        set {
+            title: $title,
+            description: $description,
+            repos: $repos,
+            status: $status,
+            phase: $phase,
+            author: $author,
+            created_at: $created_at,
+            updated_at: $updated_at,
+            completed_at: $completed_at,
+            tags: $tags,
+            github_issue: $github_issue,
+            github_pr: $github_pr,
+            tracker_ref: $tracker_ref,
+            blocked_by: $blocked_by,
+            preauthorized: $preauthorized,
+            reserved_decisions: $reserved_decisions,
+            preauthorized_set_by: $preauthorized_set_by,
+            reserved_decisions_set_by: $reserved_decisions_set_by,
+            fanout_enabled: $fanout_enabled,
+            fanout_concurrency: $fanout_concurrency,
+            fanout_harnesses: $fanout_harnesses,
+            fanout_labels: $fanout_labels,
+            fanout_set_by: $fanout_set_by,
+            screen_verdict: $screen_verdict,
+            screen_reason: $screen_reason,
+            screen_version: $screen_version,
+            screen_digest: $screen_digest
+        }
+        where slug = $slug
+}

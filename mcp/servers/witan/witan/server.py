@@ -1355,13 +1355,15 @@ def _change_refs_from_urls(urls: list[str], repo: str | None) -> list[refs.Ref]:
     return list(found.values())
 
 
-def _records_linked_to(ref_slug: str) -> list[str]:
+def _records_linked_to(
+    ref_slug: str, store: OmnigraphClient | None = None
+) -> list[str]:
     """The tasks and projects whose ``tracker_ref`` is ``ref_slug``."""
     params = {"tracker_ref": ref_slug}
     return [
         row["slug"]
         for query in ("tasks_by_tracker_ref", "projects_by_tracker_ref")
-        for row in client.read("read.gq", query, params)
+        for row in (store or client).read("read.gq", query, params)
     ]
 
 
@@ -1371,6 +1373,17 @@ def _refuse_if_linked(ref: refs.Ref, record: str) -> None:
         return
     if others := [s for s in _records_linked_to(ref.slug) if s != record]:
         raise AlreadyLinked(ref, others[0])
+
+
+def _link_fields(tracker: str | None, now: str) -> dict:
+    """The sync state a new link gives its node: events from ``now`` on."""
+    return {
+        "tracker": tracker,
+        "synced": tracker is not None,
+        "trigger_at": now,
+        "close_handled_at": now,
+        "inbound_cursor": now,
+    }
 
 
 def _ref_steps(
@@ -1445,14 +1458,7 @@ def _ref_steps(
     # A web link gets no link state: its node is shared, and nothing reads it.
     if tracker and tracker.provider != "web" and tracker.slug != linked_ref:
         _refuse_if_linked(tracker, record)
-        name = refs.tracker_for(trackers, tracker)
-        link = {
-            "tracker": name,
-            "synced": name is not None,
-            "trigger_at": now,
-            "close_handled_at": now,
-            "inbound_cursor": now,
-        }
+        link = _link_fields(refs.tracker_for(trackers, tracker), now)
         if tracker.slug in existing:
             steps.append(
                 ("mutations.gq", "link_external_ref", {"slug": tracker.slug, **link})
@@ -2488,6 +2494,27 @@ def _settle(
     return None, ""
 
 
+def _doubled_links() -> list[dict]:
+    """Each item, web links aside, that more than one record holds."""
+    holders: dict[str, list[str]] = {}
+    for query in ("task_external_fields", "project_external_fields"):
+        for row in client.read("read.gq", query, {}):
+            ref = row.get("tracker_ref")
+            if ref and not ref.startswith("web:"):
+                holders.setdefault(ref, []).append(row["slug"])
+    doubled = {ref: sorted(slugs) for ref, slugs in holders.items() if len(slugs) > 1}
+    if not doubled:
+        return []
+    urls = {
+        row["slug"]: row["url"]
+        for row in client.read("read.gq", "external_refs", {"slugs": list(doubled)})
+    }
+    return [
+        {"url": urls.get(ref) or refs.url_of(ref), "records": slugs}
+        for ref, slugs in doubled.items()
+    ]
+
+
 def migrate_external_refs(
     keep: dict[str, str] | None = None, *, dry_run: bool = False
 ) -> dict:
@@ -2514,11 +2541,14 @@ def migrate_external_refs(
     :returns: ``records_scanned``, ``linked``, ``changes`` and ``noted`` (lists
         of ``{"record", "url"}``), ``chosen`` (each shared item this settled:
         ``{"url", "record", "reason", "noted"}``), ``duplicates`` (``{"url",
-        "records", "linked"}``) and ``dry_run``.
+        "records", "linked"}``), ``doubled`` (``{"url", "records"}`` for each
+        item more than one record already holds, which the migration leaves
+        for a person to clear) and ``dry_run``.
     :raises ValueError: when a ``keep`` entry names a web link, no such item, a
         record that does not name it, or one other than the record already
         linked to it.
     """
+    doubled = _doubled_links()
     scanned = 0
     pending: list[tuple[_Record, refs.Ref]] = []
     for record, ref in _external_records():
@@ -2602,6 +2632,7 @@ def migrate_external_refs(
         "noted": report(notes),
         "chosen": settled,
         "duplicates": duplicates,
+        "doubled": doubled,
         "dry_run": dry_run,
     }
 
@@ -3643,29 +3674,123 @@ _TASK_DATETIME_FIELDS = (
 )
 
 
+_MERGE_PROJECT_FIELDS = (
+    "slug",
+    "title",
+    "description",
+    "repos",
+    "status",
+    "phase",
+    "author",
+    "created_at",
+    "updated_at",
+    "completed_at",
+    "tags",
+    "github_issue",
+    "github_pr",
+    "tracker_ref",
+    "blocked_by",
+    "preauthorized",
+    "reserved_decisions",
+    "preauthorized_set_by",
+    "reserved_decisions_set_by",
+    "fanout_enabled",
+    "fanout_concurrency",
+    "fanout_harnesses",
+    "fanout_labels",
+    "fanout_set_by",
+    "screen_verdict",
+    "screen_reason",
+    "screen_version",
+    "screen_digest",
+)
+
+
+def _settle_merged_links(
+    store: OmnigraphClient,
+    source_nodes: dict[tuple[str, str], dict],
+    trackers: list[cfg_module.TrackerConfig],
+) -> list[dict]:
+    """Check the items a merge brought links to, after it has written.
+
+    A load takes no precondition, so a link made between the merge's export and
+    its load can leave two records on one item: those are returned as
+    ``{"url", "records"}``. An item the target had unlinked and that a record
+    now holds again gets the link fields a normal link gives it.
+    """
+    slugs = sorted(
+        {
+            ref
+            for (node_type, _), row in source_nodes.items()
+            if node_type in merge_bounds.FENCED_TYPES
+            and (ref := row["data"].get("tracker_ref"))
+            and not ref.startswith("web:")
+        }
+    )
+    if not slugs:
+        return []
+
+    def attempt() -> list[dict]:
+        nodes, read_commit = store.read_with_commit(
+            "read.gq", "external_refs", {"slugs": slugs}
+        )
+        read_commit = _fence_on(read_commit, f"{len(slugs)} merged link(s)")
+        by_slug = {node["slug"]: node for node in nodes}
+        doubled: list[dict] = []
+        steps: list[_Step] = []
+        now = now_iso()
+        for slug in slugs:
+            holders = _records_linked_to(slug, store)
+            node = by_slug.get(slug)
+            url = node["url"] if node else refs.url_of(slug)
+            if len(holders) > 1:
+                doubled.append({"url": url, "records": sorted(holders)})
+            # Unlinking stamps `updated_at`; a node the merge or a migration
+            # created unsynced still has its creation time and stays off.
+            if not holders or not node or node["synced"]:
+                continue
+            if _parse_ts(node["updated_at"]) == _parse_ts(node["created_at"]):
+                continue
+            if name := refs.tracker_for(trackers, refs.parse_ref(url)):
+                params = {"slug": slug, **_link_fields(name, now)}
+                steps.append(("mutations.gq", "link_external_ref", params))
+        if steps:
+            store.change_many(steps, surface_conflict=True, if_commit=read_commit)
+        return doubled
+
+    return _retry_fenced(
+        attempt,
+        "the merge wrote its rows but could not check their links: the graph "
+        "changed on every attempt. Re-running the merge is safe.",
+    )
+
+
 def _split_task_collisions(
     winners: list[dict], target_nodes: dict[tuple[str, str], dict]
 ) -> tuple[list[dict], list[dict]]:
-    """``(task collisions, the other winners)``.
+    """``(collisions, the other winners)``.
 
-    A collision is a winning Task row the target already holds. It is the only
-    kind of winner that can overwrite a claim, because a task the target does
-    not have yet has nobody holding it there. Collisions are written by
-    :func:`_write_task_batch`; every other winner is loaded as before.
+    A collision is a winning Task or WorkflowProject row the target already
+    holds. Only these can overwrite a claim or a link made since the export,
+    because nobody has a record the target does not have yet. Collisions are
+    written by :func:`_write_task_batch`; every other winner is loaded as
+    before.
     """
     collisions: list[dict] = []
     rest: list[dict] = []
     for row in winners:
         key = (row.get("type"), (row.get("data") or {}).get("slug"))
-        if key[0] == "Task" and key in target_nodes:
+        if key[0] in merge_bounds.FENCED_TYPES and key in target_nodes:
             collisions.append(row)
         else:
             rest.append(row)
     return collisions, rest
 
 
-def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
-    """Why the target's task must be kept over ``source``, or ``None`` to write it.
+def _task_kept_by(
+    node_type: str, source: dict, exported: dict, current: dict
+) -> str | None:
+    """Why the target's record must be kept over ``source``, or ``None`` to write it.
 
     ``exported`` is the target row reconciliation compared ``source`` against;
     ``current`` is the same row as the fenced read just returned it.
@@ -3674,7 +3799,7 @@ def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
     for field in ("tracker_ref", "change_refs"):
         if exported.get(field) != current.get(field):
             return "link_changed"
-    for field in _CLAIM_FIELDS:
+    for field in _CLAIM_FIELDS if node_type == "Task" else ():
         before, after = exported.get(field), current.get(field)
         if field == "claimed_at":
             # An export and a read can spell one instant differently (a 0.9 or
@@ -3682,8 +3807,8 @@ def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
             before, after = _parse_ts(before), _parse_ts(after)
         if before != after:
             return "claim_changed"
-    src_dt = _parse_ts(_reconcile_timestamp("Task", source))
-    dst_dt = _parse_ts(_reconcile_timestamp("Task", current))
+    src_dt = _parse_ts(_reconcile_timestamp(node_type, source))
+    dst_dt = _parse_ts(_reconcile_timestamp(node_type, current))
     if not _source_wins(src_dt, dst_dt):
         return "target_newer"
     return None
@@ -3697,7 +3822,17 @@ def _merge_task_params(data: dict) -> dict:
     at the millisecond precision the store holds.
     """
     params = {field: data.get(field) for field in _MERGE_TASK_FIELDS}
-    for field in _TASK_DATETIME_FIELDS:
+    return _iso_datetimes(params, _TASK_DATETIME_FIELDS)
+
+
+def _merge_project_params(data: dict) -> dict:
+    """``merge_workflow_project``'s parameters from an exported row."""
+    params = {field: data.get(field) for field in _MERGE_PROJECT_FIELDS}
+    return _iso_datetimes(params, ("created_at", "updated_at", "completed_at"))
+
+
+def _iso_datetimes(params: dict, fields: tuple[str, ...]) -> dict:
+    for field in fields:
         parsed = _parse_ts(params[field])
         params[field] = (
             parsed.isoformat(timespec="milliseconds") + "Z" if parsed else None
@@ -3716,9 +3851,10 @@ def _write_task_batch(
     batch: list[dict],
     target_nodes: dict[tuple[str, str], dict],
 ) -> dict[str, str]:
-    """Write one batch of winning Task rows over the target's copies, fenced.
+    """Write one batch of winning Task and WorkflowProject rows over the
+    target's copies, fenced.
 
-    Returns ``{slug: reason}`` for each task in it left as the target has it.
+    Returns ``{slug: reason}`` for each record in it left as the target has it.
 
     ★ NOT A LOAD. A merge exports the target, reconciles, then writes, and on a
     served target nothing stops a ``task_claim`` landing in between: its write
@@ -3739,7 +3875,7 @@ def _write_task_batch(
     """
     return _retry_fenced(
         functools.partial(_write_task_batch_once, store, batch, target_nodes),
-        f"the merge stopped at a batch of {len(batch)} task(s) the target already "
+        f"the merge stopped at a batch of {len(batch)} record(s) the target already "
         f"holds: {_TASK_WRITE_MAX_ATTEMPTS} attempts each found the graph "
         "changed since they were read, and none of that batch was written. "
         "Re-running the merge is safe; rows that already landed are kept, not "
@@ -3755,20 +3891,33 @@ def _write_task_batch_once(
     """One fenced attempt of :func:`_write_task_batch`."""
     slugs = [row["data"]["slug"] for row in batch]
     rows, read_commit = store.read_with_commit(
-        "read.gq", "get_tasks_by_slugs", {"slugs": slugs}
+        "read.gq",
+        "get_tasks_by_slugs",
+        {"slugs": [r["data"]["slug"] for r in batch if r["type"] == "Task"]},
     )
-    read_commit = _fence_on(read_commit, f"{len(slugs)} merged task(s)")
+    # Fenced on the first read, so a write before any later one refuses the batch.
+    read_commit = _fence_on(read_commit, f"{len(slugs)} merged record(s)")
     current = {row["slug"]: row for row in rows}
+    for row in batch:
+        if row["type"] == "WorkflowProject":
+            slug = row["data"]["slug"]
+            [current[slug]] = store.read(
+                "read.gq", "get_workflow_project", {"slug": slug}
+            )
     kept: dict[str, str] = {}
     steps: list[_Step] = []
     for row in batch:
         data = row["data"]
         slug = data["slug"]
-        exported = target_nodes[("Task", slug)]["data"]
-        # Every slug here was in the export, and a Task is never deleted
-        # (mutations.gq has no `delete Task`), so the read has each one.
-        reason = _task_kept_by(data, exported, current[slug])
-        if reason is None:
+        node_type = row["type"]
+        exported = target_nodes[(node_type, slug)]["data"]
+        # Every slug here was in the export, and neither type is ever deleted
+        # (mutations.gq has no `delete` for them), so the read has each one.
+        reason = _task_kept_by(node_type, data, exported, current[slug])
+        if reason is None and node_type == "WorkflowProject":
+            params = _merge_project_params(data)
+            steps.append(("mutations.gq", "merge_workflow_project", params))
+        elif reason is None:
             steps.append(("mutations.gq", "merge_task", _merge_task_params(data)))
             if digest := row.get("flag_digest"):
                 steps.append(_set_screen_digest(slug, digest))
@@ -3811,7 +3960,7 @@ def _keep_target(
     """Mark the tasks a fenced write kept as ``kept-target`` in ``decisions``
     (in place, naming why in ``fenced``), and return the collisions written."""
     for decision in decisions:
-        if decision["type"] == "Task" and decision["slug"] in kept:
+        if decision["type"] in merge_bounds.FENCED_TYPES and decision["slug"] in kept:
             decision["decision"] = "kept-target"
             decision["fenced"] = kept[decision["slug"]]
     return [row for row in collisions if row["data"]["slug"] not in kept]
@@ -4093,6 +4242,9 @@ def merge_store(
                 "target": target,
                 "decisions": decisions,
                 "rows_loaded": 0,
+                "doubled": _settle_merged_links(
+                    target_client, source_nodes, tracker_cfg
+                ),
                 "watermark": watermark,
                 **accounting,
                 **counts,
@@ -4159,6 +4311,7 @@ def merge_store(
             )
             raise
         load_out = "\n".join(out.strip() for out in outputs if out.strip())
+        doubled = _settle_merged_links(target_client, source_nodes, tracker_cfg)
 
     written = _keep_target(decisions, collisions, kept)
     return {
@@ -4169,6 +4322,7 @@ def merge_store(
         "batches": applied,
         "batches_applied": applied,
         "output": load_out.strip(),
+        "doubled": doubled,
         "watermark": _next_watermark(
             None, source_nodes, target_nodes, loadable + written
         ),
@@ -4236,10 +4390,10 @@ def store_merge(
     holds, by the *same* ``_reconcile_nodes`` the in-process path uses. Edges
     are reconciled on ``(edge, from, to)`` by the same ``_reconcile_edges``.
 
-    A winning Task row this graph already holds is not loaded. It is written by
-    a mutation fenced on a fresh read of that task (``_write_task_batch``), so
-    a claim, release or close that lands after the export keeps the target's
-    row (its decision becomes ``kept-target`` with a ``fenced`` reason) rather
+    A winning Task or WorkflowProject row this graph already holds is not
+    loaded. It is written by a mutation fenced on a fresh read of that record
+    (``_write_task_batch``), so a claim, release, close or link that lands after
+    the export keeps the target's row (its decision becomes ``kept-target`` with a ``fenced`` reason) rather
     than being overwritten by the source. That write is a second commit after
     the load; see the batching note below.
 
@@ -4299,7 +4453,8 @@ def store_merge(
     Returns this batch's per-row ``decisions`` plus ``added``/``updated``/
     ``kept_target``/``diverged`` counts, ``rows_loaded``, and the running
     ``watermark`` to hand to the next batch. With ``dry_run`` the decisions are
-    computed and nothing is written.
+    computed and nothing is written. A real merge also returns ``doubled``, the
+    issues this batch names that more than one record now holds.
 
     Also returns this batch's ``source_rows`` (records received),
     ``passthrough`` (typed rows with no slug — loaded as they are, never
@@ -4374,9 +4529,12 @@ def store_merge(
     # would reach nobody: the only callers that can hit it are clients older
     # than the split, and their proxy drops keys it does not know.
     collisions, loadable = _split_task_collisions(winners, target_nodes)
+    # Only tasks count toward the refusal: a client that splits its batches by
+    # Task rows alone must not be refused for the projects it also carries.
+    tasks = [row for row in collisions if row["type"] == "Task"]
+    if len(_task_batches(tasks)) > 1:
+        raise MergeBatchTooLarge(len(tasks))
     task_batches = _task_batches(collisions)
-    if len(task_batches) > 1:
-        raise MergeBatchTooLarge(len(collisions))
 
     if dry_run:
         return {
@@ -4396,11 +4554,13 @@ def store_merge(
             client.load_batch(to_load, "merge")
         for batch in task_batches:
             kept |= _write_task_batch(client, batch, target_nodes)
+        doubled = _settle_merged_links(client, source_nodes, tracker_cfg)
     written = loadable + _keep_target(decisions, collisions, kept)
     return {
         "dry_run": False,
         "decisions": decisions,
         "rows_loaded": len(to_load) + len(collisions) - len(kept),
+        "doubled": doubled,
         "authorship_claimed": claimed(written),
         "watermark": _next_watermark(watermark, source_nodes, target_nodes, written),
         **accounting,

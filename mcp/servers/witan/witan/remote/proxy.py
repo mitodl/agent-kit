@@ -665,6 +665,8 @@ class RemoteServerProxy(RemoteMCPProxy):
             "passthrough": 0,
             "duplicate_slugs": 0,
         }
+        # Keyed by URL: a later batch can name the same item again.
+        doubled: dict[str, dict] = {}
         # Threaded batch to batch rather than reduced at the end: the source is
         # split across batches, so no single result covers it, and folding the
         # running value in server-side keeps every timestamp comparison on the
@@ -786,6 +788,7 @@ class RemoteServerProxy(RemoteMCPProxy):
                 decisions.extend(result.get("decisions") or [])
                 for key in totals:
                     totals[key] += result.get(key, 0)
+                doubled.update({d["url"]: d for d in result.get("doubled") or []})
                 # Same rule as the watermark below, and the same reason: a
                 # deployment that does not report these leaves the merge
                 # unverifiable, and a total summed over the batches that DID
@@ -811,6 +814,7 @@ class RemoteServerProxy(RemoteMCPProxy):
             "source_rows": source_rows if accounted else None,
             "batches": applied,
             "batches_applied": applied,
+            "doubled": list(doubled.values()),
             **totals,
         }
 

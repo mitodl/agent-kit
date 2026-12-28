@@ -1,7 +1,7 @@
 """How many tasks one fenced merge write, and one ``store_merge`` call, may carry.
 
 A merge writes a winning Task row the target already holds as a ``merge_task``
-statement in a composed mutation fenced on a fresh read (see
+statement (a WorkflowProject as ``merge_workflow_project``, counted the same) in a composed mutation fenced on a fresh read (see
 ``witan.server._write_task_batch``), not as part of a load. Two ceilings
 bound that mutation, measured against omnigraph 0.13.0 on 2026-10-19 with
 2,000 tasks in the graph and ~800 bytes of prose per row:
@@ -32,14 +32,20 @@ of row data, and the client splits its batches so a call never carries more
 Task rows than fit in one (:func:`split_by_task_budget`). At 32 the body stays
 far under the server's 1 MiB, and the worst case estimated above stays under
 the gateway budget with room for the export and the load. The cost is more
-calls for a source heavy in tasks: every Task row counts, not only
-collisions, because the client cannot tell which rows collide until the
+calls for a source heavy in tasks or projects: every such row counts, not
+only collisions, because the client cannot tell which rows collide until the
 server reconciles them.
+
+A client that counts only Task rows can carry projects past the bound. The
+server writes those in a further commit and does not refuse the call.
 """
 
 from __future__ import annotations
 
 import json
+
+#: Node types a merge writes as fenced mutations over the target's copies.
+FENCED_TYPES = ("Task", "WorkflowProject")
 
 #: ``merge_task`` statements in one fenced commit, and Task rows in one
 #: ``store_merge`` call.
@@ -71,8 +77,9 @@ def split_by_task_budget(
     rows: list[dict], max_bytes: int | None = None
 ) -> list[list[dict]]:
     """``rows`` in order, split so no part holds more than ``TASKS_PER_COMMIT``
-    Task rows or ``max_bytes`` of them (``TASK_BYTES_PER_COMMIT`` when
-    omitted). Other rows stay in whichever part they fall in.
+    Task and WorkflowProject rows or ``max_bytes`` of them
+    (``TASK_BYTES_PER_COMMIT`` when omitted). Other rows stay in whichever part
+    they fall in.
 
     A Task row over ``max_bytes`` on its own still gets a part, by itself: it
     cannot be split, and ``task_update`` would send it whole too.
@@ -82,7 +89,7 @@ def split_by_task_budget(
     part: list[dict] = []
     count = size = 0
     for row in rows:
-        if row.get("type") == "Task":
+        if row.get("type") in FENCED_TYPES:
             cost = task_cost(row)
             if count and (count + 1 > TASKS_PER_COMMIT or size + cost > budget):
                 parts.append(part)

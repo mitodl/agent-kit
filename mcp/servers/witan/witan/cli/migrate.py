@@ -292,6 +292,20 @@ def _report_unlinked(result: dict) -> None:
         console.print(f"  {d['type']:16} {esc(d['slug'])}  {esc(d['unlinked'])}")
 
 
+def _report_doubled(result: dict) -> bool:
+    """Name the items more than one record is linked to."""
+    doubled = result.get("doubled") or []
+    if doubled:
+        console.print(
+            f"\n[yellow]{len(doubled)} item(s) are linked to more than one record."
+            "[/yellow] Keep one link for each and clear the others with "
+            'task_update or workflow_project_update, tracker_url="":'
+        )
+    for item in doubled:
+        console.print(f"  {esc(item['url'])}  {', '.join(item['records'])}")
+    return bool(doubled)
+
+
 def _report_divergence(result: dict, since: dict | None, dry_run: bool) -> None:
     """Name the nodes both stores wrote, which reconciliation resolves by
     discarding one side's edit.
@@ -550,6 +564,8 @@ def _merge(
     _report_divergence(result, since, dry_run=False)
     _report_unlinked(result)
     _record_watermark(source, key, result)
+    if _report_doubled(result):
+        raise SystemExit(1)
 
 
 def _invalidate_watermark(source: str, key: str) -> None:
@@ -962,7 +978,10 @@ def external_refs(*, keep: list[str] | None = None, dry_run: bool = False) -> No
         if (entry["record"], entry["url"]) not in settled:
             console.print(f"  noted on {entry['record']}: {esc(entry['url'])}")
 
+    doubled = _report_doubled(result)
     if not result["duplicates"]:
+        if doubled:
+            raise SystemExit(1)
         return
     console.print(
         "\n[yellow]Several records name these items and no rule picks one, so "

@@ -1651,7 +1651,10 @@ query external_refs($slugs: [String]) {
         $r: ExternalRef
         $r.slug in $slugs
     }
-    return { $r.slug, $r.provider, $r.item, $r.url, $r.tracker, $r.synced }
+    return {
+        $r.slug, $r.provider, $r.item, $r.url, $r.tracker, $r.synced,
+        $r.created_at, $r.updated_at
+    }
 }
 
 query tasks_by_tracker_ref($tracker_ref: String) {
