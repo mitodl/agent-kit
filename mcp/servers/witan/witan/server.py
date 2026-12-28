@@ -3717,6 +3717,39 @@ _MERGE_PROJECT_FIELDS = (
 )
 
 
+def _split_new_refs(winners: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(ExternalRef rows, the other winners)``. A merge never writes one over
+    the target's, so each of these was absent from the target's export."""
+    nodes = [row for row in winners if row.get("type") == "ExternalRef"]
+    return nodes, [row for row in winners if row.get("type") != "ExternalRef"]
+
+
+def _load_new_refs(store: OmnigraphClient, batch: list[dict]) -> dict[str, str]:
+    """Insert the ``ExternalRef`` rows the target still lacks.
+
+    A ``merge`` load would replace a node linked since the export, and with it
+    the node's sync state. An ``append`` load refuses the whole batch over a
+    key that exists and writes none of it, so the rows that exist are dropped
+    and the rest sent again.
+
+    Returns ``{slug: reason}`` for each row left as the target has it.
+    """
+    pending = {row["data"]["slug"]: row for row in batch}
+    kept: dict[str, str] = {}
+    while pending:
+        try:
+            store.load_batch(list(pending.values()), "append")
+            break
+        except RuntimeError:
+            found = store.read("read.gq", "external_refs", {"slugs": list(pending)})
+            if not found:
+                raise
+            for node in found:
+                del pending[node["slug"]]
+                kept[node["slug"]] = "created_meanwhile"
+    return kept
+
+
 def _settle_merged_links(
     store: OmnigraphClient,
     source_nodes: dict[tuple[str, str], dict],
@@ -3968,10 +4001,11 @@ class MergeBatchTooLarge(RuntimeError, Refusal):
 def _keep_target(
     decisions: list[dict], collisions: list[dict], kept: dict[str, str]
 ) -> list[dict]:
-    """Mark the tasks a fenced write kept as ``kept-target`` in ``decisions``
+    """Mark the records a guarded write kept as ``kept-target`` in ``decisions``
     (in place, naming why in ``fenced``), and return the collisions written."""
     for decision in decisions:
-        if decision["type"] in merge_bounds.FENCED_TYPES and decision["slug"] in kept:
+        guarded = (*merge_bounds.FENCED_TYPES, "ExternalRef")
+        if decision["type"] in guarded and decision["slug"] in kept:
             decision["decision"] = "kept-target"
             decision["fenced"] = kept[decision["slug"]]
     return [row for row in collisions if row["data"]["slug"] not in kept]
@@ -4287,9 +4321,18 @@ def merge_store(
         loaded = 0
         applied = 0
         kept: dict[str, str] = {}
+        # Nodes first, so a merge that stops part-way leaves no record naming
+        # a missing one.
+        new_refs, to_load = _split_new_refs(to_load)
+        ref_batches = list(chunking.chunk_records(new_refs))
         batches = list(chunking.chunk_records(to_load))
         task_batches = _task_batches(collisions)
         try:
+            for batch in ref_batches:
+                batch_kept = _load_new_refs(target_client, batch)
+                kept |= batch_kept
+                loaded += len(batch) - len(batch_kept)
+                applied += 1
             for batch in batches:
                 outputs.append(target_client.load_batch(batch, "merge"))
                 loaded += len(batch)
@@ -4310,7 +4353,7 @@ def merge_store(
                 exc,
                 {
                     "target": target,
-                    "batches": len(batches) + len(task_batches),
+                    "batches": len(ref_batches) + len(batches) + len(task_batches),
                     "batches_applied": applied,
                     # See the remote path's copy: an interrupt is the
                     # one failure here with no message of its own.
@@ -4452,11 +4495,11 @@ def store_merge(
     inside the gateway's request budget. A dry run is refused the same way,
     so it predicts the real run.
 
-    One call is up to two commits: the load, then the fenced write of the
-    tasks this graph already holds. A call that fails after its load (the
-    fenced write ran out of attempts with ``WriteContention``, say) leaves the
-    load applied and returns no result. Batches commit independently too, so
-    a failure part-way leaves earlier ones applied. Both are safe to recover
+    One call is up to three commits: the ``ExternalRef`` rows the graph lacks,
+    the load, then the fenced write of the records it already holds. A call
+    that fails part-way (the fenced write ran out of attempts with
+    ``WriteContention``, say) leaves the earlier commits applied and returns no
+    result. Batches commit independently too. Both are safe to recover
     from by re-running, since reconciliation makes a re-sent row lose to its
     own already-applied copy. It is not, however, atomic, and a caller needing
     all-or-nothing has to arrange that itself.
@@ -4559,10 +4602,12 @@ def store_merge(
         }
 
     to_load = loadable + edge_winners + source_passthrough
+    new_refs, records = _split_new_refs(to_load)
     kept: dict[str, str] = {}
     with _data_tier_outage_reads_as_retryable():
-        if to_load:
-            client.load_batch(to_load, "merge")
+        kept |= _load_new_refs(client, new_refs)
+        if records:
+            client.load_batch(records, "merge")
         for batch in task_batches:
             kept |= _write_task_batch(client, batch, target_nodes)
         doubled = _settle_merged_links(client, source_nodes, tracker_cfg)

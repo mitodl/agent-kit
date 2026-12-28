@@ -1561,3 +1561,114 @@ def test_a_repo_overlay_cannot_leave_a_key_the_node_redacts(
         )
 
     assert SECRET not in _stored(server, tmp_path)
+
+
+# ── reference nodes made while a merge runs ───────────────────────
+
+
+def _source_node(slug: str, url: str) -> dict:
+    stamp = "2026-01-01T00:00:00"
+    provider, _, item = slug.partition(":")
+    return {
+        "type": "ExternalRef",
+        "data": {
+            "slug": slug,
+            "provider": provider,
+            "item": item,
+            "url": url,
+            "synced": False,
+            "created_at": stamp,
+            "updated_at": stamp,
+        },
+    }
+
+
+def test_a_node_made_during_a_merge_keeps_its_sync_state(
+    server, engineering, merge, monkeypatch, tmp_path
+):
+    local = _task(server, "local")
+    incoming = [
+        _source_node(ISSUE_SLUG, ISSUE),
+        _row(
+            server, tmp_path, "Task", local, slug="tk-brought", tracker_ref=ISSUE_SLUG
+        ),
+    ]
+    holder = _task(server, "holder")
+    _before_writing(
+        monkeypatch,
+        server._module,
+        lambda: server.task_update(holder, tracker_url=ISSUE),
+    )
+
+    result = merge(incoming)
+
+    node = _rows(server._module.client, "ExternalRef", tmp_path)[ISSUE_SLUG]
+    assert (node["synced"], node["tracker"]) == (True, "engineering")
+    assert _decision(result, ISSUE_SLUG)["fenced"] == "created_meanwhile"
+    [doubled] = result["doubled"]
+    assert sorted(doubled["records"]) == sorted([holder, "tk-brought"])
+
+
+def test_a_merge_stopped_after_its_nodes_finishes_on_a_rerun(
+    server, merge, monkeypatch, tmp_path
+):
+    srv = server._module
+    local = _task(server, "local")
+    incoming = [
+        _source_node(ISSUE_SLUG, ISSUE),
+        _source_node(PR_SLUG, PR),
+        _row(
+            server,
+            tmp_path,
+            "Task",
+            local,
+            slug="tk-brought",
+            tracker_ref=ISSUE_SLUG,
+            change_refs=[PR_SLUG],
+        ),
+    ]
+    real = srv.OmnigraphClient.load_batch
+
+    def stops_at_records(self, records, mode="merge"):
+        if any(r.get("type") == "Task" for r in records):
+            raise RuntimeError("cut off")
+        return real(self, records, mode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(srv.OmnigraphClient, "load_batch", stops_at_records)
+        with pytest.raises(RuntimeError, match="cut off"):
+            merge(incoming)
+    # The nodes go first, so no record is ever left naming a missing one.
+    assert set(_rows(srv.client, "ExternalRef", tmp_path)) == {ISSUE_SLUG, PR_SLUG}
+
+    merge(incoming)
+
+    brought = server.task_get("tk-brought")
+    assert (brought["tracker_url"], brought["change_urls"]) == (ISSUE, [PR])
+
+
+@requires_omnigraph_server
+def test_a_served_merge_keeps_a_node_made_meanwhile(served, monkeypatch):
+    server = served[0]
+    srv = server._module
+    client = srv.client
+    real = srv.OmnigraphClient.load_batch
+    holder = _task(server, "holder")
+    linked = []
+
+    def link_first(self, records, mode="merge"):
+        if not linked:
+            linked.append(True)
+            server.task_update(holder, tracker_url=ISSUE)
+        return real(self, records, mode)
+
+    monkeypatch.setattr(srv.OmnigraphClient, "load_batch", link_first)
+
+    result = server.store_merge(
+        rows=[_source_node(ISSUE_SLUG, ISSUE), _source_node(PR_SLUG, PR)]
+    )
+
+    assert _decision(result, ISSUE_SLUG)["decision"] == "kept-target"
+    assert _decision(result, PR_SLUG)["decision"] == "added"
+    nodes = client.read("read.gq", "external_refs", {"slugs": [ISSUE_SLUG, PR_SLUG]})
+    assert sorted(n["slug"] for n in nodes) == sorted([ISSUE_SLUG, PR_SLUG])
