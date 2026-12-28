@@ -119,7 +119,7 @@ def test_a_second_record_for_an_item_is_refused(server, second):
     other_project = _project(server, "other project")
     before = len(server.task_list())
     # The same item, spelled another way.
-    url = "github.com/mitodl/HQ/issues/7"
+    url = "HTTPS://GitHub.com./mitodl/HQ/issues/07"
 
     attempts = {
         "task": lambda: _task(server, tracker_url=url),
@@ -273,6 +273,110 @@ def test_a_url_holding_a_secret_is_refused(server, monkeypatch):
     with pytest.raises(WriteBlocked):
         _task(server, tracker_url=f"https://example.org/?key={secret}")
     assert server.task_list() == []
+
+
+# ── one spelling per item ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/o/r/issues/5",
+        "HTTPS://GitHub.com/o/r/issues/5",
+        "http://www.github.com/o/r/issues/5/",
+        "github.com/o/r/issues/5",
+        "https://github.com:443/o/r/issues/5",
+        "http://github.com:80/o/r/issues/5",
+        "https://github.com./o/r/issues/5",
+        "https://someone@github.com/o/r/issues/5",
+        "https://github.com/%6F/r/issues/%35",
+        "https://github.com/o/r/issues/05",
+        "https://github.com/o/r/issues/5?notification_referrer_id=x#issuecomment-1",
+    ],
+)
+def test_spellings_of_one_github_item(url):
+    ref = refs.parse_ref(url)
+
+    assert (ref.slug, ref.url) == ("github:o/r#5", "https://github.com/o/r/issues/5")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/o/r/issues/\u0665",  # ARABIC-INDIC DIGIT FIVE
+        "https://github.com/o/\u212a/issues/5",  # KELVIN SIGN, lowercases to k
+        "https://github.com:8443/o/r/issues/5",
+        "https://github.com/o%2Fr/issues/5",
+        "https://github.com/o/r/issues/5/../6",
+        "https://github.com/o/r/issues/5/%2e%2E/6",
+        "https://github.com/o/../issues/5",
+        "https://github.com/o/r/ISSUES/5",
+        r"https://example.org\@github.com/o/r/issues/5",
+        "https://github.com@example.org/o/r/issues/5",
+    ],
+)
+def test_a_doubtful_spelling_is_not_a_github_item(url):
+    assert refs.parse_ref(url).provider == "web"
+
+
+def test_a_web_url_ignores_only_scheme_and_host_case_and_the_default_port():
+    ref = refs.parse_ref("HTTPS://Docs.Example.ORG:443/Design?Rev=2#S")
+
+    assert ref.url == "https://docs.example.org/Design?Rev=2#S"
+    assert ref.slug == f"web:{ref.url}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "see the design doc",
+        "github.com/o/r/issues/5",
+        "jira:ABC-12",
+        "ftp://example.org/x",
+        "https://",
+        "https://example.org/a https://example.org/b",
+        "https://example.org/a\nmore",
+        "https://example.org/a\rmore",
+        "https://example.org/a\u2028more",
+        "https://github.com/o/r/issues/5#x\u200by",
+    ],
+)
+@pytest.mark.parametrize("field", ["tracker_url", "change_urls"])
+def test_a_tool_refuses_what_is_not_one_url(server, field, value):
+    given = [value] if field == "change_urls" else value
+
+    with pytest.raises(ValueError, match="URL"):
+        _task(server, **{field: given})
+
+    assert server.task_list() == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "see the design doc",
+        "JIRA-12\nand the follow-up",
+        "https://example.org/a\nmore",
+        "https://example.org/a\rmore",
+        "https://example.org/a\u2028more",
+        "https://github.com/o/r/issues/5#x\r\ny",
+    ],
+)
+def test_free_text_is_noted_once(server, value):
+    srv = server._module
+    task = _task(server, external_uri=value)
+    project = _project(server, github_issue=value)
+
+    result = srv.migrate_external_refs()
+
+    assert {n["record"] for n in result["noted"]} == {task, project}
+    expected = f"d\n\nRelated tracker item: {value}"
+    assert server.task_get(task)["description"] == expected
+    assert server.task_get(task)["tracker_ref"] is None
+    assert srv.migrate_external_refs()["noted"] == []
+    assert server.task_get(task)["description"] == expected
+    assert server.workflow_project_get(project)["description"] == expected
 
 
 # ── all or nothing ────────────────────────────────────────────────

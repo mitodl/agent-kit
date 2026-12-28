@@ -1331,11 +1331,15 @@ def _ref_from_url(url: str, repo: str | None) -> refs.Ref:
     Refused before anything is derived from it: the slug and ``tracker_ref``
     are built from the URL and are not scanned themselves.
     """
+    url = url.strip()
     if client.guard is not None:
-        client.guard.refuse_blocked(
-            "insert_external_ref", {"url": url.strip(), "repo": repo}
+        client.guard.refuse_blocked("insert_external_ref", {"url": url, "repo": repo})
+    if not refs.is_url(url):
+        raise ValueError(
+            f"{url!r} is not a single http(s) URL, and only one can be linked. "
+            "Nothing was written."
         )
-    return refs.parse_ref(_slug_text("insert_external_ref", "url", url.strip(), repo))
+    return refs.parse_ref(_slug_text("insert_external_ref", "url", url, repo))
 
 
 def _change_refs_from_urls(urls: list[str], repo: str | None) -> list[refs.Ref]:
@@ -2399,7 +2403,8 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
 
     A task's pull request URL goes into ``change_refs``; an issue or any other
     URL becomes ``tracker_ref``. Every reference created is ``synced: false``.
-    The old fields are left as they are.
+    A value that is not one URL is added to the record's description as it is,
+    and no reference is made for it. The old fields are left as they are.
 
     One item links to at most one record. Where several name one, none of them
     is linked and they are listed under ``duplicates`` until ``keep``
@@ -2430,7 +2435,7 @@ def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
     for record, ref in pending:
         if ref.kind == "pr" and record.node_type == "Task":
             changes.append((record, ref))
-        elif ref.kind == "pr" or record.row.get("tracker_ref"):
+        elif ref.kind in ("pr", "text") or record.row.get("tracker_ref"):
             notes.append((record, ref))
         else:
             claims.setdefault(ref.slug, (ref, []))[1].append(record)

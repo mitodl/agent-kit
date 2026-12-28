@@ -652,6 +652,17 @@ When several records name one item, they are listed, none is linked and the
 command exits non-zero until `--keep <url>=<slug>` picks one for each. The
 others get the URL added to their description.
 
+A value that is not one URL (free text, or a URL followed by more) is added to
+the record's description as it is. No reference is made for it, so it is never
+a duplicate. It is listed with the noted records.
+
+The new tool parameters take only a single `http` or `https` URL. A GitHub issue
+or pull request has one reference however its URL is spelled: the case of the
+scheme and host, `www.`, a trailing dot, userinfo, a default port, leading zeros,
+a query or a fragment make no difference. A spelling that could name something
+else (another port, a non-ASCII character, an encoded `/`, a `..` segment) is a
+plain web link.
+
 It runs against a store, not through a deployment's MCP endpoint (see the
 [migration runbook](migration-runbook.md) for running it in-cluster).
 

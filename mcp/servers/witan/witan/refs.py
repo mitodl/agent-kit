@@ -6,6 +6,8 @@ Pure functions over URLs and records. The fenced writes that store an
 
 from __future__ import annotations
 
+import re
+import string
 from typing import NamedTuple
 
 from . import live_pr
@@ -18,15 +20,40 @@ class Ref(NamedTuple):
     item: str
     url: str
     kind: str
-    """``issue``, ``pr`` or ``web``."""
+    """``issue``, ``pr``, ``web``, or ``text`` for a value that is no URL.
+
+    A ``text`` reference has no slug: nothing links to it.
+    """
+
+
+_WEB_URL = re.compile(
+    r"^(?P<scheme>(?ai:https?))://(?P<authority>[^/?#]+)(?P<rest>.*)$"
+)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+
+
+def is_url(value: str) -> bool:
+    """Whether ``value`` is a single http(s) URL."""
+    return not live_pr.has_gap(value) and _WEB_URL.match(value) is not None
+
+
+def _web_url(url: str) -> str:
+    """``url`` with its scheme and host lowercased and a default port dropped."""
+    scheme, authority, rest = _WEB_URL.match(url).group("scheme", "authority", "rest")
+    scheme = scheme.lower()
+    userinfo, at, host = authority.rpartition("@")
+    # ASCII only: `str.lower` turns KELVIN SIGN into `k`, another host's name.
+    host = host.translate(_ASCII_LOWER).removesuffix(_DEFAULT_PORTS[scheme])
+    return f"{scheme}://{userinfo}{at}{host}{rest}"
 
 
 def parse_ref(url: str) -> Ref:
     """The reference ``url`` names.
 
-    A GitHub issue or pull request URL is read whatever is configured. Anything
-    else, GitHub's other pages included, is a ``web`` reference to the URL as
-    given.
+    A GitHub issue or pull request URL is read whatever is configured. Any
+    other http(s) URL, GitHub's other pages and doubtful spellings of an issue
+    included, is a ``web`` reference. Anything else is ``text``.
     """
     url = url.strip()
     if not url:
@@ -34,6 +61,9 @@ def parse_ref(url: str) -> Ref:
     if parsed := live_pr.parse(url):
         kind, canonical, item = parsed
         return Ref(f"github:{item.lower()}", "github", item, canonical, kind)
+    if not is_url(url):
+        return Ref("", "", url, url, "text")
+    url = _web_url(url)
     return Ref(f"web:{url}", "web", url, url, "web")
 
 
@@ -62,9 +92,14 @@ def carried(record: dict, ref: Ref) -> bool:
     ``external_uri`` and ``github_issue`` has to check first.
     """
     github_pr = record.get("github_pr")
-    return (
-        record.get("tracker_ref") == ref.slug
-        or ref.slug in (record.get("change_refs") or [])
-        or bool(github_pr and parse_ref(github_pr).slug == ref.slug)
-        or note_line(ref) in (record.get("description") or "").splitlines()
+    pr = live_pr.parse(github_pr) if github_pr else None
+    # Whole lines, and not `splitlines`: a free-text value can hold line breaks.
+    description = f"\n{record.get('description') or ''}\n"
+    return f"\n{note_line(ref)}\n" in description or (
+        bool(ref.slug)
+        and (
+            record.get("tracker_ref") == ref.slug
+            or ref.slug in (record.get("change_refs") or [])
+            or bool(pr and f"github:{pr[2].lower()}" == ref.slug)
+        )
     )
