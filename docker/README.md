@@ -190,13 +190,17 @@ stub in tests). See `witan_code/github_app.py`.
   stored values. The schemas are baked into the image, so rolling the image back
   plans the older schema, and omnigraph reports the types and properties only
   the newer one has as an ordinary drop. This covers every graph, code graphs
-  included. The gate refuses while the old pod still serves; fix forward rather
-  than rolling back past a schema addition. A rollback boots the older image's
-  own entrypoint and gate, so an image built before this check still deletes
-  that data: never roll back to one once a newer schema has been applied. On a
-  graph with branch views, a drop shows up only once the views are gone, like
-  any other refusal behind them. Take an entry off the list after the drop it
-  allowed has been deployed everywhere.
+  included. The gate refuses while the old pod still serves, with one
+  exception: a plan blocked by branch views lists no drops for any graph, so if
+  views are left when the gate ends (the serving pod did not answer, or a view
+  was written during the deletes) the gate passes and the boot refuses instead,
+  with the data intact and nothing serving. Fix forward rather than rolling
+  back past a schema addition. A rollback boots the older image's own entrypoint
+  and gate, so an image built before this check still deletes that data: never
+  roll back to one once a newer schema has been applied. A change omnigraph
+  refuses outright (a changed property type, a removed index) is reported as
+  that refusal, without the drops beside it. Take an entry off the list after
+  the drop it allowed has been deployed everywhere.
 - **Needs omnigraph 0.16 or later.** Before 0.16 a converged apply keeps its
   lock, which the boot does not remove. The scripts read `omnigraph version
   --json` and refuse an older CLI or one with another target protocol. They

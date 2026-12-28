@@ -88,7 +88,9 @@ older schema, and `cluster plan` calls a type or property only the newer one
 has an ordinary drop (`ok: true`, no diagnostics) that the apply carries out,
 rows included. A drop is therefore refused unless
 OMNIGRAPH_SCHEMA_DROP_ALLOWLIST names it. A rollback boots the older image's
-own entrypoint, so this protects a rollback only to an image that has it.
+own entrypoint, so this protects a rollback only to an image that has it. A
+plan blocked by branch views lists no drops for any graph, so those are refused
+by the plan made once the views are gone.
 
 BRANCH VIEWS AND SCHEMA CHANGES
 

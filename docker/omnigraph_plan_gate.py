@@ -98,7 +98,8 @@ def main(env: dict[str, str]) -> int:
     if blocked:
         log(
             f"{', '.join(blocked)} still have branch views blocking their "
-            "schema change; the next boot drops them"
+            "schema change; the next boot drops them, and refuses if the change "
+            "behind them drops a type or property that is not allow-listed"
         )
     log(f"the plan for {config_dir} can be applied")
     return 0
