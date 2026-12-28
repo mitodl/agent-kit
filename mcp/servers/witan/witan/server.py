@@ -9210,7 +9210,7 @@ def task_list(
         # `updated_at` ordering, so a limit there keeps this repo's tasks
         # first, which is the useful half of that read.
         rows = rows[:limit]
-    return [_with_lease_flag(r) for r in rows]
+    return [_with_lease_flag(r) for r in refs.attach(client.read, "Task", rows)]
 
 
 def _search_task_bm25(params: dict, name: str = "search_tasks") -> list[dict]:
