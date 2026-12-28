@@ -77,6 +77,7 @@ from witan_core.github_app import (
     from_env,
     installation_token,
     quoted_body,
+    safe_url,
     transport_error,
 )
 from witan_core.observability import get_logger
@@ -137,10 +138,16 @@ def api_repo_host(api_url: str) -> str:
     (``https://ghe.example/api/v3``) serves its own host. Used to refuse a repo
     URI whose host this API cannot speak for — see :func:`repo_owner_name`.
     """
+    invalid = f"{API_URL_ENV_VAR} is not a valid URL"
     try:
-        netloc = urlsplit(api_url.strip()).netloc.lower()
+        split = urlsplit(api_url.strip())
     except ValueError:
-        raise GitHubAppError(f"{API_URL_ENV_VAR} is not a valid URL") from None
+        raise GitHubAppError(invalid) from None
+    # A `/` in a password cuts the userinfo short, leaving part of it as the host.
+    if "@" in split.path + split.query + split.fragment:
+        raise GitHubAppError(invalid)
+    # Without userinfo: this is compared to repo hosts and quoted in errors.
+    netloc = split.netloc.rpartition("@")[2].lower()
     return netloc.removeprefix("api.") if netloc == "api.github.com" else netloc
 
 
@@ -164,18 +171,27 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
     elsewhere"; it is a question this API cannot answer, and an unanswered
     question must fail closed.
     """
-    split = urlsplit(repo.strip())
+    expected_host = api_repo_host(api_url)
+    expected = f"expected a canonical URI like https://{expected_host}/owner/name."
+    # A canonical URI has no `@`, so one that does is not quoted back.
+    if "@" in repo:
+        raise GitHubAppError(
+            "Cannot read an owner and repository name out of a URI with `@` in "
+            f"it (not shown, it may carry a credential); {expected}"
+        )
+    shown = "a URI (not shown)" if "?" in repo or "#" in repo else repr(repo)
+    unreadable = f"Cannot read an owner and repository name out of {shown}; {expected}"
+    try:
+        split = urlsplit(repo.strip())
+    except ValueError:
+        raise GitHubAppError(unreadable) from None
     path = split.path.removesuffix(".git")
     parts = [component for component in path.split("/") if component]
-    expected_host = api_repo_host(api_url)
     if split.scheme != "https" or len(parts) != 2:  # owner and name
-        raise GitHubAppError(
-            f"Cannot read an owner and repository name out of {repo!r}; "
-            f"expected a canonical URI like https://{expected_host}/owner/name."
-        )
+        raise GitHubAppError(unreadable)
     if split.netloc.lower() != expected_host:
         raise GitHubAppError(
-            f"Refusing to check {repo!r} against {api_url}: that API answers "
+            f"Refusing to check {shown} against {safe_url(api_url)}: that API answers "
             f"for {expected_host!r}, so it would report some other "
             f"repository's visibility while the clone used this URI. Point "
             f"{API_URL_ENV_VAR} at the API for {split.netloc!r} if that is "
@@ -231,10 +247,13 @@ def repo_is_private(
 
     try:
         private = response.json()["private"]
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError):
+        # Not chained: a decoding error holds the body.
+        private = None
+    if private is None:
         raise GitHubAppError(
             f"GitHub returned no `private` field describing {owner}/{name}"
-        ) from exc
+        )
     if not isinstance(private, bool):
         raise GitHubAppError(
             f"GitHub returned a non-boolean `private` field for {owner}/{name}: "
