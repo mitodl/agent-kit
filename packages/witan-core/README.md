@@ -39,6 +39,8 @@ neither server pulls weight it doesn't use:
   traces; the OTel halves are imported defensively so an install without an
   exporter still works)
 - `witan-core[sentry]` → `sentry-sdk`
+- `witan-core[github-app]` → `joserfc`, `httpx2` (GitHub App JWT signing and
+  installation tokens)
 - `witan-core[lsp]` → `pygls`, `lsprotocol` (the editor language server that
   `witan lsp` and `witan-code lsp` start)
 
@@ -103,6 +105,8 @@ Later additions, past the original extraction list:
   folder to its target, runs plugin calls on one worker thread and merges their
   results; `server` adapts it to pygls on stdio (needs the `lsp` extra);
   `testing` runs it in-process against a real client for the packages' tests.
+- `github_app` — GitHub App installation tokens (needs the `github-app` extra);
+  the caller supplies the environment variable prefix that names its App.
 - `caching` — server-declared cache directives for `tools/list` and friends
   (MCP 2026-07-28, SEP-2549), so a client stops re-fetching a surface that only
   changes on deploy.

@@ -2476,6 +2476,10 @@ cli = [
     { name = "cyclopts" },
     { name = "rich" },
 ]
+github-app = [
+    { name = "httpx2" },
+    { name = "joserfc" },
+]
 lsp = [
     { name = "lsprotocol" },
     { name = "pygls" },
@@ -2503,6 +2507,7 @@ test = [
     { name = "cyclopts" },
     { name = "fastmcp" },
     { name = "httpx2" },
+    { name = "joserfc" },
     { name = "lsprotocol" },
     { name = "markdown-it-py" },
     { name = "opentelemetry-api" },
@@ -2521,7 +2526,9 @@ requires-dist = [
     { name = "cyclopts", marker = "extra == 'cli'", specifier = ">=4,<6" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4,<5" },
     { name = "fastmcp", marker = "extra == 'remote'", specifier = ">=4,<5" },
+    { name = "httpx2", marker = "extra == 'github-app'", specifier = ">=2.5" },
     { name = "httpx2", marker = "extra == 'remote'", specifier = ">=2.5" },
+    { name = "joserfc", marker = "extra == 'github-app'", specifier = ">=1.0,<2" },
     { name = "lsprotocol", marker = "extra == 'lsp'", specifier = ">=2025.0.0" },
     { name = "opentelemetry-api", marker = "extra == 'observability'", specifier = ">=1.31" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'observability'", specifier = ">=1.31" },
@@ -2531,7 +2538,7 @@ requires-dist = [
     { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=3,<4" },
     { name = "structlog", marker = "extra == 'observability'", specifier = ">=25" },
 ]
-provides-extras = ["cli", "mcp", "remote", "observability", "sentry", "lsp"]
+provides-extras = ["cli", "mcp", "remote", "observability", "sentry", "lsp", "github-app"]
 
 [package.metadata.requires-dev]
 test = [
@@ -2539,6 +2546,7 @@ test = [
     { name = "cyclopts", specifier = ">=4,<6" },
     { name = "fastmcp", specifier = ">=4,<5" },
     { name = "httpx2", specifier = ">=2.5" },
+    { name = "joserfc", specifier = ">=1.0,<2" },
     { name = "lsprotocol", specifier = ">=2025.0.0" },
     { name = "markdown-it-py", specifier = ">=3" },
     { name = "opentelemetry-api", specifier = ">=1.31" },

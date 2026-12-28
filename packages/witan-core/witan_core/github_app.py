@@ -1,0 +1,215 @@
+"""GitHub App installation tokens: the App JWT and its exchange for a token.
+
+An App authenticates with a short-lived RS256 JWT and trades it for an
+installation token that expires in an hour. Each caller has its own App, so the
+environment variables naming it take a caller-supplied prefix.
+
+Needs the ``github-app`` extra. joserfc and httpx2 are imported inside the
+functions that use them, so a caller that only reads configuration does not pay
+for either.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import httpx2
+
+__all__ = [
+    "GITHUB_API_URL",
+    "AppCredentials",
+    "GitHubAppError",
+    "api_headers",
+    "app_jwt",
+    "from_env",
+    "installation_token",
+]
+
+GITHUB_API_URL = "https://api.github.com"
+
+# GitHub rejects an App JWT whose lifetime exceeds 10 minutes. Nine leaves room
+# for the clock skew backdate below without crossing that line.
+_JWT_LIFETIME_SECONDS = 9 * 60
+# GitHub's own recommendation: backdate `iat` to tolerate a fast local clock,
+# which it would otherwise reject as issued in the future.
+_JWT_BACKDATE_SECONDS = 60
+
+_HTTP_TIMEOUT_SECONDS = 15
+_HTTP_CREATED = 201
+# Enough of an error body to identify the failure, bounded so a stray HTML
+# error page does not land in the job log in full.
+_ERROR_BODY_LIMIT = 500
+
+
+class GitHubAppError(RuntimeError):
+    """Minting an installation token, or asking GitHub about a repo, failed."""
+
+
+@dataclass(frozen=True)
+class AppCredentials:
+    """What identifies this App and proves it. ``private_key`` is PEM text."""
+
+    app_id: str
+    installation_id: str
+    private_key: str
+
+    def __repr__(self) -> str:
+        # The default dataclass repr would put the PEM in any traceback that
+        # happens to carry these — including ones this module raises itself.
+        return (
+            f"AppCredentials(app_id={self.app_id!r}, "
+            f"installation_id={self.installation_id!r}, private_key=<redacted>)"
+        )
+
+
+def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials | None:
+    """Read credentials from the environment. ``None`` when none are set.
+
+    Reads ``<prefix>_ID``, ``<prefix>_INSTALLATION_ID`` and
+    ``<prefix>_KEY_FILE`` (the path to the PEM private key).
+
+    ``None`` means "no App configured". A *partial* set raises instead: falling
+    back to no credential would fail later in a way that reads like a
+    permissions problem on GitHub's side rather than a missing setting here.
+
+    :param prefix: what the three variable names start with.
+    :param env: the environment to read; ``os.environ`` when ``None``.
+    :returns: the credentials, or ``None`` when no variable is set.
+    :rtype: AppCredentials | None
+    """
+    env = os.environ if env is None else env
+    id_var = f"{prefix}_ID"
+    installation_var = f"{prefix}_INSTALLATION_ID"
+    key_file_var = f"{prefix}_KEY_FILE"
+    env_vars = (id_var, installation_var, key_file_var)
+    present = {name: env.get(name) for name in env_vars}
+    set_names = [name for name, value in present.items() if value]
+
+    if not set_names:
+        return None
+    if len(set_names) != len(env_vars):
+        missing = ", ".join(name for name in env_vars if not present[name])
+        raise GitHubAppError(
+            f"Incomplete GitHub App configuration: {', '.join(set_names)} set "
+            f"but {missing} missing. Set all of {', '.join(env_vars)} or none "
+            "of them — a partial set would silently run unauthenticated, and "
+            "private repos would fail in a way that looks like a GitHub-side "
+            "permissions problem."
+        )
+
+    key_file = Path(present[key_file_var])  # type: ignore[arg-type]
+    try:
+        # UnicodeError alongside OSError: a PEM is ASCII, so non-UTF-8 bytes
+        # mean the mount is not the file this expects — a truncated or binary
+        # Secret. That deserves the same explicit message as an unreadable
+        # path rather than an unhandled traceback out of a CronJob.
+        private_key = key_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise GitHubAppError(
+            f"Cannot read the GitHub App private key at {key_file}: {exc}"
+        ) from exc
+    if not private_key.strip():
+        raise GitHubAppError(
+            f"The GitHub App private key at {key_file} is empty. A Vault-synced "
+            "Secret that has not been fulfilled yet looks exactly like this."
+        )
+
+    return AppCredentials(
+        app_id=present[id_var],  # type: ignore[arg-type]
+        installation_id=present[installation_var],  # type: ignore[arg-type]
+        private_key=private_key,
+    )
+
+
+def api_headers(token: str) -> dict[str, str]:
+    """Request headers for the GitHub REST API, authenticated with ``token``."""
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
+    """A short-lived RS256 JWT authenticating as the App itself.
+
+    This authenticates as the *App*, which can do almost nothing on its own —
+    its only use is exchanging itself for an installation token below.
+    """
+    from joserfc import jwt
+    from joserfc.jwk import RSAKey
+
+    issued = (int(time.time()) if now is None else now) - _JWT_BACKDATE_SECONDS
+    try:
+        key = RSAKey.import_key(credentials.private_key)
+    except Exception as exc:
+        raise GitHubAppError(
+            f"The GitHub App private key is not a usable RSA PEM: {exc}"
+        ) from exc
+
+    return jwt.encode(
+        {"alg": "RS256"},
+        {
+            "iat": issued,
+            "exp": issued + _JWT_LIFETIME_SECONDS,
+            "iss": credentials.app_id,
+        },
+        key,
+    )
+
+
+def installation_token(
+    credentials: AppCredentials,
+    *,
+    client: httpx2.Client | None = None,
+    api_url: str = GITHUB_API_URL,
+    now: int | None = None,
+) -> str:
+    """Exchange the App JWT for an installation token (valid one hour).
+
+    ``client`` takes an ``httpx2.Client`` when a caller has one to reuse or a
+    test has one to fake; otherwise one is built per call, which is what the
+    once-per-repo caller wants anyway.
+
+    A client this function created is closed before returning, and one passed
+    in is left alone — the ``owns`` convention ``witan_core.remote.oidc``
+    uses. The entrypoint mints one token per process, so nothing leaks there
+    either way, but a long-lived caller would accumulate open connections.
+    """
+    import httpx2
+
+    owns = client is None
+    http = client or httpx2.Client(timeout=_HTTP_TIMEOUT_SECONDS)
+    url = (
+        f"{api_url.rstrip('/')}/app/installations/"
+        f"{credentials.installation_id}/access_tokens"
+    )
+    try:
+        response = http.post(url, headers=api_headers(app_jwt(credentials, now=now)))
+    except httpx2.HTTPError as exc:
+        raise GitHubAppError(f"Could not reach {url}: {exc}") from exc
+    finally:
+        if owns:
+            http.close()
+
+    if response.status_code != _HTTP_CREATED:
+        raise GitHubAppError(
+            f"GitHub refused an installation token for installation "
+            f"{credentials.installation_id} (HTTP {response.status_code}): "
+            f"{response.text[:_ERROR_BODY_LIMIT]}"
+        )
+
+    try:
+        token = response.json()["token"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise GitHubAppError(
+            f"GitHub returned no token in its response to {url}"
+        ) from exc
+    if not isinstance(token, str) or not token:
+        raise GitHubAppError(f"GitHub returned an empty token in response to {url}")
+    return token
