@@ -19,8 +19,8 @@ OMNIGRAPH_BRANCH_DROP_ALLOWLIST have branch views is cleared here: the views
 are deleted through the serving pod at OMNIGRAPH_VIEW_DROP_SERVER_URL, as
 OMNIGRAPH_VIEW_DROP_ACTOR, and the plan is made again. Those are ordinary
 served writes, so the old pod keeps serving through a drop of any size and
-the boot that follows only finds views written since. A pod that never
-answers (it is down) leaves every view to the boot; once it has answered, the
+the boot that follows only finds views written since. When no
+pod answers `/healthz`, every view is left to the boot; while one does, the
 gate passes only on a plan no view blocks. The same refusal on a
 graph that is not allow-listed still fails the gate (see the entrypoint's
 ``views_to_drop``).
@@ -67,21 +67,24 @@ def drop_served_views(
 ) -> list[str]:
     """Delete ``blocked`` graphs' views through the serving pod, then re-plan.
 
-    A plan blocked by views lists no schema drops, so once the pod has
-    answered, only a plan with none left passes: a view written during the
-    deletes gets another round, and views that outlast the rounds, or a pod
-    that stops answering, fail the gate while that pod is still up.
+    A plan blocked by views lists no schema drops, so with a pod serving only
+    a plan with none left passes. A view written during the deletes gets
+    another round. Views that outlast the rounds, or a request the pod fails,
+    fail the gate while that pod is still up.
 
-    :returns: the graphs still blocked by views because the pod never
-        answered. Nothing is serving then, so the boot drops them.
+    :returns: the graphs still blocked by views because no pod could be
+        reached at the start, which leaves them to the boot.
     :raises BootRefused: on a plan refusal the drop uncovered, a blocked graph
-        that is not allow-listed and has branches, or views still left.
+        that is not allow-listed and has branches, a request the serving pod
+        failed, or views still left.
     """
     served = ServedGraphs(env["OMNIGRAPH_VIEW_DROP_SERVER_URL"], view_drop_token(env))
     droppable = branch_drop_allowlist(env, cluster_layout(config_dir)[1])
     try:
         views = views_to_drop(served, blocked, droppable)
     except ServerUnavailable as unavailable:
+        if served.serving():
+            raise
         log(f"cannot drop branch views through {served.base_url}: {unavailable}")
         return blocked
     lease = NoPeers(may_unlock=False)

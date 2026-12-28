@@ -481,6 +481,9 @@ class FakeServed:
     def __init__(self, fake: FakeOmnigraph) -> None:
         self.fake = fake
 
+    def serving(self) -> bool:
+        return self.fake.healthy or not self.fake.unavailable
+
     def branches(self, graph: str) -> list[str]:
         if self.fake.unavailable:
             raise entrypoint.ServerUnavailable("connection refused")
@@ -537,6 +540,8 @@ class FakeOmnigraph:
         # Branches whose delete is still running when SIGTERM arrives.
         self.sigterm_during: set[str] = set()
         self.unavailable = False
+        # Answers /healthz even while ``unavailable`` fails everything else.
+        self.healthy = False
         self.loopback_leaves_lock = False
         self.deleted: list[tuple[str, str]] = []
         self.apply_fails = False

@@ -191,12 +191,12 @@ stub in tests). See `witan_code/github_app.py`.
   plans the older schema, and omnigraph reports the types and properties only
   the newer one has as an ordinary drop. This covers every graph, code graphs
   included. The gate refuses while the old pod still serves. A plan blocked by
-  branch views lists no drops for any graph, so once the serving pod has
-  answered, the gate passes only when no view blocks the plan; if CI keeps
-  writing views, it fails after five rounds of deletes and the deploy has to be
-  run again. With no pod answering the boot is what refuses. Fix forward rather
-  than rolling back past a schema addition. A rollback boots the older image's own entrypoint
-  and gate, so an image built before this check still deletes that data: never
+  branch views lists no drops for any graph, so while a pod answers
+  `/healthz` the gate passes only when no view blocks the plan. It fails when
+  the pod fails a request, or when CI is still writing views after five rounds
+  of deletes, and the deploy has to be run again. When the gate can reach no
+  pod, the boot is what refuses. Fix forward rather than rolling back past a
+  schema addition. A rollback boots the older image's own entrypoint and gate, so an image built before this check still deletes that data: never
   roll back to one once a newer schema has been applied. A change omnigraph
   refuses outright (a changed property type, a removed index) is reported as
   that refusal, without the drops beside it. Take an entry off the list after
@@ -222,7 +222,7 @@ stub in tests). See `witan_code/github_app.py`.
     `OMNIGRAPH_VIEW_DROP_SERVER_URL`, the serving pod's Service URL, and needs
     no Kubernetes access. When a schema change is refused only because
     allow-listed graphs have branch views, it deletes them through that URL and
-    plans again. A pod that never answers leaves them all to the boot.
+    plans again. With no pod answering, it leaves them all to the boot.
   - [`omnigraph_maintenance.py`](./omnigraph_maintenance.py) is the nightly
     maintenance window. `optimize` and `cleanup` are refused while the server
     holds its lock, so it scales the server Deployment to 0, takes over the

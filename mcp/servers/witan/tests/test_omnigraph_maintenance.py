@@ -882,6 +882,15 @@ def test_the_gate_leaves_the_views_to_the_boot_when_the_pod_is_down(gate_views):
     assert fake.branches == {"code-a": ["act-1/feat"]}
 
 
+def test_the_gate_fails_when_a_serving_pod_cannot_list_the_views(gate_views, capsys):
+    """A 5xx from a pod that is up: a drop could be hidden, and it can stay up."""
+    fake, env = gate_views
+    fake.unavailable = fake.healthy = True
+    assert plan_gate.main(env) == 1
+    assert "connection refused" in capsys.readouterr().err
+    assert fake.branches == {"code-a": ["act-1/feat"]}
+
+
 def write_views_after_each_drop(fake, monkeypatch, *names: str) -> None:
     """CI writes the next of ``names`` as each round's deletes finish."""
     pending = list(names)
