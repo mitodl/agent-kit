@@ -6,12 +6,15 @@ per session and verified by decoding it back, so these cover the real crypto
 path without needing a real App.
 """
 
+import socket
+import ssl
 import time
 
 import httpx2
 import pytest
 from joserfc import jwt
 from joserfc.jwk import RSAKey
+from testsupport.github_app import app_env
 
 from witan_core.github_app import (
     AppCredentials,
@@ -170,24 +173,12 @@ def test_installation_token_closes_a_client_it_created(credentials, monkeypatch)
 # ── from_env ──────────────────────────────────────────────────────────────────
 
 
-def _env(tmp_path, pem, **overrides) -> dict[str, str]:
-    key_file = tmp_path / "app.pem"
-    key_file.write_text(pem)
-    env = {
-        APP_ID_ENV_VAR: "123456",
-        INSTALLATION_ID_ENV_VAR: "789",
-        KEY_FILE_ENV_VAR: str(key_file),
-    }
-    env.update(overrides)
-    return {k: v for k, v in env.items() if v is not None}
-
-
 def test_from_env_none_when_nothing_is_configured():
     assert from_env(PREFIX, {}) is None
 
 
 def test_from_env_reads_the_key_off_disk(tmp_path, pem):
-    creds = from_env(PREFIX, _env(tmp_path, pem))
+    creds = from_env(PREFIX, app_env(PREFIX, tmp_path, pem))
     assert creds is not None
     assert creds.app_id == "123456"
     assert creds.installation_id == "789"
@@ -200,12 +191,12 @@ def test_from_env_reads_the_key_off_disk(tmp_path, pem):
 def test_from_env_rejects_a_partial_configuration(tmp_path, pem, missing):
     """Half-configured must not read as unconfigured — see the module docstring."""
     with pytest.raises(GitHubAppError, match="Incomplete GitHub App configuration"):
-        from_env(PREFIX, _env(tmp_path, pem, **{missing: None}))
+        from_env(PREFIX, app_env(PREFIX, tmp_path, pem, **{missing: None}))
 
 
 def test_from_env_rejects_an_empty_key_file(tmp_path, pem):
     """What an unfulfilled Vault-synced Secret looks like."""
-    env = _env(tmp_path, pem)
+    env = app_env(PREFIX, tmp_path, pem)
     (tmp_path / "app.pem").write_text("")
     with pytest.raises(GitHubAppError, match="is empty"):
         from_env(PREFIX, env)
@@ -215,13 +206,15 @@ def test_from_env_rejects_a_missing_key_file(tmp_path, pem):
     with pytest.raises(GitHubAppError, match="Cannot read"):
         from_env(
             PREFIX,
-            _env(tmp_path, pem, **{KEY_FILE_ENV_VAR: str(tmp_path / "nope.pem")}),
+            app_env(
+                PREFIX, tmp_path, pem, **{KEY_FILE_ENV_VAR: str(tmp_path / "nope.pem")}
+            ),
         )
 
 
 def test_from_env_rejects_a_non_utf8_key_file(tmp_path, pem):
     """A truncated or binary mount, which a PEM never is — same clear error."""
-    env = _env(tmp_path, pem)
+    env = app_env(PREFIX, tmp_path, pem)
     (tmp_path / "app.pem").write_bytes(b"\xff\xfe not a pem \x00")
     with pytest.raises(GitHubAppError, match="Cannot read"):
         from_env(PREFIX, env)
@@ -261,7 +254,7 @@ def test_an_unusable_key_is_not_in_the_error(pem, kind):
 
 
 def test_a_non_utf8_key_file_is_not_in_the_error(tmp_path, pem):
-    env = _env(tmp_path, pem)
+    env = app_env(PREFIX, tmp_path, pem)
     (tmp_path / "app.pem").write_bytes(pem.encode() + b"\xff")
     with pytest.raises(GitHubAppError) as caught:
         from_env(PREFIX, env)
@@ -272,7 +265,7 @@ def test_a_non_utf8_key_file_is_not_in_the_error(tmp_path, pem):
 def test_key_text_given_as_the_path_is_not_in_the_error(tmp_path, pem, flatten):
     value = pem.replace("\n", "") if flatten else pem
     with pytest.raises(GitHubAppError, match=KEY_FILE_ENV_VAR) as caught:
-        from_env(PREFIX, _env(tmp_path, pem, **{KEY_FILE_ENV_VAR: value}))
+        from_env(PREFIX, app_env(PREFIX, tmp_path, pem, **{KEY_FILE_ENV_VAR: value}))
     _assert_no_secret(caught.value, pem, value)
 
 
@@ -309,21 +302,99 @@ def test_an_echoed_jwt_is_redacted_from_a_refusal(credentials, pem):
 @pytest.mark.parametrize("value", ["multiline", "flat"])
 def test_a_key_given_as_the_installation_id_is_not_in_the_error(tmp_path, pem, value):
     pasted = pem if value == "multiline" else pem.replace("\n", "")
-    env = _env(tmp_path, pem, **{INSTALLATION_ID_ENV_VAR: pasted})
+    env = app_env(PREFIX, tmp_path, pem, **{INSTALLATION_ID_ENV_VAR: pasted})
     with pytest.raises(GitHubAppError, match=INSTALLATION_ID_ENV_VAR) as caught:
         from_env(PREFIX, env)
     _assert_no_secret(caught.value, pem, pasted)
 
 
-def test_an_invalid_request_url_is_not_quoted(pem):
-    broken = AppCredentials(app_id="1", installation_id=pem, private_key=pem)
-    with pytest.raises(GitHubAppError, match="not valid") as caught:
-        installation_token(broken)
-    _assert_no_secret(caught.value, pem)
+@pytest.mark.parametrize(
+    "installation_id",
+    ["", "../../x", "12 ", "\u0661\u0662\u0663", "\u00b2", "PASTEDSECRET"],
+)
+def test_credentials_refuse_an_installation_id_that_is_not_ascii_digits(
+    pem, installation_id
+):
+    with pytest.raises(GitHubAppError, match="not a numeric") as caught:
+        AppCredentials(app_id="1", installation_id=installation_id, private_key=pem)
+    if installation_id.strip():
+        assert installation_id not in str(caught.value)
+
+
+_URL_SECRETS = ("s3cretuser", "s3cretpass", "s3cretpath", "s3cretquery")
+_SECRET_URL = "https://s3cretuser:s3cretpass@ghe.example:8443/s3cretpath?k=s3cretquery"
+
+
+def _assert_no_url_secret(exc: BaseException) -> None:
+    text = str(exc) + repr(exc)
+    for secret in _URL_SECRETS:
+        assert secret not in text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda request: httpx2.ConnectError(f"cannot connect to {request.url}"),
+        lambda request: httpx2.ConnectTimeout("timed out"),
+    ],
+)
+def test_a_transport_error_names_only_the_scheme_and_host(credentials, failure):
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise failure(request)
+
+    with pytest.raises(GitHubAppError, match="https://ghe.example:8443: Connect") as c:
+        installation_token(credentials, client=_client(handler), api_url=_SECRET_URL)
+    _assert_no_url_secret(c.value)
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        socket.gaierror(-2, "Name or service not known"),
+        ssl.SSLError(1, "certificate verify failed"),
+    ],
+)
+def test_a_transport_error_keeps_the_operating_system_reason(credentials, cause):
+    def handler(_: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("wrapped") from cause
+
+    with pytest.raises(GitHubAppError, match=cause.strerror):
+        installation_token(credentials, client=_client(handler))
+
+
+@pytest.mark.parametrize("body", [{}, {"token": ""}])
+def test_a_token_error_does_not_quote_the_api_url(credentials, body):
+    client = _client(lambda _: httpx2.Response(201, json=body))
+    with pytest.raises(GitHubAppError, match="https://ghe.example:8443") as caught:
+        installation_token(credentials, client=client, api_url=_SECRET_URL)
+    _assert_no_url_secret(caught.value)
+
+
+@pytest.mark.parametrize(
+    "api_url",
+    [
+        "http://[",
+        "https://s3cretuser:s3cretpass@ghe.example:port",
+        "s3cretuser:s3cretpass@ghe.example",
+        "https://s3cretuser:s3cre/tpass@ghe.example",
+    ],
+)
+def test_a_malformed_api_url_is_not_quoted(credentials, api_url):
+    with pytest.raises(GitHubAppError) as caught:
+        installation_token(credentials, api_url=api_url)
+    _assert_no_url_secret(caught.value)
+
+
+def test_a_key_that_cannot_be_encoded_is_not_chained():
+    key = "secretbody\udcff"
+    with pytest.raises(GitHubAppError, match="not a usable") as caught:
+        app_jwt(AppCredentials(app_id="1", installation_id="2", private_key=key))
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 def test_an_os_error_without_a_message_still_raises(tmp_path, pem, monkeypatch):
-    env = _env(tmp_path, pem)
+    env = app_env(PREFIX, tmp_path, pem)
 
     def fail(*args, **kwargs):
         raise OSError

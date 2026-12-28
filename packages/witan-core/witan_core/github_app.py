@@ -4,7 +4,8 @@ An App authenticates with a short-lived RS256 JWT and trades it for an
 installation token that expires in an hour. Each caller has its own App, so the
 environment variables naming it take a caller-supplied prefix.
 
-No error raised here quotes a key, JWT or token. Tracebacks through this module
+No error raised here quotes a key, JWT or token, and an API URL is shown as its
+scheme and host only. Tracebacks through this module
 still hold them in frame locals, so a caller must not render locals.
 
 Needs the ``github-app`` extra. joserfc and httpx2 are imported inside the
@@ -19,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     import httpx2
@@ -32,6 +34,7 @@ __all__ = [
     "from_env",
     "installation_token",
     "quoted_body",
+    "safe_url",
     "transport_error",
 ]
 
@@ -62,6 +65,14 @@ class AppCredentials:
     app_id: str
     installation_id: str
     private_key: str
+
+    def __post_init__(self) -> None:
+        # It goes into the request URL and into error messages, so a secret put
+        # here by mistake is refused without being quoted. `isdigit` alone also
+        # accepts other scripts' digits.
+        if not (self.installation_id.isascii() and self.installation_id.isdigit()):
+            msg = "The installation id is not a numeric installation id"
+            raise GitHubAppError(msg)
 
     def __repr__(self) -> str:
         # The default dataclass repr would put the PEM in any traceback that
@@ -132,16 +143,14 @@ def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials |
             "Secret that has not been fulfilled yet looks exactly like this."
         )
 
-    # It goes into the request URL and into error messages, so a secret put here
-    # by mistake is refused without being quoted.
-    if not present[installation_var].isdigit():  # type: ignore[union-attr]
-        raise GitHubAppError(f"{installation_var} is not a numeric installation id")
-
-    return AppCredentials(
-        app_id=present[id_var],  # type: ignore[arg-type]
-        installation_id=present[installation_var],  # type: ignore[arg-type]
-        private_key=private_key,
-    )
+    try:
+        return AppCredentials(
+            app_id=present[id_var],  # type: ignore[arg-type]
+            installation_id=present[installation_var],  # type: ignore[arg-type]
+            private_key=private_key,
+        )
+    except GitHubAppError as exc:
+        raise GitHubAppError(f"{installation_var}: {exc}") from None
 
 
 def api_headers(token: str) -> dict[str, str]:
@@ -153,6 +162,31 @@ def api_headers(token: str) -> dict[str, str]:
     }
 
 
+def safe_url(url: str) -> str:
+    """A URL fit to put in an error message: its scheme and host.
+
+    Userinfo, path and query can each hold a secret. A string that does not
+    parse into an ``http(s)`` scheme and host is not shown at all.
+
+    :param url: the URL to describe.
+    :returns: ``scheme://host[:port]``, or a placeholder.
+    :rtype: str
+    """
+    try:
+        split = urlsplit(url.strip())
+        host, port = split.hostname, split.port
+    except ValueError:
+        return "<unparsable URL>"
+    # An `@` after the host means a `/` in a password cut the userinfo short,
+    # and what parsed as the host is part of it.
+    misplaced_userinfo = "@" in split.path + split.query + split.fragment
+    if split.scheme not in ("http", "https") or not host or misplaced_userinfo:
+        return "<URL not shown>"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{split.scheme}://{host}" + (f":{port}" if port else "")
+
+
 def transport_error(url: str, exc: Exception) -> GitHubAppError:
     """The error for a request that got no response.
 
@@ -160,19 +194,25 @@ def transport_error(url: str, exc: Exception) -> GitHubAppError:
 
     :param url: what was requested.
     :param exc: what the HTTP client raised.
-    :returns: an error that does not quote the request headers.
+    :returns: the exception's class and, where there is one, the operating
+        system's reason (DNS, TLS, refused). The exception's own text is left
+        out: it can quote the URL or the request headers.
     :rtype: GitHubAppError
     """
     import httpx2
 
     if isinstance(exc, httpx2.InvalidURL):
         return GitHubAppError(
-            "The request URL is not valid. Check the API URL and installation id."
+            "The request URL is not valid. Check the API URL (InvalidURL)."
         )
-    # These two quote the header value, which is the credential.
-    quotes_headers = isinstance(exc, httpx2.LocalProtocolError | UnicodeError)
-    detail = type(exc).__name__ if quotes_headers else str(exc)
-    return GitHubAppError(f"Could not reach {url}: {detail}")
+    detail = type(exc).__name__
+    link: BaseException | None = exc
+    while link is not None:
+        if isinstance(link, OSError) and link.strerror:
+            detail = f"{detail} ({link.strerror})"
+            break
+        link = link.__cause__ or link.__context__
+    return GitHubAppError(f"Could not reach {safe_url(url)}: {detail}")
 
 
 def quoted_body(body: str, credential: str) -> str:
@@ -212,10 +252,12 @@ def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
             },
             RSAKey.import_key(credentials.private_key),
         )
-    except Exception as exc:
-        raise GitHubAppError(
-            f"The GitHub App private key is not a usable RSA PEM: {exc}"
-        ) from exc
+    except Exception as exc:  # noqa: BLE001 - raised again below
+        reason = str(exc)
+    # Raised outside the handler: an encoding error holds the key text.
+    raise GitHubAppError(
+        f"The GitHub App private key is not a usable RSA PEM: {reason}"
+    )
 
 
 def installation_token(
@@ -272,7 +314,11 @@ def installation_token(
         # Not chained: a decoding error holds the body.
         token = None
     if token is None:
-        raise GitHubAppError(f"GitHub returned no token in its response to {url}")
+        raise GitHubAppError(
+            f"GitHub returned no token in its response to {safe_url(url)}"
+        )
     if not isinstance(token, str) or not token:
-        raise GitHubAppError(f"GitHub returned an empty token in response to {url}")
+        raise GitHubAppError(
+            f"GitHub returned an empty token in response to {safe_url(url)}"
+        )
     return token
