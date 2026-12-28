@@ -26,9 +26,10 @@ finds them there, and each one ends up with its own login and flags.
 
 ## Decide what it is
 
-- A command, if people, pipelines or agents will keep using it, a repo owns it,
-  and it uses something `ol` provides (being found and run from anywhere,
-  environments, credentials).
+- A command, if the organization has a gerefa distribution such as `ol`, people,
+  pipelines or agents will keep using the tool, a repo owns it, and it uses
+  something `ol` provides (being found and run from anywhere, environments,
+  credentials).
 - A one-time script, if it is done after it has run. Keep it out of `ol`, use
   `cyclopts` with [inline dependencies](https://docs.astral.sh/uv/guides/scripts/),
   and delete it when the job is finished.
@@ -123,8 +124,9 @@ def prune_images(
         images = find_untagged_images(repository)
         if apply:
             delete_images(repository, images)
-    except subprocess.CalledProcessError as error:
-        print(f"Can't prune {repository}: {error.stderr}", file=sys.stderr)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        reason = getattr(error, "stderr", None) or error
+        print(f"Can't prune {repository}: {reason}", file=sys.stderr)
         sys.exit(COULD_NOT_RUN)
     if not apply:
         print("Preview only. Add --apply to delete.", file=sys.stderr)
@@ -159,15 +161,16 @@ def prune_images(
    module named in `run`, so moving the module fails CI.
 2. Make `ol` use your branch. It looks for a folder with the repo's exact name, so
    from a worktree with another name it would run the main checkout instead and
-   the check would mean nothing. Link the worktree under the right name, and use
-   an empty config folder so personal settings don't override it:
+   the check would mean nothing. Link the worktree under the right name:
 
    ```sh
    scratch="$(mktemp -d)"
-   mkdir "$scratch/config" "$scratch/repos"
-   ln -s "$(git rev-parse --show-toplevel)" "$scratch/repos/<repo name>"
-   export XDG_CONFIG_HOME="$scratch/config" OL_WORKSPACE_ROOT="$scratch/repos"
+   ln -s "$(git rev-parse --show-toplevel)" "$scratch/<repo name>"
+   export OL_WORKSPACE_ROOT="$scratch"
    ```
+
+   A path for the repo under `repos` in `~/.config/ol/config.toml` overrides
+   this. If there is one, tell the user instead of editing it.
 
 3. From a directory outside the repo, run `ol commands` and `ol image prune --help`.
 4. Run a `read` command, or a destructive one without `--apply`, once as it is and
