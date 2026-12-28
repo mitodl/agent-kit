@@ -27,3 +27,8 @@ cases:
     actor: act-svc-witan-probe
     action: graph_list
     expect: deny
+  # Nor does the sync: it addresses `council` by id too.
+  - id: sync-cannot-list-graphs
+    actor: act-svc-witan-sync
+    action: graph_list
+    expect: deny

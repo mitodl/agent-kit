@@ -291,3 +291,29 @@ cases:
     action: branch_claim
     target_branch: main
     expect: deny
+
+  # witan-sync is a memory-graph group; this bundle does not declare it.
+  - id: sync-cannot-read-code
+    actor: act-svc-witan-sync
+    action: read
+    branch: main
+    expect: deny
+  - id: sync-cannot-invoke-code
+    actor: act-svc-witan-sync
+    action: invoke_query
+    expect: deny
+  - id: sync-cannot-write-code-main
+    actor: act-svc-witan-sync
+    action: change
+    branch: main
+    expect: deny
+  - id: sync-cannot-write-code-wip
+    actor: act-svc-witan-sync
+    action: change
+    branch: act-alice/feature-x
+    expect: deny
+  - id: sync-cannot-schema-apply-code
+    actor: act-svc-witan-sync
+    action: schema_apply
+    target_branch: main
+    expect: deny

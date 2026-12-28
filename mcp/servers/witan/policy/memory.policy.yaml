@@ -45,6 +45,12 @@
 # NOT get, on any graph, is `branch_delete`. See code-graph.policy.yaml for the
 # much narrower grant it gets on the derived graphs.
 #
+# witan-sync (act-svc-witan-sync) is the account `witan sync` writes as (ADR
+# 0014). Not witan-admin, which can also change the schema and run maintenance,
+# and its own name keeps its writes identifiable. `change` cannot be narrowed to
+# the nodes the sync owns (finest scope is graph + branch). It has no grant on
+# any other graph.
+#
 # Group membership is templated by ol-infrastructure — see server.policy.yaml.
 version: 1
 
@@ -62,6 +68,8 @@ groups:
   # failing to start (see policy/README.md § "Group membership is rendered at
   # boot").
   witan-probe: [act-svc-witan-probe]
+  # The tracker sync. Dropped at boot, like witan-probe, where no token exists.
+  witan-sync: [act-svc-witan-sync]
 
 # Flat/single-branch, but store `main` is declared protected so schema_apply is
 # scoped to `protected` — the same uniform invariant as the code and bridge
@@ -161,3 +169,17 @@ rules:
     allow:
       actors: { group: witan-probe }
       actions: [invoke_query]
+  - id: sync-read-memory
+    allow:
+      actors: { group: witan-sync }
+      actions: [read]
+      branch_scope: any
+  - id: sync-invoke-memory
+    allow:
+      actors: { group: witan-sync }
+      actions: [invoke_query]
+  - id: sync-write-memory
+    allow:
+      actors: { group: witan-sync }
+      actions: [change]
+      branch_scope: any
