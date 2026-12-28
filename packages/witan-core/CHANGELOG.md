@@ -22,7 +22,8 @@ a MINOR bump may include breaking changes).
 
 - Errors raised by `witan_core.github_app` do not quote keys or tokens.
 - An installation id that is not ASCII digits is refused.
-- Errors show an API URL as its scheme and host only.
+- An API URL with userinfo is refused before any request is made. Errors show
+  an API URL as its scheme and host only.
 
 ## [0.64.0] - 2026-12-08
 

@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import os
 import sys
+import unicodedata
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -74,6 +75,7 @@ from witan_core.github_app import (
     GITHUB_API_URL,
     GitHubAppError,
     api_headers,
+    check_api_url,
     from_env,
     installation_token,
     quoted_body,
@@ -138,16 +140,11 @@ def api_repo_host(api_url: str) -> str:
     (``https://ghe.example/api/v3``) serves its own host. Used to refuse a repo
     URI whose host this API cannot speak for — see :func:`repo_owner_name`.
     """
-    invalid = f"{API_URL_ENV_VAR} is not a valid URL"
+    check_api_url(api_url)
     try:
-        split = urlsplit(api_url.strip())
+        netloc = urlsplit(api_url.strip()).netloc.lower()
     except ValueError:
-        raise GitHubAppError(invalid) from None
-    # A `/` in a password cuts the userinfo short, leaving part of it as the host.
-    if "@" in split.path + split.query + split.fragment:
-        raise GitHubAppError(invalid)
-    # Without userinfo: this is compared to repo hosts and quoted in errors.
-    netloc = split.netloc.rpartition("@")[2].lower()
+        raise GitHubAppError(f"{API_URL_ENV_VAR} is not a valid URL") from None
     return netloc.removeprefix("api.") if netloc == "api.github.com" else netloc
 
 
@@ -173,8 +170,9 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
     """
     expected_host = api_repo_host(api_url)
     expected = f"expected a canonical URI like https://{expected_host}/owner/name."
-    # A canonical URI has no `@`, so one that does is not quoted back.
-    if "@" in repo:
+    # A canonical URI has no `@`, so one that does is not quoted back. NFKC
+    # folds the full-width form.
+    if "@" in unicodedata.normalize("NFKC", repo):
         raise GitHubAppError(
             "Cannot read an owner and repository name out of a URI with `@` in "
             f"it (not shown, it may carry a credential); {expected}"
@@ -184,7 +182,10 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
     try:
         split = urlsplit(repo.strip())
     except ValueError:
-        raise GitHubAppError(unreadable) from None
+        raise GitHubAppError(
+            f"Cannot read an owner and repository name out of a URI (not shown); "
+            f"{expected}"
+        ) from None
     path = split.path.removesuffix(".git")
     parts = [component for component in path.split("/") if component]
     if split.scheme != "https" or len(parts) != 2:  # owner and name
@@ -299,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
         if credentials is None:
             return EXIT_NOT_CONFIGURED
         api_url = os.environ.get(API_URL_ENV_VAR) or GITHUB_API_URL
+        # Here too so that `--check`, which makes no request, refuses it.
+        check_api_url(api_url)
         if visibility_of is not None:
             token = os.environ.get(GH_TOKEN_ENV_VAR) or installation_token(
                 credentials, api_url=api_url

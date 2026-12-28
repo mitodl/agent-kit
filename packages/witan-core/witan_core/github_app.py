@@ -16,7 +16,9 @@ for either.
 from __future__ import annotations
 
 import os
+import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -31,6 +33,7 @@ __all__ = [
     "GitHubAppError",
     "api_headers",
     "app_jwt",
+    "check_api_url",
     "from_env",
     "installation_token",
     "quoted_body",
@@ -162,11 +165,29 @@ def api_headers(token: str) -> dict[str, str]:
     }
 
 
+def check_api_url(api_url: str) -> None:
+    """Refuse an API URL with userinfo, before anything is sent to it.
+
+    The HTTP client would send the userinfo as Basic auth in place of the bearer
+    token, so such a URL cannot authenticate an App. A GitHub API URL has no
+    other use for ``@``, so any one is refused, wherever it parses. NFKC folds
+    the full-width form.
+
+    :param api_url: the API base URL.
+    :raises GitHubAppError: without quoting the URL.
+    """
+    if "@" in unicodedata.normalize("NFKC", api_url):
+        raise GitHubAppError(
+            "The GitHub API URL carries userinfo (an `@`), which cannot "
+            "authenticate an App. Remove it."
+        )
+
+
 def safe_url(url: str) -> str:
     """A URL fit to put in an error message: its scheme and host.
 
-    Userinfo, path and query can each hold a secret. A string that does not
-    parse into an ``http(s)`` scheme and host is not shown at all.
+    Path and query can each hold a secret. A string with an ``@``, or that does
+    not parse into an ``http(s)`` scheme and host, is not shown at all.
 
     :param url: the URL to describe.
     :returns: ``scheme://host[:port]``, or a placeholder.
@@ -177,10 +198,7 @@ def safe_url(url: str) -> str:
         host, port = split.hostname, split.port
     except ValueError:
         return "<unparsable URL>"
-    # An `@` after the host means a `/` in a password cut the userinfo short,
-    # and what parsed as the host is part of it.
-    misplaced_userinfo = "@" in split.path + split.query + split.fragment
-    if split.scheme not in ("http", "https") or not host or misplaced_userinfo:
+    if split.scheme not in ("http", "https") or not host or "@" in url:
         return "<URL not shown>"
     if ":" in host:
         host = f"[{host}]"
@@ -195,8 +213,9 @@ def transport_error(url: str, exc: Exception) -> GitHubAppError:
     :param url: what was requested.
     :param exc: what the HTTP client raised.
     :returns: the exception's class and, where there is one, the operating
-        system's reason (DNS, TLS, refused). The exception's own text is left
-        out: it can quote the URL or the request headers.
+        system's reason (DNS, TLS, refused) or a proxy's status code. The
+        exception's own text is left out: it can quote the URL or the request
+        headers.
     :rtype: GitHubAppError
     """
     import httpx2
@@ -206,6 +225,11 @@ def transport_error(url: str, exc: Exception) -> GitHubAppError:
             "The request URL is not valid. Check the API URL (InvalidURL)."
         )
     detail = type(exc).__name__
+    # A refused CONNECT carries its status only as "407 <reason>" in the text.
+    if isinstance(exc, httpx2.ProxyError) and (
+        status := re.match(r"([1-5][0-9]{2}) ", str(exc))
+    ):
+        detail = f"{detail} (HTTP {status[1]})"
     link: BaseException | None = exc
     while link is not None:
         if isinstance(link, OSError) and link.strerror:
@@ -280,6 +304,7 @@ def installation_token(
     """
     import httpx2
 
+    check_api_url(api_url)
     owns = client is None
     http = client or httpx2.Client(timeout=_HTTP_TIMEOUT_SECONDS)
     url = (

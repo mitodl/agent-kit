@@ -257,6 +257,9 @@ def test_an_echoed_token_is_redacted_from_a_failed_lookup():
         "https://github.com/mitodl/agent-kit/x?token=s3cret",
         "https://user:s3cret/x@github.com/mitodl/agent-kit",
         "s3cret@github.com:mitodl/agent-kit.git",
+        "https://bob:s3cret\uff20github.com/o/n",
+        "bob:s3cret\uff20github.com/o/n",
+        "https://[s3cret/o/n",
     ],
 )
 def test_repo_owner_name_refuses_without_echoing_credentials(uri):
@@ -286,6 +289,23 @@ def test_repo_is_private_does_not_chain_the_response_body(body):
         repo_is_private("https://github.com/mitodl/agent-kit", "ghs_x", client=client)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
+
+
+def test_repo_is_private_refuses_api_url_userinfo_before_any_request():
+    requests = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(502, text=str(request.headers))
+
+    with pytest.raises(GitHubAppError, match="userinfo"):
+        repo_is_private(
+            "https://github.com/mitodl/agent-kit",
+            "ghs_x",
+            client=_client(handler),
+            api_url="http://bob:s3cret@api.github.com",
+        )
+    assert requests == []
 
 
 def test_repo_is_private_raises_when_github_is_unreachable():

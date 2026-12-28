@@ -5,6 +5,7 @@ process, because what gets printed depends on logging being unconfigured, as it
 is there and is not inside this test process.
 """
 
+import base64
 import json
 import os
 import subprocess
@@ -171,6 +172,25 @@ def test_a_key_given_as_the_installation_id_is_not_printed(tmp_path, pem, github
     result = _run(tmp_path, pem.encode(), host, **{INSTALLATION_ID_ENV_VAR: pem})
     _assert_clean(result, pem)
     assert INSTALLATION_ID_ENV_VAR in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args", [("--check",), (), ("--visibility", "https://github.com/o/n")]
+)
+def test_userinfo_in_the_api_url_is_refused_unquoted(tmp_path, pem, github, args):
+    host, presented = github
+    api_url = f"http://bob:s3cretpassword@{host}"
+    result = _run(
+        tmp_path,
+        pem.encode(),
+        host,
+        *args,
+        **{API_URL_ENV_VAR: api_url, GH_TOKEN_ENV_VAR: TOKEN},
+    )
+    basic = base64.b64encode(b"bob:s3cretpassword").decode()
+    _assert_clean(result, pem, "s3cretpassword", basic)
+    assert "userinfo" in result.stderr
+    assert presented == []
 
 
 def test_key_text_where_the_path_belongs_is_not_printed(tmp_path, pem, github):

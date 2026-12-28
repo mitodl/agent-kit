@@ -321,8 +321,8 @@ def test_credentials_refuse_an_installation_id_that_is_not_ascii_digits(
         assert installation_id not in str(caught.value)
 
 
-_URL_SECRETS = ("s3cretuser", "s3cretpass", "s3cretpath", "s3cretquery")
-_SECRET_URL = "https://s3cretuser:s3cretpass@ghe.example:8443/s3cretpath?k=s3cretquery"
+_URL_SECRETS = ("s3cretpath", "s3cretquery")
+_SECRET_URL = "https://ghe.example:8443/s3cretpath?k=s3cretquery"
 
 
 def _assert_no_url_secret(exc: BaseException) -> None:
@@ -382,7 +382,7 @@ def test_a_token_error_does_not_quote_the_api_url(credentials, body):
 def test_a_malformed_api_url_is_not_quoted(credentials, api_url):
     with pytest.raises(GitHubAppError) as caught:
         installation_token(credentials, api_url=api_url)
-    _assert_no_url_secret(caught.value)
+    assert "s3cre" not in str(caught.value) + repr(caught.value)
 
 
 def test_a_key_that_cannot_be_encoded_is_not_chained():
@@ -414,3 +414,45 @@ def test_an_illegal_header_error_does_not_quote_the_header(credentials, pem):
     with pytest.raises(GitHubAppError, match="LocalProtocolError") as caught:
         installation_token(credentials, client=_client(handler))
     _assert_no_secret(caught.value, pem, presented[0].removeprefix("Bearer "))
+
+
+# ── userinfo in the API URL ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "api_url",
+    [
+        "http://bob:s3cretpass@ghe.example",
+        "https://s3cretuser@ghe.example/api/v3",
+        "https://bob:s3cre/tpass@ghe.example",
+        "https://bob:s3cretpass\uff20ghe.example",
+    ],
+)
+def test_an_api_url_with_userinfo_is_refused_before_any_request(credentials, api_url):
+    requests = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(502, text=str(request.headers))
+
+    with pytest.raises(GitHubAppError, match="userinfo") as caught:
+        installation_token(credentials, client=_client(handler), api_url=api_url)
+    assert requests == []
+    assert "s3cre" not in str(caught.value) + repr(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("message", "detail"),
+    [
+        ("407 Proxy Authentication Required s3cret", r"ProxyError \(HTTP 407\)$"),
+        ("502 s3cret", r"ProxyError \(HTTP 502\)$"),
+        ("s3cret 407 refused", "ProxyError$"),
+    ],
+)
+def test_a_refused_proxy_reports_only_its_status(credentials, message, detail):
+    def handler(_: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ProxyError(message)
+
+    with pytest.raises(GitHubAppError, match=detail) as caught:
+        installation_token(credentials, client=_client(handler))
+    assert "s3cret" not in str(caught.value)
