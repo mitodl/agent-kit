@@ -347,6 +347,83 @@ def test_an_allow_listed_graph_removal_passes():
     entrypoint.check_plan(removal_plan(ok=True), frozenset({"code-bridge"}))
 
 
+def drop_plan(graph: str = "council") -> dict:
+    return {
+        "ok": True,
+        "diagnostics": [],
+        "changes": [
+            {
+                "resource": f"graph.{graph}",
+                "operation": "update",
+                "disposition": "derived",
+            },
+            {
+                "resource": f"schema.{graph}",
+                "operation": "update",
+                "disposition": "applied",
+                "migration": {
+                    "supported": True,
+                    "steps": [
+                        {
+                            "kind": "drop_property",
+                            "type_kind": "node",
+                            "type_name": "Task",
+                            "property_name": "tracker_ref",
+                        },
+                        {
+                            "kind": "drop_type",
+                            "type_kind": "node",
+                            "name": "ExternalRef",
+                        },
+                    ],
+                },
+            },
+        ],
+    }
+
+
+COUNCIL_DROPS = frozenset({"council:ExternalRef", "council:Task.tracker_ref"})
+
+
+def test_a_schema_drop_is_refused_by_name():
+    with pytest.raises(BootRefused) as refusal:
+        entrypoint.check_plan(drop_plan(), frozenset())
+    for entry in COUNCIL_DROPS:
+        assert entry in str(refusal.value)
+
+
+def test_only_the_drops_missing_from_the_allow_list_are_refused():
+    with pytest.raises(BootRefused) as refusal:
+        entrypoint.check_plan(
+            drop_plan(), frozenset(), frozenset({"council:ExternalRef"})
+        )
+    assert "['council:Task.tracker_ref']" in str(refusal.value)
+
+
+def test_an_allow_listed_schema_drop_passes():
+    entrypoint.check_plan(drop_plan(), frozenset(), COUNCIL_DROPS)
+
+
+def test_an_allow_listed_drop_on_another_graph_refuses():
+    with pytest.raises(BootRefused, match="bridge:ExternalRef"):
+        entrypoint.check_plan(drop_plan("bridge"), frozenset(), COUNCIL_DROPS)
+
+
+def test_a_drop_kind_this_does_not_know_refuses():
+    plan = drop_plan()
+    plan["changes"][1]["migration"]["steps"] = [{"kind": "drop_edge_key", "x": "y"}]
+    with pytest.raises(BootRefused, match="drop_edge_key"):
+        entrypoint.check_plan(plan, frozenset(), COUNCIL_DROPS)
+
+
+def test_a_rename_is_not_a_drop():
+    plan = drop_plan()
+    plan["changes"][1]["migration"]["steps"] = [
+        {"kind": "rename_type", "type_kind": "node", "from": "Extra", "to": "Other"}
+    ]
+    entrypoint.check_plan(plan, frozenset())
+
+
 def test_a_plan_with_errors_refuses():
     plan = {
         "ok": False,
@@ -1657,6 +1734,89 @@ def test_real_dropped_graph_is_refused_and_its_storage_kept(cluster_dir):
     )
     assert "bridge" not in graph_stores(cluster_dir)
     assert real_lock(cluster_dir)["locked"] is False
+
+
+WIDER_STUB_SCHEMA = (
+    "node Node {\n  slug: String @key\n  note: String?\n}\n"
+    "node Extra {\n  slug: String @key\n}\n"
+)
+REAL_DROPS = ("memory:Extra", "memory:Node.note")
+
+
+def _real_rows(config: Path, graph: str) -> dict[str, dict]:
+    """``graph``'s rows by slug, read directly from the local root."""
+    # `export` takes no `--as`.
+    cluster = entrypoint.Cluster(config, None, entrypoint.NoPeers(may_unlock=True))
+    exported = subprocess.run(
+        ["omnigraph", *cluster.graph_command("export", graph)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = [json.loads(line) for line in exported.stdout.splitlines()]
+    return {row["data"]["slug"]: row["data"] for row in rows}
+
+
+@pytest.fixture
+def rolled_back(cluster_dir) -> tuple[Path, dict[str, str]]:
+    """A root whose memory graph holds data only the newer schema can, with
+    the older schema back in place, as an image rollback leaves it."""
+    manifest = cluster_dir / "cluster.yaml"
+    config = yaml.safe_load(manifest.read_text())
+    config["graphs"]["memory"]["schema"] = "./schema/memory.pg"
+    manifest.write_text(yaml.safe_dump(config))
+    memory = cluster_dir / "schema" / "memory.pg"
+    memory.write_text(WIDER_STUB_SCHEMA)
+    env = real_env(cluster_dir)
+    entrypoint.converge(cluster_dir, env, entrypoint.NoPeers(may_unlock=True))
+
+    data = cluster_dir / "rows.jsonl"
+    data.write_text(
+        '{"type": "Node", "data": {"slug": "n1", "note": "kept"}}\n'
+        '{"type": "Extra", "data": {"slug": "e1"}}\n'
+    )
+    cluster = entrypoint.Cluster(
+        cluster_dir, "svc-witan-admin", entrypoint.NoPeers(may_unlock=True)
+    )
+    subprocess.run(
+        [
+            "omnigraph",
+            *cluster.graph_command("load", "memory", "--mode", "merge"),
+            "--data",
+            str(data),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    if cluster.lock()["locked"]:
+        cluster.force_unlock(cluster.lock()["lock_id"])
+    shutil.copy(cluster_dir / "schema" / "stub.pg", memory)
+    return cluster_dir, env
+
+
+@requires_persisted_locks
+def test_real_rollback_is_refused_and_the_newer_data_kept(rolled_back):
+    config, env = rolled_back
+    with pytest.raises(BootRefused) as refusal:
+        entrypoint.converge(config, env, entrypoint.NoPeers(may_unlock=True))
+    for entry in REAL_DROPS:
+        assert entry in str(refusal.value)
+
+    (config / "schema" / "memory.pg").write_text(WIDER_STUB_SCHEMA)
+    entrypoint.converge(config, env, entrypoint.NoPeers(may_unlock=True))
+    rows = _real_rows(config, "memory")
+    assert rows["n1"]["note"] == "kept"
+    assert "e1" in rows
+
+
+@requires_persisted_locks
+def test_real_allow_listed_schema_drop_is_applied(rolled_back):
+    config, env = rolled_back
+    env = {**env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST": ", ".join(REAL_DROPS)}
+    entrypoint.converge(config, env, entrypoint.NoPeers(may_unlock=True))
+    rows = _real_rows(config, "memory")
+    assert set(rows) == {"n1"}
+    assert "note" not in rows["n1"]
 
 
 def real_branch(

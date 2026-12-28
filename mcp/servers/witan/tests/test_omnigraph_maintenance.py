@@ -793,6 +793,37 @@ def test_the_gate_fails_on_a_graph_removal_that_is_not_allow_listed(gate_cli, tm
     assert fake.commands == ["plan", "plan"]
 
 
+def test_the_gate_fails_on_a_schema_drop_that_is_not_allow_listed(
+    gate_cli, tmp_path, capsys
+):
+    drop = {
+        "ok": True,
+        "diagnostics": [],
+        "changes": [
+            {
+                "resource": "schema.council",
+                "operation": "update",
+                "migration": {
+                    "supported": True,
+                    "steps": [
+                        {
+                            "kind": "drop_type",
+                            "type_kind": "node",
+                            "name": "ExternalRef",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    gate_cli(plan=drop)
+    env = {"OMNIGRAPH_CLUSTER_DIR": str(tmp_path)}
+    assert plan_gate.main(env) == 1
+    assert "council:ExternalRef" in capsys.readouterr().err
+    allowed = {**env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST": "council:ExternalRef"}
+    assert plan_gate.main(allowed) == 0
+
+
 SERVING = {"id": "01SERVE", "operation": "serve"}
 
 

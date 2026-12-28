@@ -43,10 +43,10 @@ BOOT SEQUENCE
     take the Lease                                  (else exit 1)
     wait until no other live pod matches the selector  (else exit 1)
     render policy group membership from the token map
-    plan    -> exit 1 on an outstanding deployment, on a graph removal that
-               is not allow-listed, or on any other plan error, except a
-               schema change refused only because graphs have non-main
-               branches
+    plan    -> exit 1 on an outstanding deployment, on a graph removal or a
+               schema drop that is not allow-listed, or on any other plan
+               error, except a schema change refused only because graphs
+               have non-main branches
     lock    -> serve / deployment lock: force-unlock; anything else: exit 1
     if that schema change is pending:
         serve the root on loopback, list the blocked graphs' branches
@@ -80,6 +80,15 @@ A 0.15 server that loses the S3 cluster lock's lease stops writing and exits
 with code 2 (upstream #1221). Nothing here handles that specially: the server
 is exec'd, so the code is the container's, and the restart boots through the
 Lease and the pod check above like any other.
+
+SCHEMA DROPS AND ROLLBACKS
+
+The schemas are baked into the image, so rolling the image back plans the
+older schema, and `cluster plan` calls a type or property only the newer one
+has an ordinary drop (`ok: true`, no diagnostics) that the apply carries out,
+rows included. A drop is therefore refused unless
+OMNIGRAPH_SCHEMA_DROP_ALLOWLIST names it. A rollback boots the older image's
+own entrypoint, so this protects a rollback only to an image that has it.
 
 BRANCH VIEWS AND SCHEMA CHANGES
 
@@ -185,6 +194,9 @@ SCHEMA_PREFLIGHT_FAILED = "schema_preflight_failed"
 # The code is shared by every schema preflight refusal, and the message is the
 # only thing that says which one this is.
 NON_MAIN_BRANCHES_MESSAGE = "schema apply requires a graph with only main"
+# The migration steps that delete stored values are `drop_type` and
+# `drop_property`. A kind a later release adds under this prefix is refused too.
+SCHEMA_DROP_PREFIX = "drop_"
 MAIN_BRANCH = "main"
 # The prefix of every code-graph id: witan-code's `graph_id` and the
 # ol-infrastructure stack's `code_graph_id` derive them byte for byte the same
@@ -1196,9 +1208,36 @@ def render_policy_groups(config_dir: Path, tokens_file: str | None) -> bool:
     return True
 
 
+def schema_drops(plan: dict[str, Any]) -> list[str]:
+    """The types and properties the plan's schema changes delete.
+
+    A change the plan blocked carries no migration. Its drops show up in the
+    plan made once whatever blocked it is gone.
+
+    :returns: ``<graph>:<Type>`` and ``<graph>:<Type>.<property>`` entries, as
+        OMNIGRAPH_SCHEMA_DROP_ALLOWLIST spells them.
+    """
+    return sorted(
+        f"{change['resource'].removeprefix('schema.')}:{_dropped_name(step)}"
+        for change in plan.get("changes") or []
+        if change["resource"].startswith("schema.") and "migration" in change
+        for step in change["migration"]["steps"]
+        if step["kind"].startswith(SCHEMA_DROP_PREFIX)
+    )
+
+
+def _dropped_name(step: dict[str, Any]) -> str:
+    if step["kind"] == "drop_type":
+        return step["name"]
+    if step["kind"] == "drop_property":
+        return f"{step['type_name']}.{step['property_name']}"
+    return json.dumps(step)
+
+
 def check_plan(
     plan: dict[str, Any],
     removable_graphs: frozenset[str],
+    droppable_schema: frozenset[str] = frozenset(),
     *,
     views_pending: bool = False,
 ) -> None:
@@ -1209,10 +1248,12 @@ def check_plan(
         declares a graph deletes its storage and history, and the generated
         `cluster.yaml` reaches this pod through a ConfigMap that a failed
         deploy does not roll back.
+    :param droppable_schema: the schema drops the deployment has explicitly
+        allowed, spelled as ``schema_drops`` returns them.
     :param views_pending: the plan was refused only because of branch views
         the boot will drop (``views_to_drop``), so its refusal is not one.
-    :raises BootRefused: on an outstanding deployment, a graph removal that
-        is not allow-listed, or any other plan error.
+    :raises BootRefused: on an outstanding deployment, a graph removal or a
+        schema drop that is not allow-listed, or any other plan error.
     """
     diagnostics = plan.get("diagnostics") or []
     if any(d.get("code") == OUTSTANDING_DEPLOYMENT for d in diagnostics):
@@ -1237,15 +1278,27 @@ def check_plan(
         raise BootRefused(msg)
     if removed:
         log(f"this apply deletes allow-listed graphs: {removed}")
+    drops = schema_drops(plan)
+    refused = [drop for drop in drops if drop not in droppable_schema]
+    if refused:
+        msg = (
+            f"the schema in this image no longer has {refused}, and applying it "
+            "would delete their stored values. If this is a rollback, roll "
+            "forward instead. If the removal is meant, add these exact entries "
+            "to OMNIGRAPH_SCHEMA_DROP_ALLOWLIST (comma-separated)"
+        )
+        raise BootRefused(msg)
+    if drops:
+        log(f"this apply deletes allow-listed schema: {drops}")
     if not plan.get("ok") and not views_pending:
         msg = f"`cluster plan` refused the configuration: {json.dumps(diagnostics)}"
         raise BootRefused(msg)
 
 
-def graph_list(env: dict[str, str], name: str) -> frozenset[str]:
-    """The comma-separated graph ids in the environment variable ``name``."""
+def name_list(env: dict[str, str], name: str) -> frozenset[str]:
+    """The comma-separated entries in the environment variable ``name``."""
     return frozenset(
-        graph.strip() for graph in env.get(name, "").split(",") if graph.strip()
+        entry.strip() for entry in env.get(name, "").split(",") if entry.strip()
     )
 
 
@@ -1260,7 +1313,7 @@ def branch_drop_allowlist(
         schema change it was meant to let through would stall the deploy
         again.
     """
-    allowed = graph_list(env, "OMNIGRAPH_BRANCH_DROP_ALLOWLIST")
+    allowed = name_list(env, "OMNIGRAPH_BRANCH_DROP_ALLOWLIST")
     not_code = sorted(
         graph for graph in allowed if not graph.startswith(CODE_GRAPH_PREFIX)
     )
@@ -1521,11 +1574,17 @@ def blocked_graphs(
     among those blocked; ``views_to_drop`` then refuses any blocked graph that
     is not allow-listed and has branches. Without one, the refusal stands.
     """
-    removable = graph_list(env, "OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST")
+    removable = name_list(env, "OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST")
+    droppable_schema = name_list(env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST")
     droppable = branch_drop_allowlist(env, cluster_layout(config_dir)[1])
     plan = cluster.plan()
     blocked = branch_blocked_graphs(plan)
-    check_plan(plan, removable, views_pending=not droppable.isdisjoint(blocked))
+    check_plan(
+        plan,
+        removable,
+        droppable_schema,
+        views_pending=not droppable.isdisjoint(blocked),
+    )
     return blocked
 
 
