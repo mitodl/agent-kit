@@ -1324,28 +1324,39 @@ class AlreadyLinked(ValueError, Refusal):
         )
 
 
-def _ref_from_url(url: str, repo: str | None) -> refs.Ref:
+def _ref_from_url(url: str) -> refs.Ref:
     """The reference a caller's ``url`` names, scanned as ``insert_external_ref``
     stores it.
 
     Refused before anything is derived from it: the slug and ``tracker_ref``
-    are built from the URL and are not scanned themselves.
+    are built from the URL and are not scanned themselves. Refused too when
+    scanning fails, or redacts part of what the URL names, since what is left
+    would link something else or nothing.
     """
     url = url.strip()
     if client.guard is not None:
-        client.guard.refuse_blocked("insert_external_ref", {"url": url, "repo": repo})
+        client.guard.refuse_blocked("insert_external_ref", {"url": url})
     if not refs.is_url(url):
         raise ValueError(
             f"{url!r} is not a single http(s) URL, and only one can be linked. "
             "Include the https:// prefix. Nothing was written."
         )
-    return refs.parse_ref(_slug_text("insert_external_ref", "url", url, repo))
+    stored = _slug_text("insert_external_ref", "url", url, None)
+    if not refs.is_url(stored) or (
+        (ref := refs.parse_ref(stored)).slug != refs.parse_ref(url).slug
+    ):
+        # The URL is not echoed: it is what the scanner objected to.
+        raise ValueError(
+            "The URL could not be linked: it could not be scanned, or redaction "
+            "would change what it names. Nothing was written."
+        )
+    return ref
 
 
-def _change_refs_from_urls(urls: list[str], repo: str | None) -> list[refs.Ref]:
+def _change_refs_from_urls(urls: list[str]) -> list[refs.Ref]:
     found = {}
     for url in urls:
-        ref = _ref_from_url(url, repo)
+        ref = _ref_from_url(url)
         if ref.kind == "issue":
             raise ValueError(
                 f"change_urls takes pull requests, and {ref.url} is an issue; "
@@ -6658,11 +6669,7 @@ def workflow_project_create(
         for r in _search_project_rows(title, "active")[:3]
     ]
 
-    tracker = (
-        None
-        if tracker_url is None
-        else _ref_from_url(tracker_url, repo_set[0] if repo_set else None)
-    )
+    tracker = None if tracker_url is None else _ref_from_url(tracker_url)
     insert: _Step = (
         "mutations.gq",
         "insert_workflow_project",
@@ -7076,8 +7083,7 @@ def workflow_project_update(
     current = rows[0]
     tracker, clear = None, tracker_url == ""
     if tracker_url is not None and not clear:
-        repos_now = _project_repos(current)
-        tracker = _ref_from_url(tracker_url, repos_now[0] if repos_now else None)
+        tracker = _ref_from_url(tracker_url)
         # Ahead of the edge deletes below, which commit on their own.
         _refuse_if_linked(tracker, slug)
 
@@ -8970,11 +8976,9 @@ async def task_create(
     detected_repo = _scope(repo, all_repos)
     slug = _make_slug("task", _slug_text("insert_task", "title", title, detected_repo))
     tracker = (
-        None
-        if tracker_url is None
-        else await _offload(_ref_from_url, tracker_url, detected_repo)
+        None if tracker_url is None else await _offload(_ref_from_url, tracker_url)
     )
-    changes = await _offload(_change_refs_from_urls, change_urls or [], detected_repo)
+    changes = await _offload(_change_refs_from_urls, change_urls or [])
     # Soft duplicate check (tk-phase-0-bm25-task-search-project-search).
     # Warn-only — never blocks the create — since a lexical hit is a decent
     # duplicate signal but nowhere near certain; the caller decides whether a
@@ -9709,16 +9713,14 @@ def task_update(
     if clear:
         changes["tracker_ref"] = None
     if (tracker_url is not None and not clear) or change_urls is not None:
-        # The repo picks the scan overlay the URL is judged under.
         rows = client.read("read.gq", "get_task", {"slug": slug})
         if not rows:
             return None
-        overlay_repo = repo or rows[0].get("repo")
         if tracker_url is not None and not clear:
-            tracker = _ref_from_url(tracker_url, overlay_repo)
+            tracker = _ref_from_url(tracker_url)
             changes["tracker_ref"] = tracker.slug
         if change_urls is not None:
-            change_refs = _change_refs_from_urls(change_urls, overlay_repo)
+            change_refs = _change_refs_from_urls(change_urls)
             changes["change_refs"] = [r.slug for r in change_refs] or None
     # tk-task-update-can-still-manufacture-an-unnameable--9ba86a: a lease with
     # no named holder is unrepresentable through this surface, not just

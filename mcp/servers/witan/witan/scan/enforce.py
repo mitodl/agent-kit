@@ -102,10 +102,11 @@ _FieldFindings = tuple[
 
 
 #: Writes of a node no single repo owns. A Topic is shared by every repo's
-#: memories and its name is its slug, so its scan takes the strictest policy
-#: across the base config and every ``[scan.overlay]`` (``ScanConfig.strictest``)
-#: rather than the base one a write with no ``repo`` would otherwise get.
-CROSS_REPO_QUERIES = frozenset({"insert_topic"})
+#: memories and an ExternalRef by every record naming its item, and each is
+#: keyed on the text written, so its scan takes the strictest policy across the
+#: base config and every ``[scan.overlay]`` (``ScanConfig.strictest``) rather
+#: than the base one a write with no ``repo`` would otherwise get.
+CROSS_REPO_QUERIES = frozenset({"insert_topic", "insert_external_ref"})
 
 
 #: What :meth:`WriteGuard.stored_text` returns for a value it could not scan.

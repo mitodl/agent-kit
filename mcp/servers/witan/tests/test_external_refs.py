@@ -1475,3 +1475,89 @@ def test_tracker_configs_come_from_config_toml(tmp_path, monkeypatch):
     path.write_text('[trackers.eng]\nprovider = "github"\n')
     with pytest.raises(ValueError, match=r"\[trackers.eng\]"):
         cfg_mod.load_tracker_configs()
+
+
+# ── what scanning leaves of a URL ─────────────────────────────────
+
+SECRET = "AKIAIOSFODNN7EXAMPLE"  # pragma: allowlist secret gitleaks:allow
+WARN_REPO = "https://github.com/mitodl/lax"
+
+
+def _guard(server, monkeypatch, **config):
+    from witan.scan import write_guard_from_config
+
+    guard = write_guard_from_config(cfg_mod.ScanConfig(**config))
+    monkeypatch.setattr(server._module.client, "guard", guard)
+    return guard
+
+
+def _stored(server, tmp_path) -> str:
+    out = tmp_path / "all.jsonl"
+    server._module.client.export_to(out, label="test export")
+    return out.read_text()
+
+
+def test_a_url_a_scanner_failed_on_is_not_linked(server, monkeypatch):
+    from witan.scan.models import ScannerError
+
+    guard = _guard(server, monkeypatch, on_scanner_error="warn")
+
+    def fail(*args):
+        raise ScannerError("broken", ValueError("no"))
+
+    monkeypatch.setattr(guard._registry, "scan", fail)
+
+    with pytest.raises(ValueError, match="could not be linked"):
+        _task(server, tracker_url=ISSUE)
+    assert server.task_list() == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://example.org/?key={SECRET}",
+        f"https://github.com/o/{SECRET}/issues/5",
+    ],
+    ids=["web query", "repo name"],
+)
+def test_a_url_redaction_would_change_is_not_linked(server, monkeypatch, tmp_path, url):
+    _guard(server, monkeypatch, secret_action="redact")
+
+    with pytest.raises(ValueError, match="could not be linked") as refused:
+        _task(server, tracker_url=url)
+
+    assert SECRET not in str(refused.value)
+    assert server.task_list() == []
+    assert SECRET not in _stored(server, tmp_path)
+
+
+def test_redaction_that_leaves_the_item_named_is_linked(server, monkeypatch, tmp_path):
+    _guard(server, monkeypatch, secret_action="redact")
+
+    task = _task(server, tracker_url=f"{ISSUE}?key={SECRET}")
+
+    assert server.task_get(task)["tracker_ref"] == ISSUE_SLUG
+    assert SECRET not in _stored(server, tmp_path)
+
+
+@pytest.mark.parametrize("param", ["tracker_url", "change_urls"])
+def test_a_repo_overlay_cannot_leave_a_key_the_node_redacts(
+    server, monkeypatch, tmp_path, param
+):
+    """The node is shared, so no one repo's policy decides what it holds."""
+    _guard(
+        server,
+        monkeypatch,
+        secret_action="redact",
+        overlay={WARN_REPO: {"secret_action": "warn"}},
+    )
+    url = f"https://example.org/?key={SECRET}"
+
+    with pytest.raises(ValueError, match="could not be linked"):
+        _task(
+            server,
+            repo=WARN_REPO,
+            **{param: url if param == "tracker_url" else [url]},
+        )
+
+    assert SECRET not in _stored(server, tmp_path)

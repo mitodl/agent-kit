@@ -342,6 +342,11 @@ redacts out of every Topic, including one promoted from another repo's tag,
 whose memory still keeps the tag under its own policy. The cost is that one
 repo's overlay can redact, and so merge, Topic names other repos share.
 
+An `ExternalRef`, the node behind `tracker_url` and `change_urls`, is shared and
+keyed on its URL the same way, so it takes the strictest policy too. A URL that
+cannot be scanned, or that redaction would change into a different link, is
+refused rather than stored.
+
 ## Prompt-injection screening
 
 Secret and PII scanning keeps sensitive values out of the store. Screening
