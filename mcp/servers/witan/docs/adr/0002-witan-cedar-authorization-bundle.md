@@ -109,7 +109,8 @@ token is provisioned. `act-svc-witan-sync` is the account `witan sync` writes as
 ### D3 — Server-level `graph_list` is a deploy-time bundle, structurally linted
 
 `server.policy.yaml` (`graph_list`, `applies_to: [cluster]`) grants graph
-enumeration to all four groups (`witan-admin` added 2026-08-05 — see D1).
+enumeration to `witan-users`, `witan-ci`, `witan-service` and `witan-admin`
+(added 2026-08-05 — see D1), not to `witan-probe` or `witan-sync`.
 Because the 0.8.1 offline CLI has no server-scope
 *semantic*-validation path (`policy validate`/`test` load under the per-graph
 engine), it is applied and enforced by `omnigraph-server` at boot/runtime rather

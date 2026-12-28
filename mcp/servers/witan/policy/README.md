@@ -146,7 +146,7 @@ Five distinct non-human identities, deliberately kept separate:
 | `memory.policy.yaml`     | `[memory]`        | users: read/export/invoke + change on the flat shared work graph. service: read/export + schema_apply. admin: read/export/invoke/change + schema_apply. probe: read/invoke only. sync: read/invoke/change. (no CI)  |
 | `code-graph.policy.yaml` | per-repo graph ids | users: read/export/invoke anywhere, change + `branch_create` on **unprotected** (WIP) branches only. CI: read/export/change + merge into protected `main` + WIP branch lifecycle incl. `branch_delete`. service: read/export + schema_apply. admin: read/export/invoke + schema_apply only. |
 | `bridge.policy.yaml`     | `[bridge]`        | users: read/export/invoke anywhere, change + `branch_create` on unprotected WIP views. CI: read/export/change any + WIP branch lifecycle. service: read/export + schema_apply. admin: read/export/invoke + schema_apply only. |
-| `server.policy.yaml`     | `[cluster]`       | graph_list, to all four groups. *(Not in the CI harness — see below.)*                        |
+| `server.policy.yaml`     | `[cluster]`       | graph_list, to `witan-users`, `witan-ci`, `witan-service` and `witan-admin`, not `witan-probe` or `witan-sync`. *(Not in the CI harness — see below.)*                        |
 
 ### Layer topology → graph mapping
 

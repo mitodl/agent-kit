@@ -13,7 +13,7 @@
 #
 # GROUP MEMBERSHIP IS TEMPLATED. The `act-*` ids below are illustrative. In the
 # deployed cluster, ol-infrastructure populates `witan-users` from the Keycloak
-# group/role claim (one act-<sub> per authenticated human) and the three service
+# group/role claim (one act-<sub> per authenticated human) and the service
 # accounts from Vault-provisioned tokens. Keep the group NAMES identical across
 # the bundle files — only the membership lists are templated.
 #

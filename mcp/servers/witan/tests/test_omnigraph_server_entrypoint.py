@@ -1598,10 +1598,11 @@ def test_real_first_boot_creates_the_graphs_and_leaves_no_lock(cluster_dir):
     assert real_lock(cluster_dir)["locked"] is False
 
 
-def post_status(url: str, token: str, body: dict) -> int:
+def http_status(url: str, token: str, body: dict | None = None) -> int:
+    """The status of a GET, or of a POST when there is a ``body``."""
     request = urllib.request.Request(
         url,
-        data=json.dumps(body).encode(),
+        data=None if body is None else json.dumps(body).encode(),
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -1625,6 +1626,15 @@ def test_real_server_boots_with_and_without_the_sync_token(cluster_dir, provisio
     if provisioned:
         tokens["svc-witan-sync"] = "t5"  # pragma: allowlist secret
     (cluster_dir / "tokens.json").write_text(json.dumps(tokens))
+    # The fixture leaves the server bundle out for the offline CLI's sake, and
+    # without it `graph_list` is refused to everyone.
+    manifest = cluster_dir / "cluster.yaml"
+    declared = yaml.safe_load(manifest.read_text())
+    declared["policies"]["server_rules"] = {
+        "file": "./server.policy.yaml",
+        "applies_to": ["cluster"],
+    }
+    manifest.write_text(yaml.safe_dump(declared))
     env = real_env(cluster_dir)
     lease = entrypoint.NoPeers(may_unlock=True)
     entrypoint.converge(cluster_dir, env, lease)
@@ -1637,13 +1647,18 @@ def test_real_server_boots_with_and_without_the_sync_token(cluster_dir, provisio
         read = {"query": "query all() { match { $n: Node } return { $n.slug } }"}
         write = {"query": 'query add() { insert Node { slug: "from-sync" } }'}
         token = tokens["svc-witan-sync"]
+        graph_lists = [
+            http_status(f"{served.base_url}/graphs", tokens[actor])
+            for actor in ("svc-witan-admin", "svc-witan-sync")
+        ]
         statuses = {
-            (graph, verb): post_status(
+            (graph, verb): http_status(
                 f"{served.base_url}/graphs/{graph}/{verb}", token, body
             )
             for graph in ("memory", "code-example", "bridge")
             for verb, body in (("query", read), ("mutate", write))
         }
+    assert graph_lists == [200, 403]
     assert statuses == {
         ("memory", "query"): 200,
         ("memory", "mutate"): 200,

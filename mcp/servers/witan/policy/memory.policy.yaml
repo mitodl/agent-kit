@@ -24,7 +24,7 @@
 # out-of-band CronJob authenticates as to prove `council` is actually
 # answering queries between pod restarts (ol-infrastructure
 # tk-an-authenticated-synthetic-probe-for-council-to--e89d8f). Deliberately its
-# own fourth identity rather than reusing one of the three above: svc-witan-ci
+# own identity rather than reusing another: svc-witan-ci
 # is permanently excluded from this graph by design, svc-witan-admin carries
 # `change` and `schema_apply` here (far more than a probe needs), and svc-witan
 # is the serving tier's own credential, not something a monitoring job should
