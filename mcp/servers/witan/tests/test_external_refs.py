@@ -1672,3 +1672,72 @@ def test_a_served_merge_keeps_a_node_made_meanwhile(served, monkeypatch):
     assert _decision(result, PR_SLUG)["decision"] == "added"
     nodes = client.read("read.gq", "external_refs", {"slugs": [ISSUE_SLUG, PR_SLUG]})
     assert sorted(n["slug"] for n in nodes) == sorted([ISSUE_SLUG, PR_SLUG])
+
+
+# ── a new value in an old field ───────────────────────────────────
+
+OTHER = "https://github.com/mitodl/hq/issues/9"
+
+
+def test_the_run_prompts_show_a_differing_old_value():
+    from witan.cli import run_helpers
+
+    task = {"slug": "tk-a", "tracker_url": ISSUE, "external_uri": OTHER}
+    assert f"Reference: {ISSUE} {OTHER}" in run_helpers._run_prompt(task, claimed=False)
+    same = {**task, "external_uri": "https://github.com/mitodl/HQ/issues/7"}
+    assert f"Reference: {ISSUE}\n" in run_helpers._run_prompt(same, claimed=False)
+    recorded = {**task, "external_uri": PR, "change_urls": [PR]}
+    assert f"Reference: {ISSUE}\n" in run_helpers._run_prompt(recorded, claimed=False)
+
+    project = {"slug": "wp-a", "tracker_url": ISSUE, "github_issue": OTHER}
+    prompt = run_helpers._project_run_prompt(project, [])
+    assert f"Issue:    {ISSUE} {OTHER}" in prompt
+
+
+def test_the_context_block_shows_a_differing_old_value():
+    from witan import context as ctx_module
+
+    text = ctx_module._render_context_block(
+        cache_key="old-value",
+        repo="https://github.com/test/r",
+        branch=None,
+        projects=[
+            {
+                "slug": "wp-a",
+                "title": "p",
+                "phase": "discovery",
+                "tracker_url": ISSUE,
+                "github_issue": OTHER,
+            }
+        ],
+        sessions_by_project={},
+        ready=[
+            {
+                "slug": "tk-a",
+                "title": "t",
+                "priority": "p1",
+                "tracker_url": ISSUE,
+                "external_uri": DOC,
+            }
+        ],
+        open_branch_tasks=[],
+        commented=[],
+        stale_repo_case=False,
+        debug=False,
+        held=[],
+        live={},
+    )
+
+    assert f"Issue: {ISSUE} {OTHER}" in text
+    assert f"· {ISSUE} {DOC}" in text
+
+
+def test_live_state_covers_a_differing_old_issue():
+    from witan import live_pr
+
+    other = "https://github.com/mitodl/hq/issues/9"
+    record = {"tracker_url": ISSUE, "external_uri": other}
+
+    urls = live_pr.linked_urls(record, "external_uri")
+
+    assert urls == [other, live_pr.parse(ISSUE)[1]]

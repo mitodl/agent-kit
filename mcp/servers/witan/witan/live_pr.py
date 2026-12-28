@@ -185,8 +185,8 @@ def linked_urls(record: dict, field: str) -> list[str]:
     """The GitHub URLs whose live state ``record`` should show.
 
     Its pull requests (``change_urls``, then ``field`` when that is one not
-    already listed), or failing any, the item it tracks (``tracker_url``, else
-    ``field``).
+    already listed), or failing any, the items it tracks (``field`` when it
+    names another than ``tracker_url``, then ``tracker_url``).
     """
 
     def parsed(url: object) -> tuple[str, str, str] | None:
@@ -202,8 +202,9 @@ def linked_urls(record: dict, field: str) -> list[str]:
         found[legacy[1]] = None
     if found:
         return list(found)
-    item = parsed(record.get("tracker_url")) or legacy
-    return [item[1]] if item else []
+    # `tracker_url` last: `live_pr` reports the last of them.
+    items = [legacy, parsed(record.get("tracker_url"))]
+    return list(dict.fromkeys(p[1] for p in items if p is not None))
 
 
 def annotate(record: Any, field: str) -> Any:

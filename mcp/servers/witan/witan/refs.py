@@ -130,6 +130,23 @@ def attach(
     return [with_urls({**row, **named.get(row["slug"], {})}, urls) for row in rows]
 
 
+def item_urls(record: dict, field: str) -> list[str]:
+    """What ``record`` is the work for: ``tracker_url``, then the old ``field``
+    when it names something no other reference of the record does. A value set
+    there after the migration would otherwise be hidden.
+    """
+    tracker, old = record.get("tracker_url"), record.get(field)
+    if not tracker:
+        return [old] if old else []
+
+    def names(url: str) -> str:
+        return parse_ref(url).slug or url
+
+    known = [tracker, *(record.get("change_urls") or []), record.get("github_pr")]
+    differs = old and old.strip() and names(old) not in {names(u) for u in known if u}
+    return [tracker, old] if differs else [tracker]
+
+
 def url_of(slug: str) -> str:
     """A URL for ``slug`` when its node is not at hand."""
     provider, _, item = slug.partition(":")

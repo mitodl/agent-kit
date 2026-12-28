@@ -14,7 +14,7 @@ from witan_core.client_instance import CLIENT_INSTANCE_ENV, new_client_instance
 from witan_core.observability import get_logger
 
 from .. import config as config_module
-from .. import envelope, provenance
+from .. import envelope, provenance, refs
 from .. import repo as repo_module
 from ..config import Config
 from ..harness.transport import agent_environ
@@ -343,7 +343,7 @@ def _run_prompt(
     for label, value in (
         ("Repo", t.get("repo")),
         ("Project", t.get("project_slug")),
-        ("Reference", t.get("tracker_url") or t.get("external_uri")),
+        ("Reference", " ".join(refs.item_urls(t, "external_uri"))),
         ("Changes", " ".join(t.get("change_urls") or [])),
     ):
         if value:
@@ -409,8 +409,8 @@ def _project_run_prompt(
     repos = p.get("repos") or []
     if repos:
         lines.append(f"Repos:    {', '.join(repos)}")
-    if issue := p.get("tracker_url") or p.get("github_issue"):
-        lines.append(f"Issue:    {issue}")
+    if issues := refs.item_urls(p, "github_issue"):
+        lines.append(f"Issue:    {' '.join(issues)}")
     lines += [
         "",
         "Description:",

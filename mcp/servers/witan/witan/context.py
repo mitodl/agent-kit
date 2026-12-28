@@ -882,8 +882,8 @@ def _render_context_block(
         for p in projects[:3]:
             lines.append(f"- **{p['title']}** (slug: `{p['slug']}`)")
             lines.append(f"  Phase: {p['phase']}")
-            if issue := p.get("tracker_url") or p.get("github_issue"):
-                lines.append(f"  Issue: {issue}")
+            if issues := refs.item_urls(p, "github_issue"):
+                lines.append(f"  Issue: {' '.join(issues)}")
             lines.extend(live_lines(p, "github_pr"))
             lines.extend(envelope.context_lines(p))
             lines.extend(
@@ -927,12 +927,10 @@ def _render_context_block(
             "",
         ]
         for t in ready[:5]:
-            url = (
-                t.get("tracker_url")
-                or t.get("external_uri")
-                or next(iter(t.get("change_urls") or []), None)
-            )
-            ext = f" · {url}" if url else ""
+            urls = refs.item_urls(t, "external_uri") or t.get("change_urls") or []
+            # Two only when the old field names a second item.
+            shown = urls if t.get("tracker_url") else urls[:1]
+            ext = f" · {' '.join(shown)}" if shown else ""
             lines.append(
                 f"- `[{t.get('priority', 'p2')}]` **{t['title']}**"
                 f" (slug: `{t['slug']}`){ext}"
