@@ -637,6 +637,24 @@ isn't applied yet (`migrate schema` first). No flags.
 witan migrate topics
 ```
 
+### `migrate external-refs`
+
+Carry `external_uri` and `github_issue` over to `tracker_ref` and
+`change_refs` ([ADR 0014](adr/0014-tracker-sync.md)). Nothing it creates is
+synced, the old fields are left in place, and it is safe to re-run.
+
+```bash
+witan migrate external-refs
+witan migrate external-refs --keep https://github.com/org/repo/issues/7=tk-the-work-abc123
+```
+
+When several records name one item, they are listed, none is linked and the
+command exits non-zero until `--keep <url>=<slug>` picks one for each. The
+others get the URL added to their description.
+
+It runs against a store, not through a deployment's MCP endpoint (see the
+[migration runbook](migration-runbook.md) for running it in-cluster).
+
 ### `migrate dedupe-sessions`
 
 Reconcile `WorkflowSession` nodes that a pre-upsert `workflow_session_start`

@@ -220,6 +220,7 @@ _ADMIN_ONLY = frozenset(
         "apply_schema",
         "migrate_topics",
         "migrate_repo_keys",
+        "migrate_external_refs",
         "migrate_dedupe_sessions",
         "migrate_storage_format",
         "_topic_schema_present",

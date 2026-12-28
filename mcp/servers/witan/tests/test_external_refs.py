@@ -282,10 +282,132 @@ def test_a_link_that_stops_partway_leaves_neither(server, monkeypatch, tmp_path,
     assert server.task_get(existing)["tracker_ref"] is None
 
 
+# ── migration ─────────────────────────────────────────────────────
+
+
+def test_migration_carries_each_kind_of_url(server, engineering, tmp_path):
+    srv = server._module
+    pr_task = _task(server, "pr", external_uri=PR)
+    issue_task = _task(server, "issue", external_uri=ISSUE)
+    doc_task = _task(server, "doc", external_uri=DOC)
+    plain = _task(server, "plain")
+    project = _project(server, github_issue="https://github.com/mitodl/hq/issues/8")
+    updated_at = server.task_get(issue_task)["updated_at"]
+
+    result = srv.migrate_external_refs()
+
+    assert result["records_scanned"] == 4
+    assert result["duplicates"] == [] and result["noted"] == []
+    assert server.task_get(pr_task)["change_refs"] == [PR_SLUG]
+    assert server.task_get(pr_task)["tracker_ref"] is None
+    assert server.task_get(issue_task)["tracker_ref"] == ISSUE_SLUG
+    assert server.task_get(issue_task)["external_uri"] == ISSUE
+    assert server.task_get(issue_task)["updated_at"] == updated_at
+    assert server.task_get(doc_task)["tracker_ref"] == f"web:{DOC}"
+    assert server.task_get(plain)["tracker_ref"] is None
+    assert server.workflow_project_get(project)["tracker_ref"] == "github:mitodl/hq#8"
+    nodes = _rows(srv.client, "ExternalRef", tmp_path)
+    assert len(nodes) == 4
+    # A configured repo is still not synced: backfill is a later, separate step.
+    assert {(n["synced"], n.get("tracker")) for n in nodes.values()} == {(False, None)}
+
+    before = _rows(srv.client, "Task", tmp_path)
+    again = srv.migrate_external_refs()
+    assert again["linked"] == again["changes"] == again["noted"] == []
+    assert _rows(srv.client, "Task", tmp_path) == before
+    assert _rows(srv.client, "ExternalRef", tmp_path) == nodes
+
+
+def test_migration_lists_duplicates_until_kept(server, monkeypatch, capsys):
+    from witan.cli import migrate as cli_migrate
+
+    srv = server._module
+    monkeypatch.setattr(cli_migrate, "_srv", lambda: srv)
+    project = _project(server, github_issue=ISSUE)
+    task = _task(server, external_uri=f"{ISSUE}#issuecomment-2")
+    alone = _task(server, "alone", external_uri=DOC)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli_migrate.external_refs()
+
+    assert exit_info.value.code == 1
+    out = capsys.readouterr().out
+    assert task in out and project in out
+    assert server.task_get(task)["tracker_ref"] is None
+    assert server.workflow_project_get(project)["tracker_ref"] is None
+    assert server.task_get(task)["description"] == "d"
+    assert server.task_get(alone)["tracker_ref"] == f"web:{DOC}"
+
+    cli_migrate.external_refs(keep=[f"{ISSUE}={task}"])
+
+    assert server.task_get(task)["tracker_ref"] == ISSUE_SLUG
+    loser = server.workflow_project_get(project)
+    assert loser["tracker_ref"] is None
+    assert loser["description"] == f"d\n\nRelated tracker item: {ISSUE}"
+
+    # A rerun, with or without the choice, changes nothing.
+    cli_migrate.external_refs()
+    cli_migrate.external_refs(keep=[f"{ISSUE}={task}"])
+    assert server.workflow_project_get(project)["description"] == loser["description"]
+
+
+def test_migration_does_not_take_an_item_from_its_holder(server):
+    srv = server._module
+    holder = _task(server, "holder", tracker_url=ISSUE)
+    late = _task(server, "late", external_uri=ISSUE)
+
+    [duplicate] = srv.migrate_external_refs()["duplicates"]
+    assert (duplicate["records"], duplicate["linked"]) == ([holder, late], [holder])
+
+    with pytest.raises(ValueError, match="already linked"):
+        srv.migrate_external_refs(keep={ISSUE: late})
+
+    srv.migrate_external_refs(keep={ISSUE: holder})
+    assert server.task_get(late)["description"].endswith(ISSUE)
+    assert srv.migrate_external_refs()["duplicates"] == []
+
+
+def test_a_bad_keep_writes_nothing(server):
+    srv = server._module
+    task = _task(server, external_uri=ISSUE)
+
+    with pytest.raises(ValueError, match="--keep"):
+        srv.migrate_external_refs(keep={ISSUE: "tk-nobody"})
+
+    assert server.task_get(task)["tracker_ref"] is None
+
+
+def test_migration_notes_what_no_field_can_hold(server):
+    srv = server._module
+    moved = _task(server, "moved", external_uri=ISSUE, tracker_url=DOC)
+    project = _project(server, github_issue=PR)
+
+    result = srv.migrate_external_refs()
+
+    assert {n["record"] for n in result["noted"]} == {moved, project}
+    assert server.task_get(moved)["tracker_ref"] == f"web:{DOC}"
+    assert server.workflow_project_get(project)["description"].endswith(PR)
+    assert srv.migrate_external_refs()["noted"] == []
+
+
+def test_a_migration_that_stops_is_finished_by_the_next(server, monkeypatch, tmp_path):
+    srv = server._module
+    task = _task(server, external_uri=ISSUE)
+    with monkeypatch.context() as broken:
+        _fail_the_commit(broken, srv)
+        with pytest.raises(RuntimeError, match="not found"):
+            srv.migrate_external_refs()
+    assert server.task_get(task)["tracker_ref"] is None
+    assert _rows(srv.client, "ExternalRef", tmp_path) == {}
+
+    srv.migrate_external_refs()
+    assert server.task_get(task)["tracker_ref"] == ISSUE_SLUG
+
+
 # ── upgrading a store ─────────────────────────────────────────────
 
 
-def test_upgrading_a_store_with_data(server, monkeypatch, tmp_path):
+def test_upgrading_a_store_with_data_then_migrating(server, monkeypatch, tmp_path):
     srv = server._module
     store = str(tmp_path / "old.omni")
     subprocess.run(
@@ -349,6 +471,11 @@ def test_upgrading_a_store_with_data(server, monkeypatch, tmp_path):
     assert (task["description"], task["external_uri"]) == ("kept", PR)
     assert (task["tracker_ref"], task["change_refs"]) == (None, None)
     assert [c["body"] for c in task["comments"]] == ["note"]
+
+    srv.migrate_external_refs()
+
+    assert server.task_get("tk-old")["change_urls"] == [PR]
+    assert server.workflow_project_get("wp-old")["tracker_url"] == ISSUE
 
 
 # ── pure functions ────────────────────────────────────────────────

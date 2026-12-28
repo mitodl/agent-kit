@@ -362,6 +362,14 @@ kubectl -n witan delete job $JOB
 
 **5. User verifies** through the deployment, as in step 4 of the cutover above.
 
+## External references on a deployment
+
+`witan migrate external-refs` needs a store, so for a deployed graph an
+operator runs it in-cluster, the same way as `repo-keys` above, once the
+omnigraph-server and witan images that carry the new schema are both live.
+It exits non-zero while several records name one item. Re-run it with a
+`--keep <url>=<slug>` for each one it lists.
+
 ## Fallback: no `witan` CLI, only `omnigraph`
 
 ```bash

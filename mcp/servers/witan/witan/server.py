@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, NamedTuple, TypeVar
 
 import anyio.to_thread
 from fastmcp import Context, FastMCP
@@ -2268,6 +2268,218 @@ def migrate_repo_keys() -> dict:
         counts["code_branches_migrated"] += 1
 
     return {**counts, "repos_changed": repos_changed}
+
+
+# ── External references migration (ADR 0014) ─────────────────────
+
+
+class _Record(NamedTuple):
+    node_type: Literal["Task", "WorkflowProject"]
+    slug: str
+    row: dict
+
+
+def _external_records() -> Iterator[tuple[_Record, refs.Ref]]:
+    """Each task and project with a value in ``external_uri``/``github_issue``."""
+    for node_type, query, field in (
+        ("Task", "task_external_fields", "external_uri"),
+        ("WorkflowProject", "project_external_fields", "github_issue"),
+    ):
+        for row in client.read("read.gq", query, {}):
+            if (value := (row.get(field) or "").strip()) != "":
+                yield _Record(node_type, row["slug"], row), refs.parse_ref(value)
+
+
+def _fenced_record_write(record: _Record, plan: Callable[[dict], list[_Step]]) -> None:
+    """Commit the steps ``plan`` makes from a fresh read of ``record``."""
+    query = "get_task" if record.node_type == "Task" else "get_workflow_project"
+
+    def attempt() -> None:
+        rows, read_commit = client.read_with_commit(
+            "read.gq", query, {"slug": record.slug}
+        )
+        read_commit = _fence_on(read_commit, record.slug)
+        if steps := plan(rows[0]):
+            client.change_many(steps, surface_conflict=True, if_commit=read_commit)
+
+    _retry_fenced(
+        attempt,
+        f"the migration stopped at {record.slug}: concurrent writes refused it "
+        f"{_TASK_WRITE_MAX_ATTEMPTS} times. It is safe to re-run.",
+    )
+
+
+def _migrate_link(record: _Record, ref: refs.Ref) -> None:
+    """Point ``record.tracker_ref`` at ``ref``, unless it got one meanwhile."""
+    kind = "task" if record.node_type == "Task" else "project"
+
+    def plan(current: dict) -> list[_Step]:
+        if current.get("tracker_ref"):
+            return []
+        fields: dict = {"slug": record.slug, "tracker_ref": ref.slug}
+        if kind == "task":
+            fields["change_refs"] = current.get("change_refs")
+        return [
+            (
+                "mutations.gq",
+                "migrate_task_refs"
+                if kind == "task"
+                else f"migrate_{kind}_tracker_ref",
+                fields,
+            ),
+            *_ref_steps(
+                record.slug,
+                ref,
+                [],
+                linked_ref=None,
+                trackers=[],
+                insert="migrate_external_ref",
+            ),
+        ]
+
+    _fenced_record_write(record, plan)
+
+
+def _migrate_change(record: _Record, ref: refs.Ref) -> None:
+    def plan(current: dict) -> list[_Step]:
+        have = current.get("change_refs") or []
+        if ref.slug in have:
+            return []
+        return [
+            (
+                "mutations.gq",
+                "migrate_task_refs",
+                {
+                    "slug": record.slug,
+                    "tracker_ref": current.get("tracker_ref"),
+                    "change_refs": [*have, ref.slug],
+                },
+            ),
+            *_ref_steps(
+                record.slug,
+                None,
+                [ref],
+                linked_ref=None,
+                trackers=[],
+                insert="migrate_external_ref",
+            ),
+        ]
+
+    _fenced_record_write(record, plan)
+
+
+def _migrate_note(record: _Record, ref: refs.Ref) -> None:
+    """Add the link to the record's description, where no field can hold it."""
+    query = (
+        "migrate_task_description"
+        if record.node_type == "Task"
+        else "migrate_project_description"
+    )
+
+    def plan(current: dict) -> list[_Step]:
+        if refs.carried(current, ref):
+            return []
+        description = current.get("description") or ""
+        return [
+            (
+                "mutations.gq",
+                query,
+                {
+                    "slug": record.slug,
+                    "description": f"{description}\n\n{refs.note_line(ref)}".lstrip(),
+                },
+            )
+        ]
+
+    _fenced_record_write(record, plan)
+
+
+def migrate_external_refs(keep: dict[str, str] | None = None) -> dict:
+    """Carry ``external_uri`` and ``github_issue`` over to the reference fields.
+
+    A task's pull request URL goes into ``change_refs``; an issue or any other
+    URL becomes ``tracker_ref``. Every reference created is ``synced: false``.
+    The old fields are left as they are.
+
+    One item links to at most one record. Where several name one, none of them
+    is linked and they are listed under ``duplicates`` until ``keep``
+    (``{url: record slug}``) says which gets the link; the others get the URL
+    added to their description. So do a record already linked to another item,
+    and a project whose ``github_issue`` is a pull request other than its
+    ``github_pr``.
+
+    Idempotent: a record that already carries its value (:func:`refs.carried`)
+    is skipped, so a run that stopped partway is finished by the next one.
+
+    :returns: ``records_scanned``, ``linked``, ``changes`` and ``noted`` (lists
+        of ``{"record", "url"}``) and ``duplicates`` (``{"url", "records",
+        "linked"}``).
+    :raises ValueError: when a ``keep`` entry names no such item, a record that
+        does not name it, or one other than the record already linked to it.
+    """
+    scanned = 0
+    pending: list[tuple[_Record, refs.Ref]] = []
+    for record, ref in _external_records():
+        scanned += 1
+        if not refs.carried(record.row, ref):
+            pending.append((record, ref))
+
+    changes: list[tuple[_Record, refs.Ref]] = []
+    notes: list[tuple[_Record, refs.Ref]] = []
+    claims: dict[str, tuple[refs.Ref, list[_Record]]] = {}
+    for record, ref in pending:
+        if ref.kind == "pr" and record.node_type == "Task":
+            changes.append((record, ref))
+        elif ref.kind == "pr" or record.row.get("tracker_ref"):
+            notes.append((record, ref))
+        else:
+            claims.setdefault(ref.slug, (ref, []))[1].append(record)
+
+    # Every `keep` is checked before anything is written.
+    chosen: dict[str, str] = {}
+    for url, slug in (keep or {}).items():
+        ref_slug = refs.parse_ref(url).slug
+        holders = _records_linked_to(ref_slug)
+        claimants = [r.slug for r in claims.get(ref_slug, (None, []))[1]]
+        if slug not in (holders or claimants):
+            where = (
+                f"it is already linked to {', '.join(holders)}"
+                if holders
+                else f"the records naming it are {', '.join(claimants) or 'none'}"
+            )
+            raise ValueError(f"--keep {url}={slug}: {where}")
+        chosen[ref_slug] = slug
+
+    links: list[tuple[_Record, refs.Ref]] = []
+    duplicates = []
+    for ref_slug, (ref, claimants) in claims.items():
+        holders = _records_linked_to(ref_slug)
+        names = [*holders, *(r.slug for r in claimants)]
+        kept = chosen.get(ref_slug, names[0] if len(names) == 1 else None)
+        if kept is None:
+            duplicates.append({"url": ref.url, "records": names, "linked": holders})
+            continue
+        for record in claimants:
+            (links if record.slug == kept else notes).append((record, ref))
+
+    for write, items in (
+        (_migrate_change, changes),
+        (_migrate_link, links),
+        (_migrate_note, notes),
+    ):
+        for record, ref in items:
+            write(record, ref)
+
+    def report(items: list[tuple[_Record, refs.Ref]]) -> list[dict]:
+        return [{"record": r.slug, "url": ref.url} for r, ref in items]
+
+    return {
+        "records_scanned": scanned,
+        "linked": report(links),
+        "changes": report(changes),
+        "noted": report(notes),
+        "duplicates": duplicates,
+    }
 
 
 # ── Storage-format migration ────────────────────────────────────

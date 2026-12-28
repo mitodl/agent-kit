@@ -83,6 +83,7 @@ witan — agent memory, planning, and collaboration graph.
     - [`topics`](#witan-migrate-topics)
     - [`repo-keys`](#witan-migrate-repo-keys)
     - [`dedupe-sessions`](#witan-migrate-dedupe-sessions)
+    - [`external-refs`](#witan-migrate-external-refs)
     - [`all`](#witan-migrate-all)
     - [`claim-authorship`](#witan-migrate-claim-authorship)
 - [`code`](#witan-code)
@@ -1866,6 +1867,30 @@ it's applied.
 * `--apply, --no-apply`: Write the marks instead of only reporting them. *[default: False]*
 * `--supersede STR..., --empty-supersede`: ``<duplicate-slug>=<survivor-slug>`` pairs to mark regardless of the
     automatic rule. Repeatable.
+
+### witan migrate external-refs
+
+```console
+witan migrate external-refs [OPTIONS]
+```
+
+Carry ``external_uri`` and ``github_issue`` over to external references.
+
+A task's pull request URL becomes a ``change_refs`` entry, and an issue or
+other URL becomes ``tracker_ref``. Nothing created here is synced, and the
+old fields are left in place. Safe to re-run.
+
+Exits non-zero when several records name one item: those are listed and
+none is linked until ``--keep`` says which one gets it. The others get the
+URL added to their description.
+
+Not part of ``migrate all``, which must not fail on a duplicate. Runs
+against a store, not through a deployment's MCP endpoint.
+
+**Parameters**:
+
+* `--keep STR..., --empty-keep`: ``<url>=<record-slug>``: link the item at this URL to this record.
+    Repeatable.
 
 ### witan migrate all
 

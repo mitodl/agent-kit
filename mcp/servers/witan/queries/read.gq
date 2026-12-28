@@ -1667,3 +1667,23 @@ query projects_by_tracker_ref($tracker_ref: String) {
     }
     return { $p.slug }
 }
+
+// Every record, for `witan migrate external-refs`. No `limit`: a record left
+// out would keep its old field and never be carried over.
+query task_external_fields() {
+    match {
+        $t: Task
+    }
+    return {
+        $t.slug, $t.external_uri, $t.tracker_ref, $t.change_refs, $t.description
+    }
+}
+
+query project_external_fields() {
+    match {
+        $p: WorkflowProject
+    }
+    return {
+        $p.slug, $p.github_issue, $p.github_pr, $p.tracker_ref, $p.description
+    }
+}

@@ -48,3 +48,23 @@ def tracker_for(trackers: list[TrackerConfig], ref: Ref) -> str | None:
         ),
         None,
     )
+
+
+def note_line(ref: Ref) -> str:
+    """The description line that keeps an association no field can hold."""
+    return f"Related tracker item: {ref.url}"
+
+
+def carried(record: dict, ref: Ref) -> bool:
+    """Whether ``record`` still names ``ref`` without its old-field value.
+
+    ``record`` is a task or project row. This is what the later removal of
+    ``external_uri`` and ``github_issue`` has to check first.
+    """
+    github_pr = record.get("github_pr")
+    return (
+        record.get("tracker_ref") == ref.slug
+        or ref.slug in (record.get("change_refs") or [])
+        or bool(github_pr and parse_ref(github_pr).slug == ref.slug)
+        or note_line(ref) in (record.get("description") or "").splitlines()
+    )

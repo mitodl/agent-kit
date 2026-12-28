@@ -1126,3 +1126,64 @@ query link_external_ref(
         }
         where slug = $slug
 }
+
+// ── `witan migrate external-refs` ──────────────────────────────────
+// Not in the write scanner's FIELD_MAP, like `merge_task`: they copy values
+// the graph already holds. `updated_at` is passed back unchanged, so the
+// migration neither renews a claim nor reorders a listing.
+
+query migrate_external_ref(
+    $slug: String,
+    $provider: String,
+    $item: String,
+    $url: String,
+    $tracker: String?,
+    $synced: Bool,
+    $trigger_at: DateTime?,
+    $close_handled_at: DateTime?,
+    $inbound_cursor: DateTime?,
+    $created_at: DateTime,
+    $updated_at: DateTime
+) {
+    insert ExternalRef {
+        slug: $slug,
+        provider: $provider,
+        item: $item,
+        url: $url,
+        tracker: $tracker,
+        synced: $synced,
+        trigger_at: $trigger_at,
+        close_handled_at: $close_handled_at,
+        inbound_cursor: $inbound_cursor,
+        created_at: $created_at,
+        updated_at: $updated_at
+    }
+}
+
+query migrate_task_refs(
+    $slug: String,
+    $tracker_ref: String?,
+    $change_refs: [String]?
+) {
+    update Task
+        set { tracker_ref: $tracker_ref, change_refs: $change_refs }
+        where slug = $slug
+}
+
+query migrate_task_description($slug: String, $description: String) {
+    update Task
+        set { description: $description }
+        where slug = $slug
+}
+
+query migrate_project_tracker_ref($slug: String, $tracker_ref: String?) {
+    update WorkflowProject
+        set { tracker_ref: $tracker_ref }
+        where slug = $slug
+}
+
+query migrate_project_description($slug: String, $description: String) {
+    update WorkflowProject
+        set { description: $description }
+        where slug = $slug
+}

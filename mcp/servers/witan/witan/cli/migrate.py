@@ -877,6 +877,64 @@ def dedupe_sessions(
         console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")
 
 
+@migrate_app.command(name="external-refs")
+def external_refs(*, keep: list[str] | None = None) -> None:
+    """Carry ``external_uri`` and ``github_issue`` over to external references.
+
+    A task's pull request URL becomes a ``change_refs`` entry, and an issue or
+    other URL becomes ``tracker_ref``. Nothing created here is synced, and the
+    old fields are left in place. Safe to re-run.
+
+    Exits non-zero when several records name one item: those are listed and
+    none is linked until ``--keep`` says which one gets it. The others get the
+    URL added to their description.
+
+    Not part of ``migrate all``, which must not fail on a duplicate. Runs
+    against a store, not through a deployment's MCP endpoint.
+
+    Parameters
+    ----------
+    keep:
+        ``<url>=<record-slug>``: link the item at this URL to this record.
+        Repeatable.
+    """
+    chosen: dict[str, str] = {}
+    for pair in keep or []:
+        # The last `=`: a URL may carry one in its query string, a slug never.
+        url, _, slug = pair.rpartition("=")
+        if not url.strip() or not slug.strip():
+            print_error(f"--keep expects <url>=<record-slug>, got {pair!r}")
+            raise SystemExit(1)
+        chosen[url.strip()] = slug.strip()
+
+    try:
+        result = _srv().migrate_external_refs(keep=chosen or None)
+    except (RuntimeError, ValueError) as exc:
+        print_error(exc)
+        raise SystemExit(1) from None
+
+    console.print(
+        f"Scanned {result['records_scanned']} record(s) with a URL; linked "
+        f"{len(result['linked'])}, recorded {len(result['changes'])} pull "
+        f"request(s), noted {len(result['noted'])} in a description."
+    )
+    for entry in result["noted"]:
+        console.print(f"  noted on {entry['record']}: {esc(entry['url'])}")
+
+    if not result["duplicates"]:
+        return
+    console.print(
+        "\n[yellow]Several records name these items, so none was linked.[/yellow] "
+        "Re-run with --keep <url>=<record-slug> for each:"
+    )
+    for dup in result["duplicates"]:
+        console.print(f"  {esc(dup['url'])}")
+        for record in dup["records"]:
+            held = " (already linked)" if record in dup["linked"] else ""
+            console.print(f"    {record}{held}")
+    raise SystemExit(1)
+
+
 @migrate_app.command(name="all")
 def all_() -> None:
     """Run the full bring-up: apply schema, backfill topics, fold repo keys.
