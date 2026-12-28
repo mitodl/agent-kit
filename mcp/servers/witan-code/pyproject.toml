@@ -259,18 +259,14 @@ dependencies = [
     # `witan_core.store_indexes` (added in 0.64.0, with the omnigraph 0.18.0
     # pin). The import is inside the functions, so `just check-core-floor`
     # passes on 0.63 and the commands raise ImportError.
-    "witan-core[cli,remote,observability,sentry]>=0.64,<1",
+    # ★ >=0.65: github_app.py imports `witan_core.github_app` at module scope,
+    # and its `github-app` extra is what carries joserfc for this package.
+    "witan-core[cli,remote,observability,sentry,github-app]>=0.65,<1",
     "fastmcp>=4,<5",
     "cyclopts>=4,<6",
     # [targets.<name>] override models (config.py) — also transitively pulled
     # in by fastmcp, declared explicitly since config.py imports it directly.
     "pydantic>=2,<3",
-    # RS256 signing for the GitHub App JWT the CI indexer exchanges for a
-    # clone credential (github_app.py). Reaches the environment anyway via
-    # fastmcp -> authlib -> joserfc, but that chain is nobody's contract: a
-    # fastmcp release that drops authlib would break private-repo cloning at
-    # runtime, in a CronJob, rather than at resolve time here.
-    "joserfc>=1.0,<2",
     # Keep the floor above 0.26.0: its Point.row refcount bug segfaults the
     # indexer on files past line 256 (fixed in 0.26.1 by py-tree-sitter#466).
     # tests/test_parse_large_files.py fails on a version that has it.
@@ -330,14 +326,11 @@ witan-core = { workspace = true }
 # fastmcp-tasks: the `tasks` extra. Without it CI would only ever exercise the
 # extension-absent branch, and `code_reindex`'s task declaration would go
 # untested — the failure mode there is the server refusing to start at all.
-# cryptography: test_github_app generates a throwaway RSA key so the JWT path
-# is exercised for real rather than mocked. joserfc requires it at runtime, so
-# this only makes an existing import explicit. pygls + lsprotocol: the `lsp`
+# pygls + lsprotocol: the `lsp`
 # extra, for the language-server tests.
 test = [
     "pytest>=8",
     "fastmcp-tasks>=4,<5",
-    "cryptography",
     "pygls>=3,<4",
     "lsprotocol>=2025.0.0",
 ]

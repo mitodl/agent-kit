@@ -2399,7 +2399,6 @@ dependencies = [
     { name = "agent-config-kit" },
     { name = "cyclopts" },
     { name = "fastmcp" },
-    { name = "joserfc" },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "rich" },
@@ -2412,7 +2411,7 @@ dependencies = [
     { name = "tree-sitter-sql" },
     { name = "tree-sitter-typescript" },
     { name = "tree-sitter-yaml" },
-    { name = "witan-core", extra = ["cli", "observability", "remote", "sentry"] },
+    { name = "witan-core", extra = ["cli", "github-app", "observability", "remote", "sentry"] },
 ]
 
 [package.optional-dependencies]
@@ -2425,7 +2424,6 @@ tasks = [
 
 [package.dev-dependencies]
 test = [
-    { name = "cryptography" },
     { name = "fastmcp-tasks" },
     { name = "lsprotocol" },
     { name = "pygls" },
@@ -2438,7 +2436,6 @@ requires-dist = [
     { name = "cyclopts", specifier = ">=4,<6" },
     { name = "fastmcp", specifier = ">=4,<5" },
     { name = "fastmcp-tasks", marker = "extra == 'tasks'", specifier = ">=4,<5" },
-    { name = "joserfc", specifier = ">=1.0,<2" },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "rich", specifier = ">=13" },
@@ -2451,14 +2448,13 @@ requires-dist = [
     { name = "tree-sitter-sql", specifier = ">=0.3,<0.4" },
     { name = "tree-sitter-typescript", specifier = ">=0.23,<0.24" },
     { name = "tree-sitter-yaml", specifier = ">=0.7,<0.8" },
-    { name = "witan-core", extras = ["cli", "remote", "observability", "sentry"], editable = "packages/witan-core" },
+    { name = "witan-core", extras = ["cli", "remote", "observability", "sentry", "github-app"], editable = "packages/witan-core" },
     { name = "witan-core", extras = ["lsp"], marker = "extra == 'lsp'", editable = "packages/witan-core" },
 ]
 provides-extras = ["tasks", "lsp"]
 
 [package.metadata.requires-dev]
 test = [
-    { name = "cryptography" },
     { name = "fastmcp-tasks", specifier = ">=4,<5" },
     { name = "lsprotocol", specifier = ">=2025.0.0" },
     { name = "pygls", specifier = ">=3,<4" },
@@ -2572,7 +2568,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
     { name = "tomli-w" },
-    { name = "witan-core", extra = ["cli", "observability", "remote", "sentry"] },
+    { name = "witan-core", extra = ["cli", "github-app", "observability", "remote", "sentry"] },
 ]
 
 [package.optional-dependencies]
@@ -2608,7 +2604,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=8.2.8" },
     { name = "tomli-w", specifier = ">=1,<2" },
-    { name = "witan-core", extras = ["cli", "remote", "observability", "sentry"], editable = "packages/witan-core" },
+    { name = "witan-core", extras = ["cli", "remote", "observability", "sentry", "github-app"], editable = "packages/witan-core" },
     { name = "witan-core", extras = ["lsp"], marker = "extra == 'lsp'", editable = "packages/witan-core" },
 ]
 provides-extras = ["lsp", "acp", "tui"]
