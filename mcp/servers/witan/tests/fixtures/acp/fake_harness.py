@@ -48,8 +48,10 @@ def config_options():
 
 
 def save():
-    with open(RECORD, "w", encoding="utf-8") as f:
+    # Replaced whole: a test polls this file while it is being written.
+    with open(f"{RECORD}.tmp", "w", encoding="utf-8") as f:
         json.dump(record, f)
+    os.replace(f"{RECORD}.tmp", RECORD)
 
 
 def send(message):
