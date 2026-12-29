@@ -9,6 +9,7 @@ import structlog
 
 from witan_core.observability import configure_observability
 from witan_core.observability.logging import (
+    _install_stderr_default,
     configure_logging,
     get_logger,
     reset_logging,
@@ -117,6 +118,20 @@ def test_console_tracebacks_do_not_show_frame_locals(capsys, configured):
     assert "RuntimeError: refused" in err
     assert "in fail" in err
     assert token not in err
+
+
+def test_the_unconfigured_default_does_not_depend_on_stderr(monkeypatch):
+    """It is installed at import, where stderr may be missing or replaced."""
+    for stream in (None, object()):
+        monkeypatch.setattr("sys.stderr", stream)
+        reset_logging()
+
+
+def test_the_unconfigured_default_keeps_a_renderer_already_configured():
+    theirs = structlog.dev.ConsoleRenderer(colors=False, event_key="msg")
+    structlog.configure(processors=[theirs])
+    _install_stderr_default()
+    assert structlog.get_config()["processors"] == [theirs]
 
 
 def test_console_format_is_not_json(capsys):

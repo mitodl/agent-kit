@@ -49,16 +49,14 @@ _EXCEPTION_RENDERER = structlog.processors.ExceptionRenderer(
 )
 
 
-def _console_renderer() -> structlog.dev.ConsoleRenderer:
+def _console_renderer(*, colors: bool) -> structlog.dev.ConsoleRenderer:
     """structlog's console renderer, without frame locals in its tracebacks.
 
     Its default formatter prints them when rich is installed, and they hold
     tokens and keys.
     """
     return structlog.dev.ConsoleRenderer(
-        # A detached process can have no stderr, and this runs at import.
-        colors=sys.stderr is not None and sys.stderr.isatty(),
-        exception_formatter=structlog.dev.plain_traceback,
+        colors=colors, exception_formatter=structlog.dev.plain_traceback
     )
 
 
@@ -137,15 +135,20 @@ def _install_stderr_default() -> None:
     locals out of tracebacks (:func:`_console_renderer`). This is a safety net,
     not a configuration: an unconfigured log line still renders readably, and
     :func:`configure_logging` remains the single place that decides format,
-    level and routing.
+    level and routing. A program that configured structlog before importing this
+    keeps its own renderer.
     """
-    structlog.configure(
-        processors=[
-            _console_renderer()
+    processors = structlog.get_config()["processors"]
+    if not structlog.is_configured():
+        processors = [
+            # Uncolored, so that importing this does not depend on stderr.
+            _console_renderer(colors=False)
             if isinstance(processor, structlog.dev.ConsoleRenderer)
             else processor
-            for processor in structlog.get_config()["processors"]
-        ],
+            for processor in processors
+        ]
+    structlog.configure(
+        processors=processors,
         logger_factory=structlog.PrintLoggerFactory(file=_LateBoundStderr()),
     )
 
@@ -213,7 +216,7 @@ def configure_logging(
 
     if fmt == "console":
         # ConsoleRenderer formats exc_info tuples itself.
-        renderer: Any = _console_renderer()
+        renderer: Any = _console_renderer(colors=sys.stderr.isatty())
         formatter_processors = [
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             renderer,
