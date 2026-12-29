@@ -3,6 +3,8 @@
 - A graph or GitHub token that cannot go in an HTTP header is refused with an
   error that does not quote it. Before, a token with a newline in it was quoted
   in the graph client's error.
+- Console log tracebacks do not show frame locals, which can hold a token or
+  key. JSON logs never did.
 
 ### Changed
 

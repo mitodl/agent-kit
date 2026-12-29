@@ -316,9 +316,8 @@ def main(argv: list[str] | None = None) -> int:
         # Loki alongside the indexer's other events. The `usage:` line above
         # stays a bare print on purpose — argument feedback to a human at a
         # terminal is presentation, not a service diagnostic.
-        # Never `exception` or `exc_info` here: logging is unconfigured in this
-        # entry point, and the default renderer prints frame locals, which hold
-        # the token and key.
+        # Never `exception` or `exc_info` here: the error text is safe to log,
+        # but a traceback adds the text of anything chained to it.
         logger.error("witan.code.github_app.failed", error=str(exc))
         return EXIT_ERROR
     return EXIT_OK
