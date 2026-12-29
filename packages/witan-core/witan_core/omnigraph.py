@@ -1583,15 +1583,16 @@ def _remote_token(token: str | None) -> str | None:
     """The token a remote call presents: the configured one, else the ambient
     ``OMNIGRAPH_BEARER_TOKEN``. One rule for both transports and every binary.
 
-    An unusable token raises ``RuntimeError``. A blank configured one does not
-    fall back to the ambient token, which may belong to another actor.
+    An unusable token raises ``RuntimeError``. Only ``None`` falls back to the
+    ambient token, which may belong to another actor: a blank one, such as an
+    empty entry in the actor token map, is refused.
     """
-    source = "The configured graph token"
-    if not token:
+    source = "The graph token (from the configuration or the actor token map)"
+    if token is None:
         token = os.environ.get(BEARER_TOKEN_ENV_VAR)
         source = BEARER_TOKEN_ENV_VAR
-    if not token:
-        return None
+        if not token:
+            return None
     try:
         return bearer_token(token)
     except ValueError as exc:

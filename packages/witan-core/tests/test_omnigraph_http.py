@@ -2385,7 +2385,7 @@ def test_an_unusable_token_is_refused_without_being_quoted(
 ):
     head, tail = secrets.token_hex(), secrets.token_hex()
     token = f"{head}{bad}{tail}"
-    source = "The configured graph token"
+    source = "The graph token .*"
     if ambient:
         # A real environment variable cannot hold a NUL.
         monkeypatch.setattr(os, "environ", {**os.environ, BEARER_VAR: token})
@@ -2407,10 +2407,19 @@ def test_an_unusable_token_is_refused_without_being_quoted(
     assert not _fake_http.created
 
 
-def test_a_blank_configured_token_does_not_become_the_ambient_one(monkeypatch):
+@pytest.mark.parametrize("blank", ["", " \n"])
+def test_a_blank_token_does_not_become_the_ambient_one(
+    monkeypatch, queries_dir, _fake_http, blank
+):
     monkeypatch.setenv(BEARER_VAR, "someone-elses")
-    with pytest.raises(RuntimeError, match="The configured graph token is blank"):
-        og.store_subprocess_env("http://host:8080", " \n")
+    client = _client(
+        monkeypatch, "http://host:8080", queries_dir, graph_id="council", token=blank
+    )
+    with pytest.raises(RuntimeError, match="The graph token .* is blank"):
+        client.read("read.gq", "find_memory", {"slug": "a"})
+    with pytest.raises(RuntimeError, match="The graph token .* is blank"):
+        og.store_subprocess_env("http://host:8080", blank)
+    assert not _fake_http.created
 
 
 def test_the_transport_refuses_an_unusable_token_without_quoting_it(_fake_http):

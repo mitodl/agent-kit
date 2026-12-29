@@ -8,5 +8,6 @@
 
 ### Changed
 
-- Whitespace around a graph or GitHub token is trimmed. A blank configured graph
-  token is refused, and does not fall back to `OMNIGRAPH_BEARER_TOKEN`.
+- Whitespace around a graph or GitHub token is trimmed. A blank graph token,
+  including an empty entry in the actor token map, is refused, and does not fall
+  back to `OMNIGRAPH_BEARER_TOKEN`.
