@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from witan_core.bearer import bearer_token
+
 if TYPE_CHECKING:
     import httpx2
 
@@ -157,9 +159,17 @@ def from_env(prefix: str, env: dict[str, str] | None = None) -> AppCredentials |
 
 
 def api_headers(token: str) -> dict[str, str]:
-    """Request headers for the GitHub REST API, authenticated with ``token``."""
+    """Request headers for the GitHub REST API, authenticated with ``token``.
+
+    :raises GitHubAppError: when the token cannot go in a header, without
+        quoting it.
+    """
+    try:
+        usable = bearer_token(token)
+    except ValueError as exc:
+        raise GitHubAppError(f"The GitHub token {exc}") from None
     return {
-        "Authorization": f"Bearer {token}",
+        "Authorization": f"Bearer {usable}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }

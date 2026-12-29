@@ -82,6 +82,7 @@ from urllib.request import url2pathname
 
 from witan_core import _filelock
 from witan_core import omnigraph_http as _http
+from witan_core.bearer import bearer_token
 from witan_core.graph_ids import GRAPH_ID_RE
 from witan_core.group_commit import (
     ConditionFailed,
@@ -1580,8 +1581,21 @@ def _cluster_internal_hint(server_url: str) -> str:
 
 def _remote_token(token: str | None) -> str | None:
     """The token a remote call presents: the configured one, else the ambient
-    ``OMNIGRAPH_BEARER_TOKEN``. One rule for both transports and every binary."""
-    return token or os.environ.get(BEARER_TOKEN_ENV_VAR) or None
+    ``OMNIGRAPH_BEARER_TOKEN``. One rule for both transports and every binary.
+
+    An unusable token raises ``RuntimeError``. A blank configured one does not
+    fall back to the ambient token, which may belong to another actor.
+    """
+    source = "The configured graph token"
+    if not token:
+        token = os.environ.get(BEARER_TOKEN_ENV_VAR)
+        source = BEARER_TOKEN_ENV_VAR
+    if not token:
+        return None
+    try:
+        return bearer_token(token)
+    except ValueError as exc:
+        raise RuntimeError(f"{source} {exc}") from None
 
 
 _operator_dir: Path | None = None

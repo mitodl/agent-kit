@@ -308,6 +308,19 @@ def test_repo_is_private_refuses_api_url_userinfo_before_any_request():
     assert requests == []
 
 
+def test_repo_is_private_trims_the_token():
+    presented = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        presented.append(request.headers["Authorization"])
+        return httpx2.Response(200, json={"private": True})
+
+    assert repo_is_private(
+        "https://github.com/mitodl/agent-kit", "ghs_x\n", client=_client(handler)
+    )
+    assert presented == ["Bearer ghs_x"]
+
+
 def test_repo_is_private_raises_when_github_is_unreachable():
     def handler(_: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("no route")
