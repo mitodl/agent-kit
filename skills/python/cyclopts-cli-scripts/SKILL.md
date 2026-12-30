@@ -64,7 +64,7 @@ entry to the `pyproject.toml` at the repo root:
 ```toml
 [tool.gerefa.commands."image prune"]
 run = "my_tools.cli.prune_images:app"
-help = "Delete images that no tag points at"
+help = "Delete images that nothing uses"
 effect = "destructive"
 ```
 
@@ -93,7 +93,7 @@ A new group, or a new repo for a group, needs a PR to that file.
 ## Write it
 
 ```python
-"""Delete images that no tag points at."""
+"""Delete images that nothing uses."""
 
 import json
 import subprocess
@@ -114,17 +114,18 @@ def prune_images(
     apply: Annotated[bool, cyclopts.Parameter(negative="")] = False,
     as_json: Annotated[bool, cyclopts.Parameter(name="--json", negative="")] = False,
 ) -> None:
-    """Delete a repository's images that no tag points at.
+    """Delete a repository's images that no tag, image index or deployment uses.
 
     :param repository: The image repository to clean up.
     :param apply: Delete them. Without this, only list them.
     :param as_json: Print the result as JSON.
     """
     try:
-        images = find_untagged_images(repository)
+        images = find_unused_images(repository)
         if apply:
             delete_images(repository, images)
     except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        # The helpers run programs with text=True, so this isn't bytes.
         reason = getattr(error, "stderr", None) or error
         print(f"Can't prune {repository}: {reason}", file=sys.stderr)
         sys.exit(COULD_NOT_RUN)
