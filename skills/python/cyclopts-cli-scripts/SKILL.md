@@ -152,9 +152,9 @@ def prune_images(
   `GEREFA_ENV_FROM` and `GEREFA_ENV_TO` in `pair` mode) and the endpoints in
   `GEREFA_CONTEXT`.
 - Credentials: declare them and read the variables `ol` sets. Never write a new
-  Vault or browser login. `ol` has no credentials in its registry and no login of
-  its own yet, so until it does, reuse the login the repo already has and leave
-  `credentials` out.
+  Vault or browser login. `ol status` lists the ones `ol` has, e.g. `vault`, which
+  sets `VAULT_ADDR` and `VAULT_TOKEN`. If yours isn't there, reuse the login the
+  repo already has and leave `credentials` out.
 
 ## Check it
 
