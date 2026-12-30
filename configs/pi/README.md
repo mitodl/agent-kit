@@ -6,8 +6,8 @@ so the omnigraph trackers work the same under Pi.
 
 | Extension | Pi events | Mirrors Claude hook(s) |
 |---|---|---|
-| `extensions/codegraph.ts` | `session_start`, `tool_call`/`tool_result` (`edit`/`write`), `before_agent_start`, `session_shutdown` | codegraph-session-init + codegraph-reindex + codegraph-context + codegraph-checkpoint |
-| `extensions/workflow-context.ts` | `before_agent_start`, `session_shutdown` | workflow-context-inject + workflow-session-checkpoint |
+| `extensions/codegraph.ts` | `session_start`, `tool_call`/`tool_result` (`edit`/`write`), `before_agent_start`/`agent_start`/`message_end`, `session_compact`/`session_tree`, `session_shutdown` | codegraph-session-init + codegraph-reindex + codegraph-context + codegraph-checkpoint |
+| `extensions/workflow-context.ts` | `before_agent_start`/`agent_start`/`message_end`, `session_compact`/`session_tree`, `session_shutdown` | workflow-context-inject + workflow-session-checkpoint |
 | `extensions/verify-before-claiming.ts` | `before_agent_start` | the `session_start` hook in `agent-config.toml` that injects `verify-before-claiming` |
 
 - **codegraph.ts** (owned by witan-code; see
@@ -15,9 +15,9 @@ so the omnigraph trackers work the same under Pi.
   installed by `witan-code setup --agent pi`) —
   - `session_start`: seeds/refreshes the whole repo's Layer-2 code graph in the background.
   - `tool_call`/`tool_result` (`edit`/`write`): incrementally re-indexes the edited file.
-  - `before_agent_start`: runs `witan-code inject-context --client pi-builtin`
-    (or `--client pi` when pi-mcp-adapter's `mcp` tool is registered) and
-    appends its block: whether the code graph is indexed (file count,
+  - each run: injects the output of `witan-code inject-context --client pi-builtin`
+    (or `--client pi` when pi-mcp-adapter's `mcp` tool is registered) as a
+    hidden message: whether the code graph is indexed (file count,
     last-updated) or still being built, cross-repo coverage, and how to reach
     the `code_*` tools under Pi. Pi has no `ToolSearch`. Its built-in MCP
     declares no MCP tool to the model by default; a `codemode` script calls
@@ -34,13 +34,15 @@ so the omnigraph trackers work the same under Pi.
     *is* mirrored under Pi.
 
   Requires `witan-code` on `PATH` (`witan-code setup --agent pi`, or
-  `uv tool install --editable mcp/servers/witan-code`); otherwise no-ops.
+  `uv tool install --editable mcp/servers/witan-code`), or `witan` with
+  witan-code mounted as `witan code`; otherwise no-ops.
 - **workflow-context.ts** (owned by witan; see
   [mcp/servers/witan/witan/extensions/pi/workflow-context.ts](../../mcp/servers/witan/witan/extensions/pi/workflow-context.ts),
   installed by `witan setup --agent pi`) —
-  - `before_agent_start`: appends the repo's active WorkflowProjects and ready
-    tasks to the system prompt. Requires the `omnigraph` binary and the witan
-    graph.
+  - each run: injects the repo's active WorkflowProjects and ready
+    tasks as a hidden message, with this Pi session's id and the
+    `witan session start … --session-id` command that makes the session
+    auto-close. Requires the `omnigraph` binary and the witan graph.
   - `session_shutdown`: runs `witan session-checkpoint`, whose optimize half
     (`spawn_background_optimize`) opportunistically compacts the memory graph
     store (throttled; see #124) so query latency doesn't re-bloat, and
@@ -51,26 +53,55 @@ so the omnigraph trackers work the same under Pi.
     inherited `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID` or `WITAN_SESSION_ID` from
     that child only, since each names an enclosing session or a runner's worker
     slot rather than this Pi session).
-    For the close to find the session, `workflow_session_start` must have been
-    given the same id — the `witan-workflow` and `witan-project-tracker` skills
-    tell the agent to pass `$PI_SESSION_ID`. With no handle the close no-ops.
+    For the close to find the session, its handle must be saved locally under
+    the same id: `witan session start --session-id <id>` saves it, and so does
+    a `workflow_session_start` call to a local stdio server (not to a
+    deployment). With no handle the close no-ops.
 
 Both are best-effort: any failure (missing binary, non-git dir, no data) is
 swallowed and never disrupts the session.
 
-Only the `before_agent_start` context read waits, and each command gets the
-same timeout as its matching Claude `UserPromptSubmit` hook: 15s for
-`witan-code inject-context`, 45s for `witan inject-context` (each extension's
-`INJECT_CONTEXT_TIMEOUT_MS`, pinned by the packages' `tests/test_setup.py` to
-`INJECT_CONTEXT_TIMEOUT_SECONDS` in `witan_code.setup` / `witan.setup`). The
-first prompt in a cache window pays a cold graph read that has to finish once
-to fill the cache; a shorter Pi budget kills that read and every prompt comes
-back with no block. A timeout still degrades to no context rather than a
-stalled turn. Unlike Claude, which runs matching hooks in parallel, Pi runs
-`before_agent_start` handlers one after another and `spawnSync` blocks its
-event loop, so with both extensions installed a prompt can wait up to their
-sum (60s) against Claude's 45s. Every other handler (`session_start` indexing, edit reindexing,
-`session_shutdown`) runs detached and never blocks.
+Neither extension blocks Pi's event loop or holds back the prompt. Each run
+adds an empty hidden message (`display: false`), reads with async `execFile`
+from `agent_start`, and fills the message in at its `message_end`, after Pi
+shows the prompt. The wait looks like the model thinking, as with Claude
+Code's hooks, but isn't shorter. Both reads run at once.
+
+A block is saved only when it changed since the copy already in context (and
+again after `session_compact` or `session_tree`); a block that differs only in
+its `(live, HH:MM UTC)` stamps counts as unchanged. Otherwise the message
+stays empty. Each request then carries one copy of each block: a
+`context_with_system` handler drops older copies and empty placeholders from
+what is sent (Bedrock would send an empty one as `<empty>`), not from the
+session, so old copies stay saved and compaction still summarises them. A changed
+block re-sends everything after the copy it replaces. The system prompt is left
+alone: the blocks change during a session, and a changed system prompt costs
+Pi's Claude Code providers a full uncached replay of the conversation.
+
+- `workflow-context.ts`: one `witan inject-context` per run, with the 45s
+  timeout of the Claude hook (`INJECT_CONTEXT_TIMEOUT_SECONDS` in
+  `witan.setup`). It doesn't read ahead: the CLI marks teammates' comments on
+  held tasks delivered when it renders them, so every read has to reach the
+  model. Steering and follow-up messages queued during a run don't start
+  another read.
+- `codegraph.ts`: one `inject-context` per run for the MCP client registered
+  then (15s timeout, `witan_code.setup`). With only witan-code installed, or a
+  slow code graph, a run waits for this read (behind the prompt). It runs
+  `witan code …` when no `witan-code` executable is on PATH
+  (`uv tool install --with witan-code witan-council` exposes only `witan`).
+
+Cancelling a run (Escape) kills a read still running, and its message stays
+empty, so the block already in context stays the current one. A read that
+already finished is kept. If the workflow read is killed
+after the CLI rendered a comment, that comment is marked delivered without
+being shown; it is still on the task (`task_get`). The same happens when a
+run is cancelled after its workflow read finished but before the model saw
+it (say, while the code-graph read is still running) and the next run brings
+a different block, since only the newest copy is sent. `session_shutdown` kills a
+read still running, so `pi -p` exits promptly.
+
+Behaviour tests: each package's `tests/pi/*.test.mjs`, run under Node by
+`tests/test_pi_extension.py`.
 
 `verify-before-claiming.ts` belongs to this repo, not a package: `agent-kit apply
 agent-config.toml` installs it as a plugin hook, and it appends the installed
