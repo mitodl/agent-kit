@@ -19,8 +19,9 @@ OMNIGRAPH_BRANCH_DROP_ALLOWLIST have branch views is cleared here: the views
 are deleted through the serving pod at OMNIGRAPH_VIEW_DROP_SERVER_URL, as
 OMNIGRAPH_VIEW_DROP_ACTOR, and the plan is made again. Those are ordinary
 served writes, so the old pod keeps serving through a drop of any size and
-the boot that follows only finds views written since. A pod that does not
-answer (it is down) leaves every view to the boot. The same refusal on a
+the boot that follows only finds views written since. When no
+pod answers `/healthz`, every view is left to the boot; while one does, the
+gate passes only on a plan no view blocks. The same refusal on a
 graph that is not allow-listed still fails the gate (see the entrypoint's
 ``views_to_drop``).
 
@@ -56,34 +57,50 @@ from omnigraph_server_entrypoint import (
     views_to_drop,
 )
 
+# Views written while the listed ones are deleted get another round. A round
+# after the first has only those, so it is short.
+VIEW_DROP_ROUNDS = 5
+
 
 def drop_served_views(
     cluster: Cluster, config_dir: Path, env: dict[str, str], blocked: list[str]
 ) -> list[str]:
     """Delete ``blocked`` graphs' views through the serving pod, then re-plan.
 
-    :returns: the graphs still blocked by views, written since they were
-        listed or left because the pod did not answer. The boot drops those.
-    :raises BootRefused: on a plan refusal the drop uncovered, or a blocked
-        graph that is not allow-listed and has branches.
+    A plan blocked by views lists no schema drops, so with a pod serving only
+    a plan with none left passes. A view written during the deletes gets
+    another round. Views that outlast the rounds, or a request the pod fails,
+    fail the gate while that pod is still up.
+
+    :returns: the graphs still blocked by views because no pod could be
+        reached at the start, which leaves them to the boot.
+    :raises BootRefused: on a plan refusal the drop uncovered, a blocked graph
+        that is not allow-listed and has branches, a request the serving pod
+        failed, or views still left.
     """
     served = ServedGraphs(env["OMNIGRAPH_VIEW_DROP_SERVER_URL"], view_drop_token(env))
     droppable = branch_drop_allowlist(env, cluster_layout(config_dir)[1])
-    lease = NoPeers(may_unlock=False)
     try:
         views = views_to_drop(served, blocked, droppable)
+    except ServerUnavailable as unavailable:
+        if served.serving():
+            raise
+        log(f"cannot drop branch views through {served.base_url}: {unavailable}")
+        return blocked
+    lease = NoPeers(may_unlock=False)
+    for _ in range(VIEW_DROP_ROUNDS):
         # A Job pod's SIGTERM is not watched: a stopped gate fails the deploy.
         drop_branch_views(served, views, Termination(0), lease)
         blocked = blocked_graphs(cluster, config_dir, env)
         if not blocked:
             return []
         views = views_to_drop(served, blocked, droppable)
-    except ServerUnavailable as unavailable:
-        log(f"cannot drop branch views through {served.base_url}: {unavailable}")
-        return blocked
-    for graph, branches in views.items():
-        log(f"{graph} has {len(branches)} branch views written during the drop")
-    return blocked
+    msg = (
+        f"{blocked} still get new branch views after {VIEW_DROP_ROUNDS} rounds of "
+        "deletes, and they hide whether the schema change drops a type or "
+        "property; run the deploy again when less is being indexed"
+    )
+    raise BootRefused(msg)
 
 
 def main(env: dict[str, str]) -> int:

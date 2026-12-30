@@ -34,6 +34,7 @@ from .test_omnigraph_server_entrypoint import (
     cluster_dir,  # noqa: F401  (fixture)
     config_dir,  # noqa: F401  (fixture)
     converge_with_memory_branches,
+    drop_plan,
     entrypoint,
     pod,
     real_branch,
@@ -793,6 +794,37 @@ def test_the_gate_fails_on_a_graph_removal_that_is_not_allow_listed(gate_cli, tm
     assert fake.commands == ["plan", "plan"]
 
 
+def test_the_gate_fails_on_a_schema_drop_that_is_not_allow_listed(
+    gate_cli, tmp_path, capsys
+):
+    drop = {
+        "ok": True,
+        "diagnostics": [],
+        "changes": [
+            {
+                "resource": "schema.council",
+                "operation": "update",
+                "migration": {
+                    "supported": True,
+                    "steps": [
+                        {
+                            "kind": "drop_type",
+                            "type_kind": "node",
+                            "name": "ExternalRef",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    gate_cli(plan=drop)
+    env = {"OMNIGRAPH_CLUSTER_DIR": str(tmp_path)}
+    assert plan_gate.main(env) == 1
+    assert "council:ExternalRef" in capsys.readouterr().err
+    allowed = {**env, "OMNIGRAPH_SCHEMA_DROP_ALLOWLIST": "council:ExternalRef"}
+    assert plan_gate.main(allowed) == 0
+
+
 SERVING = {"id": "01SERVE", "operation": "serve"}
 
 
@@ -847,6 +879,64 @@ def test_the_gate_leaves_the_views_to_the_boot_when_the_pod_is_down(gate_views):
     fake, env = gate_views
     fake.unavailable = True
     assert plan_gate.main(env) == 0
+    assert fake.branches == {"code-a": ["act-1/feat"]}
+
+
+def test_the_gate_fails_when_a_serving_pod_cannot_list_the_views(gate_views, capsys):
+    """A 5xx from a pod that is up: a drop could be hidden, and it can stay up."""
+    fake, env = gate_views
+    fake.unavailable = fake.healthy = True
+    assert plan_gate.main(env) == 1
+    assert "connection refused" in capsys.readouterr().err
+    assert fake.branches == {"code-a": ["act-1/feat"]}
+
+
+def write_views_after_each_drop(fake, monkeypatch, *names: str) -> None:
+    """CI writes the next of ``names`` as each round's deletes finish."""
+    pending = list(names)
+    drop = plan_gate.drop_branch_views
+
+    def drop_then_index(*args) -> None:
+        drop(*args)
+        if pending:
+            fake.branches["code-a"].append(pending.pop(0))
+
+    monkeypatch.setattr(plan_gate, "drop_branch_views", drop_then_index)
+
+
+def test_the_gate_drops_a_view_written_during_the_deletes(gate_views, monkeypatch):
+    fake, env = gate_views
+    write_views_after_each_drop(fake, monkeypatch, "ci/late")
+    assert plan_gate.main(env) == 0
+    assert fake.branches == {"code-a": []}
+
+
+def test_the_gate_fails_on_a_drop_a_late_view_was_hiding(
+    gate_views, monkeypatch, capsys
+):
+    fake, env = gate_views
+    fake.hidden_refusal = drop_plan()
+    write_views_after_each_drop(fake, monkeypatch, "ci/late")
+    assert plan_gate.main(env) == 1
+    assert "council:ExternalRef" in capsys.readouterr().err
+
+
+def test_the_gate_fails_when_views_outlast_its_rounds(gate_views, monkeypatch, capsys):
+    fake, env = gate_views
+    names = [f"ci/{n}" for n in range(plan_gate.VIEW_DROP_ROUNDS)]
+    write_views_after_each_drop(fake, monkeypatch, *names)
+    assert plan_gate.main(env) == 1
+    assert "still get new branch views" in capsys.readouterr().err
+
+
+def test_the_gate_fails_when_a_pod_that_answered_stops(gate_views, monkeypatch):
+    fake, env = gate_views
+
+    def stop(*args) -> None:
+        raise entrypoint.ServerUnavailable("HTTP 503")
+
+    monkeypatch.setattr(plan_gate, "drop_branch_views", stop)
+    assert plan_gate.main(env) == 1
     assert fake.branches == {"code-a": ["act-1/feat"]}
 
 

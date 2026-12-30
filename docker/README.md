@@ -185,6 +185,22 @@ stub in tests). See `witan_code/github_app.py`.
   after the drop, ends the boot before the apply, which the SIGKILL could
   otherwise cut off. A failed delete or a lost Lease ends the boot the same
   way, and the next one carries on from the views left.
+- **Refuses a schema change that drops a type or property**, unless
+  `OMNIGRAPH_SCHEMA_DROP_ALLOWLIST` names it, because the apply deletes the
+  stored values. The schemas are baked into the image, so rolling the image back
+  plans the older schema, and omnigraph reports the types and properties only
+  the newer one has as an ordinary drop. This covers every graph, code graphs
+  included. The gate refuses while the old pod still serves. A plan blocked by
+  branch views lists no drops for any graph, so while a pod answers
+  `/healthz` the gate passes only when no view blocks the plan. It fails when
+  the pod fails a request, or when CI is still writing views after five rounds
+  of deletes, and the deploy has to be run again. When the gate can reach no
+  pod, the boot is what refuses. Fix forward rather than rolling back past a
+  schema addition. A rollback boots the older image's own entrypoint and gate, so an image built before this check still deletes that data: never
+  roll back to one once a newer schema has been applied. A change omnigraph
+  refuses outright (a changed property type, a removed index) is reported as
+  that refusal, without the drops beside it. Take an entry off the list after
+  the drop it allowed has been deployed everywhere.
 - **Needs omnigraph 0.16 or later.** Before 0.16 a converged apply keeps its
   lock, which the boot does not remove. The scripts read `omnigraph version
   --json` and refuse an older CLI or one with another target protocol. They
@@ -201,12 +217,12 @@ stub in tests). See `witan_code/github_app.py`.
     deploy on a schema or policy change the next boot would refuse, while the
     old pod is still serving. It reads the entrypoint's
     `OMNIGRAPH_SERVER_BEARER_TOKENS_FILE`, `OMNIGRAPH_APPLY_ACTOR`,
-    `OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST`, `OMNIGRAPH_BRANCH_DROP_ALLOWLIST` and
-    `OMNIGRAPH_VIEW_DROP_ACTOR`, plus `OMNIGRAPH_VIEW_DROP_SERVER_URL`, the
-    serving pod's Service URL, and needs no Kubernetes access. When a schema
-    change is refused only because allow-listed graphs have branch views, it
-    deletes them through that URL and plans again. A pod that does not answer
-    leaves them all to the boot.
+    `OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST`, `OMNIGRAPH_SCHEMA_DROP_ALLOWLIST`,
+    `OMNIGRAPH_BRANCH_DROP_ALLOWLIST` and `OMNIGRAPH_VIEW_DROP_ACTOR`, plus
+    `OMNIGRAPH_VIEW_DROP_SERVER_URL`, the serving pod's Service URL, and needs
+    no Kubernetes access. When a schema change is refused only because
+    allow-listed graphs have branch views, it deletes them through that URL and
+    plans again. With no pod answering, it leaves them all to the boot.
   - [`omnigraph_maintenance.py`](./omnigraph_maintenance.py) is the nightly
     maintenance window. `optimize` and `cleanup` are refused while the server
     holds its lock, so it scales the server Deployment to 0, takes over the
@@ -231,6 +247,7 @@ The entrypoint reads these from the environment:
 | `OMNIGRAPH_PEER_WAIT_SECONDS` | no | How long to wait for another server pod to exit before giving up (default `OMNIGRAPH_TERMINATION_GRACE_SECONDS` plus 15, since that pod gets the same grace). |
 | `OMNIGRAPH_TERMINATION_GRACE_SECONDS` | no | The pod's `terminationGracePeriodSeconds` (default 125, the `omnigraph` stack's). Stopping the loopback server after a SIGTERM during the branch-view drop ends 20s inside it. At 30 or below the boot refuses. |
 | `OMNIGRAPH_GRAPH_REMOVAL_ALLOWLIST` | no | Comma-separated graph ids that `cluster.yaml` is allowed to drop, which deletes them. |
+| `OMNIGRAPH_SCHEMA_DROP_ALLOWLIST` | no | Comma-separated types and properties a schema change may drop, which deletes their stored values: `<graph>:<Type>` or `<graph>:<Type>.<property>`, e.g. `council:Task.external_uri`. The refusal prints the exact entries. Any other drop fails the plan, and so does an entry of another shape or on a graph `cluster.yaml` does not declare. |
 | `OMNIGRAPH_BRANCH_DROP_ALLOWLIST` | no | Comma-separated graph ids whose non-main branches are derived views the boot may delete so a schema change can apply: the code graphs and the bridge, never the council graph. An id that does not start with `code-`, or that `cluster.yaml` does not declare, fails the plan. Unset, a schema change on a graph with branches refuses the boot as before. |
 | `OMNIGRAPH_VIEW_DROP_ACTOR` | when a drop is needed | The actor in the token map whose token deletes the views: one the code-graph and bridge policies grant `read` and `branch_delete` on unprotected branches (`svc-witan-ci`). |
 | `OMNIGRAPH_UNLOCK_WITHOUT_PEERS` | outside Kubernetes | `1` allows force-unlock with no Lease or pod check. Ignored in Kubernetes. |
