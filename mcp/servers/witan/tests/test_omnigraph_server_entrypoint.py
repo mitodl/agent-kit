@@ -22,12 +22,16 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import yaml
+
+from witan_core.omnigraph_http import HTTP_API_CONTRACT, HTTP_API_CONTRACT_HEADER
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 POLICY_DIR = REPO_ROOT / "mcp" / "servers" / "witan" / "policy"
@@ -1592,6 +1596,77 @@ def test_real_first_boot_creates_the_graphs_and_leaves_no_lock(cluster_dir):
     )
     assert graph_stores(cluster_dir) == {"memory", "code-example", "bridge"}
     assert real_lock(cluster_dir)["locked"] is False
+
+
+def http_status(url: str, token: str, body: dict | None = None) -> int:
+    """The status of a GET, or of a POST when there is a ``body``."""
+    request = urllib.request.Request(
+        url,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            HTTP_API_CONTRACT_HEADER: HTTP_API_CONTRACT,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+@requires_persisted_locks
+@requires_omnigraph_server
+@pytest.mark.parametrize("provisioned", [False, True])
+def test_real_server_boots_with_and_without_the_sync_token(cluster_dir, provisioned):
+    """The image ships before `svc-witan-sync` has a token, and an empty group
+    stops omnigraph-server from booting."""
+    tokens = dict(RENDER_TOKENS)
+    if provisioned:
+        tokens["svc-witan-sync"] = "t5"  # pragma: allowlist secret
+    (cluster_dir / "tokens.json").write_text(json.dumps(tokens))
+    # The fixture leaves the server bundle out for the offline CLI's sake, and
+    # without it `graph_list` is refused to everyone.
+    manifest = cluster_dir / "cluster.yaml"
+    declared = yaml.safe_load(manifest.read_text())
+    declared["policies"]["server_rules"] = {
+        "file": "./server.policy.yaml",
+        "applies_to": ["cluster"],
+    }
+    manifest.write_text(yaml.safe_dump(declared))
+    env = real_env(cluster_dir)
+    lease = entrypoint.NoPeers(may_unlock=True)
+    entrypoint.converge(cluster_dir, env, lease)
+
+    with entrypoint.loopback_server(
+        cluster_dir, env, lease, entrypoint.Termination(30)
+    ) as served:
+        if not provisioned:
+            return
+        read = {"query": "query all() { match { $n: Node } return { $n.slug } }"}
+        write = {"query": 'query add() { insert Node { slug: "from-sync" } }'}
+        token = tokens["svc-witan-sync"]
+        graph_lists = [
+            http_status(f"{served.base_url}/graphs", tokens[actor])
+            for actor in ("svc-witan-admin", "svc-witan-sync")
+        ]
+        statuses = {
+            (graph, verb): http_status(
+                f"{served.base_url}/graphs/{graph}/{verb}", token, body
+            )
+            for graph in ("memory", "code-example", "bridge")
+            for verb, body in (("query", read), ("mutate", write))
+        }
+    assert graph_lists == [200, 403]
+    assert statuses == {
+        ("memory", "query"): 200,
+        ("memory", "mutate"): 200,
+        ("code-example", "query"): 403,
+        ("code-example", "mutate"): 403,
+        ("bridge", "query"): 403,
+        ("bridge", "mutate"): 403,
+    }
 
 
 @requires_persisted_locks

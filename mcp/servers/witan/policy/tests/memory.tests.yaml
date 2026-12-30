@@ -141,3 +141,77 @@ cases:
     action: branch_claim
     target_branch: main
     expect: deny
+
+  # ── Tracker sync (ADR 0014): data on this graph, nothing else ─────────────
+  - id: sync-reads-memory
+    actor: act-svc-witan-sync
+    action: read
+    branch: main
+    expect: allow
+  - id: sync-reads-memory-other-branch
+    actor: act-svc-witan-sync
+    action: read
+    branch: act-alice/feature-x
+    expect: allow
+  - id: sync-invokes-memory
+    actor: act-svc-witan-sync
+    action: invoke_query
+    expect: allow
+  - id: sync-writes-memory-main
+    actor: act-svc-witan-sync
+    action: change
+    branch: main
+    expect: allow
+  - id: sync-writes-memory-other-branch
+    actor: act-svc-witan-sync
+    action: change
+    branch: act-alice/feature-x
+    expect: allow
+  - id: sync-cannot-export-memory
+    actor: act-svc-witan-sync
+    action: export
+    branch: main
+    expect: deny
+  - id: sync-cannot-schema-apply-memory
+    actor: act-svc-witan-sync
+    action: schema_apply
+    target_branch: main
+    expect: deny
+  - id: sync-cannot-create-memory-branch
+    actor: act-svc-witan-sync
+    action: branch_create
+    target_branch: act-svc-witan-sync/x
+    expect: deny
+  - id: sync-cannot-admin-memory
+    actor: act-svc-witan-sync
+    action: admin
+    expect: deny
+  - id: sync-cannot-merge-into-memory-main
+    actor: act-svc-witan-sync
+    action: branch_merge
+    target_branch: main
+    expect: deny
+  - id: sync-cannot-delete-memory-branch
+    actor: act-svc-witan-sync
+    action: branch_delete
+    target_branch: act-alice/feature-x
+    expect: deny
+  - id: sync-cannot-maintain-memory
+    actor: act-svc-witan-sync
+    action: maintain
+    branch: main
+    expect: deny
+  - id: sync-cannot-reclaim-memory
+    actor: act-svc-witan-sync
+    action: reclaim
+    expect: deny
+  - id: sync-cannot-claim-memory-main
+    actor: act-svc-witan-sync
+    action: branch_claim
+    target_branch: main
+    expect: deny
+  - id: sync-cannot-merge-into-memory-other-branch
+    actor: act-svc-witan-sync
+    action: branch_merge
+    target_branch: act-alice/feature-x
+    expect: deny

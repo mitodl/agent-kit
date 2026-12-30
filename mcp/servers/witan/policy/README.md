@@ -51,8 +51,8 @@ crate — the constraints that shaped this bundle:
 
 ## Actors and groups
 
-Five groups. Humans are **per-user** actors — identity is per-user, not
-per-team, per `docs/adr/0004-keycloak-jwt-per-user-actor-mapping.md`; the four
+Six groups. Humans are **per-user** actors — identity is per-user, not
+per-team, per `docs/adr/0004-keycloak-jwt-per-user-actor-mapping.md`; the five
 non-human actors are single service accounts:
 
 | Group           | Members                                            | Role |
@@ -62,16 +62,17 @@ non-human actors are single service accounts:
 | `witan-service` | `act-svc-witan`                                     | the MCP service's own account: **schema** owner |
 | `witan-admin`   | `act-svc-witan-admin`                               | **break-glass** in-cluster maintenance (ADR-0005 path b) |
 | `witan-probe`   | `act-svc-witan-probe`                               | **synthetic monitoring**: the council-health CronJob, `memory` graph only |
+| `witan-sync`    | `act-svc-witan-sync`                                | **tracker sync**: `witan sync`, `memory` graph only |
 
 The `act-*` ids committed here are **illustrative fixtures**. In the deployed
 cluster, ol-infrastructure templates the real membership from Keycloak claims
-(for `witan-users`) and Vault-provisioned service tokens (for the four service
+(for `witan-users`) and Vault-provisioned service tokens (for the five service
 accounts). Keep the group **names** identical across bundle files — only the
 membership lists are templated.
 
 ### Non-human actors
 
-Four distinct non-human identities, deliberately kept separate:
+Five distinct non-human identities, deliberately kept separate:
 
 - **`witan-ci` (`act-svc-witan-ci`) — the code-graph data pipeline.** Owns the
   canonical `main` index for each repo: reindex-on-merge (`change` any branch,
@@ -127,15 +128,25 @@ Four distinct non-human identities, deliberately kept separate:
   cluster the same way `witan-admin` is (an environment with no minted probe
   token simply drops the group at boot, per "Group membership is rendered at
   boot" below).
+- **`witan-sync` (`act-svc-witan-sync`) — tracker sync.** The account
+  `witan sync` will write as
+  (`docs/adr/0014-tracker-sync.md`). The command does not exist yet; the group
+  lands first so the token can be provisioned. Gets `read`, `invoke_query` and `change`
+  on any branch of the **memory** graph only: no `export`, no `schema_apply`,
+  no `branch_*`, no maintenance, no `graph_list`, no code or bridge graph. Kept
+  apart from `witan-admin` so it cannot change the schema and so its writes are
+  identifiable. Optional in the deployed cluster like `witan-probe`. The image
+  that knows the actor has to be running **before** its token is provisioned:
+  the renderer stops the boot on an actor it does not know.
 
 ## The bundles
 
 | File                     | applies_to        | Grants                                                                                       |
 | ------------------------ | ----------------- | -------------------------------------------------------------------------------------------- |
-| `memory.policy.yaml`     | `[memory]`        | users: read/export/invoke + change on the flat shared work graph. service: read/export + schema_apply. admin: read/export/invoke/change + schema_apply. probe: read/invoke only. (no CI)  |
+| `memory.policy.yaml`     | `[memory]`        | users: read/export/invoke + change on the flat shared work graph. service: read/export + schema_apply. admin: read/export/invoke/change + schema_apply. probe: read/invoke only. sync: read/invoke/change. (no CI)  |
 | `code-graph.policy.yaml` | per-repo graph ids | users: read/export/invoke anywhere, change + `branch_create` on **unprotected** (WIP) branches only. CI: read/export/change + merge into protected `main` + WIP branch lifecycle incl. `branch_delete`. service: read/export + schema_apply. admin: read/export/invoke + schema_apply only. |
 | `bridge.policy.yaml`     | `[bridge]`        | users: read/export/invoke anywhere, change + `branch_create` on unprotected WIP views. CI: read/export/change any + WIP branch lifecycle. service: read/export + schema_apply. admin: read/export/invoke + schema_apply only. |
-| `server.policy.yaml`     | `[cluster]`       | graph_list, to all four groups. *(Not in the CI harness — see below.)*                        |
+| `server.policy.yaml`     | `[cluster]`       | graph_list, to `witan-users`, `witan-ci`, `witan-service` and `witan-admin`, not `witan-probe` or `witan-sync`. *(Not in the CI harness — see below.)*                        |
 
 ### Layer topology → graph mapping
 
@@ -163,13 +174,13 @@ Four distinct non-human identities, deliberately kept separate:
 uv run python -c "from witan_core.omnigraph_install import install_omnigraph; install_omnigraph(dry_run=False)"
 export PATH="$HOME/.local/bin:$PATH"
 
-./policy/check.sh          # lint all 4 bundles, validate 3, run 101 test cases
+./policy/check.sh          # lint all 4 bundles, validate 3, run 126 test cases
 ```
 
 `check.sh` does three things: (1) `lint_bundles.py` — a structural lint of
 **every** bundle including `server.policy.yaml` (group references resolve,
 actions are known, scopes match their actions, allow-only); (2) `policy
-validate` on the three per-graph bundles; (3) `policy test` — 101 declarative
+validate` on the three per-graph bundles; (3) `policy test` — 126 declarative
 allow/deny cases. It runs in CI as the `witan (Cedar policy bundle)` job in
 `.github/workflows/witan-tests.yml`. `cluster.yaml` here is a **CI test
 harness**, not the deployed config — it wires the bundles onto three stub graphs
@@ -271,8 +282,8 @@ rendering on that path means the token map and the policy can never disagree.
 
 **The `act-` prefix is the trap.** Humans are `act-<slug>`
 (`witan_core.identity.derive_actor_id`), but the service accounts in the token
-map are **not** prefixed — they are `svc-witan-ci`, `svc-witan-admin`, and
-`svc-witan-probe`. The ids committed here (`act-svc-witan-ci`, …) are fixtures
+map are **not** prefixed — they are `svc-witan-ci`, `svc-witan`,
+`svc-witan-admin`, `svc-witan-probe`, and `svc-witan-sync`. The ids committed here (`act-svc-witan-ci`, …) are fixtures
 for `policy test` and match nothing in a deployed cluster; applying a bundle
 unrendered would authenticate the CI and break-glass identities and then deny
 them everything. The mapping the renderer applies:
@@ -284,6 +295,7 @@ them everything. The mapping the renderer applies:
 | `svc-witan`        | `witan-service` |
 | `svc-witan-admin`  | `witan-admin`   |
 | `svc-witan-probe`  | `witan-probe`   |
+| `svc-witan-sync`   | `witan-sync`    |
 
 `svc-witan` is **not provisioned in any environment yet**
 (`tk-provision-act-svc-witan-…`), so `witan-service` renders as an empty list and

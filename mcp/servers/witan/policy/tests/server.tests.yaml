@@ -1,5 +1,6 @@
 # Declarative policy tests for the server-level bundle (graph_list).
-# Run: omnigraph policy test --target "$PWD/policy" --tests policy/tests/server.tests.yaml
+# NOT RUN by check.sh: the offline CLI cannot test a cluster-scoped bundle (see
+# ../README.md § "Server-level bundle"). These record the intended decisions.
 version: 1
 cases:
   - id: user-can-list-graphs
@@ -20,10 +21,13 @@ cases:
     action: graph_list
     expect: allow
   # witan-probe addresses `council` directly by id — it never needs to
-  # enumerate graphs, and server.policy.yaml grants it nothing. Documented
-  # here per the file's own note above (not exercised by `policy test`, since
-  # this bundle is cluster-scoped and validated at deploy time instead).
+  # enumerate graphs, and server.policy.yaml grants it nothing.
   - id: probe-cannot-list-graphs
     actor: act-svc-witan-probe
+    action: graph_list
+    expect: deny
+  # Nor does the sync: it addresses `council` by id too.
+  - id: sync-cannot-list-graphs
+    actor: act-svc-witan-sync
     action: graph_list
     expect: deny

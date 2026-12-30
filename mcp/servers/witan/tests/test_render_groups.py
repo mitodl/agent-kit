@@ -81,6 +81,10 @@ class TestClassifyActors:
         groups = render_groups.classify_actors([*LIVE_TOKEN_MAP, "svc-witan-probe"])
         assert groups["witan-probe"] == ["svc-witan-probe"]
 
+    def test_sync_service_id_lands_in_witan_sync(self):
+        groups = render_groups.classify_actors([*LIVE_TOKEN_MAP, "svc-witan-sync"])
+        assert groups["witan-sync"] == ["svc-witan-sync"]
+
     def test_humans_land_in_witan_users(self):
         groups = render_groups.classify_actors(list(LIVE_TOKEN_MAP))
         assert groups["witan-users"] == ["act-007fb23e", "act-11e9e82c"]
@@ -270,6 +274,20 @@ class TestRealBundles:
         doc = yaml.safe_load(bundle.read_text())
         for group in written:
             assert doc["groups"][group] == groups[group]
+
+    @pytest.mark.parametrize("provisioned", [False, True])
+    def test_memory_bundle_with_and_without_the_sync_token(self, tmp_path, provisioned):
+        """The image ships before the token, so the group must drop out cleanly."""
+        bundle = tmp_path / "memory.policy.yaml"
+        bundle.write_text((POLICY_DIR / bundle.name).read_text())
+        actors = [*LIVE_TOKEN_MAP, *(["svc-witan-sync"] if provisioned else [])]
+
+        render_groups.render_bundle(bundle, render_groups.classify_actors(actors))
+
+        doc = yaml.safe_load(bundle.read_text())
+        rules = {r["id"] for r in doc["rules"] if r["id"].startswith("sync-")}
+        assert ("witan-sync" in doc["groups"]) is provisioned
+        assert bool(rules) is provisioned
 
     def test_main_renders_all_bundles(self, tmp_path, capsys):
         for name in ("memory.policy.yaml", "server.policy.yaml"):
