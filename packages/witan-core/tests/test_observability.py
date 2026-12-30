@@ -2,6 +2,7 @@
 
 import json
 import logging
+import secrets
 
 import pytest
 import structlog
@@ -424,40 +425,25 @@ def test_only_a_dropped_otlp_batch_is_kept_out_of_sentry(
     ]
 
 
-def test_frame_locals_naming_a_client_address_or_cookie_are_scrubbed(sentry_events):
-    # sentry-sdk 2's default EventScrubber filtered these; 3's built-in
-    # denylist does not, so configure_sentry adds them.
-    def handler():
-        remote_addr = ip_address = x_forwarded_for = x_real_ip = "203.0.113.7"
-        cookie = "c=1"
-        api_token = "t"
-        harmless = "kept"
-        raise RuntimeError(
-            remote_addr,
-            ip_address,
-            x_forwarded_for,
-            x_real_ip,
-            cookie,
-            api_token,
-            harmless,
-        )
+def test_no_frame_locals_are_sent(sentry_events):
+    # `value` and `headers` match no name denylist, and are what an HTTP client
+    # calls the locals that hold a bearer token. Random, because an event also
+    # carries source lines and a literal here would be found in those.
+    token = secrets.token_hex()
+
+    def send(value):
+        headers = [(b"Authorization", value)]
+        raise RuntimeError("send failed", len(headers))
 
     try:
-        handler()
+        send(f"Bearer {token}")
     except RuntimeError:
         logging.getLogger("test").exception("handler failed")
     (event,) = sentry_events
-    frame_vars = event["exception"]["values"][-1]["stacktrace"]["frames"][-1]["vars"]
-    scrubbed = {k for k, v in frame_vars.items() if v == "'[Filtered]'"}
-    assert scrubbed == {
-        "remote_addr",
-        "ip_address",
-        "x_forwarded_for",
-        "x_real_ip",
-        "cookie",
-        "api_token",
-    }
-    assert frame_vars["harmless"] == "'kept'"
+    frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+    assert [f["function"] for f in frames] == ["test_no_frame_locals_are_sent", "send"]
+    assert not any("vars" in frame for frame in frames)
+    assert token not in json.dumps(event, default=repr)
 
 
 def test_request_cookies_are_not_collected(sentry_events):
