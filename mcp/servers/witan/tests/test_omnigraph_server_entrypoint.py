@@ -1551,7 +1551,10 @@ def graph_stores(config: Path) -> set[str]:
 def serve_until_locked_then_stop(
     config: Path, env: dict[str, str], *, crash: bool = False
 ) -> None:
-    """Run omnigraph-server until it holds its lock, then SIGTERM it.
+    """Run omnigraph-server until it holds its lock and serves, then SIGTERM it.
+
+    It takes the lock before it handles SIGTERM, so a signal sent in between
+    kills it with the lock still held.
 
     :param crash: SIGKILL it instead. A crashed server leaves its `serve`
         lock; a clean shutdown releases it.
@@ -1572,8 +1575,9 @@ def serve_until_locked_then_stop(
         stderr=subprocess.DEVNULL,
     )
     try:
+        served = entrypoint.ServedGraphs(f"http://127.0.0.1:{port}", token="")
         deadline = time.monotonic() + 30
-        while not real_lock(config)["locked"]:
+        while not (served.serving() and real_lock(config)["locked"]):
             assert server.poll() is None, "omnigraph-server exited during startup"
             assert time.monotonic() < deadline
             time.sleep(0.2)
