@@ -20,3 +20,4 @@ Workflow skills for interacting with external services and developer processes
 | [`deploy-verification`](./deploy-verification/SKILL.md) | Verify a merged config/infra change actually took effect — CD pipeline, pod rollout, running config, before/after metrics, and unintended-environment scope |
 | [`run-canary-locally`](./run-canary-locally/SKILL.md) | Get a passing local run of the ol-infrastructure Playwright canaries, without risking the account lockout, and read a failed run's trace |
 | [`add-canary-journey`](./add-canary-journey/SKILL.md) | Add a canary journey to an existing property, or onboard a new property into the canary fleet (two list edits) |
+| [`ol-local-dev`](./ol-local-dev/SKILL.md) | Work in ol-infrastructure's k3d/Tilt local-dev without breaking the developer's stack: what to confirm first, `tilt trigger`'s destructive side, kubectl exec targets, logins, and a worktree's tests and frontend slot |
