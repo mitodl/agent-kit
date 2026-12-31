@@ -54,6 +54,8 @@ import time
 import urllib.parse
 from typing import BinaryIO, NamedTuple
 
+from witan_core.bearer import bearer_token
+
 _log = logging.getLogger(__name__)
 
 # Classification vocabulary shared with the subprocess path. `_execute` maps a
@@ -952,7 +954,13 @@ class PooledTransport:
             headers["Content-Type"] = content_type
             headers["Content-Length"] = str(len(payload))
         if token:
-            headers["Authorization"] = f"Bearer {token}"
+            try:
+                headers["Authorization"] = f"Bearer {bearer_token(token)}"
+            except ValueError as exc:
+                return Outcome(
+                    kind=FATAL,
+                    error=f"no request sent to {self.server_url}: the token {exc}",
+                )
         if actor is not None:
             headers[IF_ACTOR_HEADER] = actor
         if if_graph_commit is not None:

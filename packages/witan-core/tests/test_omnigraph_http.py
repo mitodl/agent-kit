@@ -22,9 +22,11 @@ import http.client
 import io
 import json
 import os
+import secrets
 import shutil
 import socket
 import threading
+import traceback
 from typing import ClassVar
 
 import pytest
@@ -2308,6 +2310,8 @@ def test_the_error_does_not_invent_a_cli_exit_status(
 
 # ── token resolution on the HTTP path ────────────────────────────────
 
+BEARER_VAR = og.BEARER_TOKEN_ENV_VAR
+
 
 def test_an_explicit_token_is_used(monkeypatch, queries_dir, _fake_http):
     _fake_http.script = [ok({"rows": []})]
@@ -2351,6 +2355,84 @@ def test_an_explicit_token_beats_an_ambient_one(monkeypatch, queries_dir, _fake_
 
     headers = _fake_http.created[0].requests[0]["headers"]
     assert headers["Authorization"] == "Bearer explicit"
+
+
+@pytest.mark.parametrize("ambient", [False, True])
+def test_whitespace_around_a_token_is_not_sent(
+    monkeypatch, queries_dir, _fake_http, ambient
+):
+    if ambient:
+        monkeypatch.setenv("OMNIGRAPH_BEARER_TOKEN", " t\r\n")
+    _fake_http.script = [ok({"rows": []})]
+    client = _client(
+        monkeypatch,
+        "http://host:8080",
+        queries_dir,
+        graph_id="council",
+        token=None if ambient else " t\r\n",
+    )
+
+    client.read("read.gq", "find_memory", {"slug": "a"})
+
+    headers = _fake_http.created[0].requests[0]["headers"]
+    assert headers["Authorization"] == "Bearer t"
+
+
+@pytest.mark.parametrize("bad", ["\n", "\r", "\x00", "\u2019"])
+@pytest.mark.parametrize("ambient", [False, True])
+def test_an_unusable_token_is_refused_without_being_quoted(
+    monkeypatch, queries_dir, _fake_http, bad, ambient
+):
+    head, tail = secrets.token_hex(), secrets.token_hex()
+    token = f"{head}{bad}{tail}"
+    source = "The graph token .*"
+    if ambient:
+        # A real environment variable cannot hold a NUL.
+        monkeypatch.setattr(os, "environ", {**os.environ, BEARER_VAR: token})
+        source = BEARER_VAR
+    client = _client(
+        monkeypatch,
+        "http://host:8080",
+        queries_dir,
+        graph_id="council",
+        token=None if ambient else token,
+    )
+
+    with pytest.raises(RuntimeError, match=f"{source} contains a character") as caught:
+        client.read("read.gq", "find_memory", {"slug": "a"})
+
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert head not in rendered
+    assert tail not in rendered
+    assert not _fake_http.created
+
+
+@pytest.mark.parametrize("blank", ["", " \n"])
+def test_a_blank_token_does_not_become_the_ambient_one(
+    monkeypatch, queries_dir, _fake_http, blank
+):
+    monkeypatch.setenv(BEARER_VAR, "someone-elses")
+    client = _client(
+        monkeypatch, "http://host:8080", queries_dir, graph_id="council", token=blank
+    )
+    with pytest.raises(RuntimeError, match="The graph token .* is blank"):
+        client.read("read.gq", "find_memory", {"slug": "a"})
+    with pytest.raises(RuntimeError, match="The graph token .* is blank"):
+        og.store_subprocess_env("http://host:8080", blank)
+    assert not _fake_http.created
+
+
+def test_the_transport_refuses_an_unusable_token_without_quoting_it(_fake_http):
+    """`graphs` is called with a token no client resolved."""
+    head, tail = secrets.token_hex(), secrets.token_hex()
+
+    outcome = ogh.PooledTransport("http://host:8080").graphs(f"{head}\n{tail}")
+
+    assert outcome.kind == ogh.FATAL
+    assert "contains a character" in outcome.error
+    assert head not in outcome.error
+    assert tail not in outcome.error
+    assert not _fake_http.created
 
 
 def test_two_actors_tokens_do_not_race_through_the_shared_pool(

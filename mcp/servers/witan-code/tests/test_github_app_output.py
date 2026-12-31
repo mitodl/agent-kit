@@ -123,7 +123,7 @@ def test_a_token_that_is_not_a_legal_header_is_not_printed(tmp_path, pem, github
         **{GH_TOKEN_ENV_VAR: f"{TOKEN}\rx"},
     )
     _assert_clean(result, pem)
-    assert "LocalProtocolError" in result.stderr
+    assert "The GitHub token contains a character" in result.stderr
 
 
 def test_a_failed_mint_does_not_print_the_jwt(tmp_path, pem, github):

@@ -48,6 +48,18 @@ _EXCEPTION_RENDERER = structlog.processors.ExceptionRenderer(
     structlog.processors.ExceptionDictTransformer(show_locals=False, max_frames=20)
 )
 
+
+def _console_renderer(*, colors: bool) -> structlog.dev.ConsoleRenderer:
+    """structlog's console renderer, without frame locals in its tracebacks.
+
+    Its default formatter prints them when rich is installed, and they hold
+    tokens and keys.
+    """
+    return structlog.dev.ConsoleRenderer(
+        colors=colors, exception_formatter=structlog.dev.plain_traceback
+    )
+
+
 # Libraries that log at INFO on every call and would drown the signal. Matches
 # the reference package's list, minus its Django/Celery entries, plus the
 # httpx2 fork the mcp client and witan's remote proxy use, whose loggers are
@@ -119,13 +131,25 @@ class _LateBoundStderr:
 def _install_stderr_default() -> None:
     """Point structlog's unconfigured fallback at stderr instead of stdout.
 
-    Only the ``logger_factory`` is set, deliberately: this is a safety net, not
-    a configuration. Leaving the processor chain alone means an unconfigured
-    log line still renders readably, and :func:`configure_logging` remains the
-    single place that decides format, level and routing.
+    Beyond the ``logger_factory``, only the renderer is replaced, to keep frame
+    locals out of tracebacks (:func:`_console_renderer`). This is a safety net,
+    not a configuration: an unconfigured log line still renders readably, and
+    :func:`configure_logging` remains the single place that decides format,
+    level and routing. A program that configured structlog before importing this
+    keeps its own renderer.
     """
+    processors = structlog.get_config()["processors"]
+    if not structlog.is_configured():
+        processors = [
+            # Uncolored, so that importing this does not depend on stderr.
+            _console_renderer(colors=False)
+            if isinstance(processor, structlog.dev.ConsoleRenderer)
+            else processor
+            for processor in processors
+        ]
     structlog.configure(
-        logger_factory=structlog.PrintLoggerFactory(file=_LateBoundStderr())
+        processors=processors,
+        logger_factory=structlog.PrintLoggerFactory(file=_LateBoundStderr()),
     )
 
 
@@ -192,7 +216,7 @@ def configure_logging(
 
     if fmt == "console":
         # ConsoleRenderer formats exc_info tuples itself.
-        renderer: Any = structlog.dev.ConsoleRenderer(colors=sys.stderr.isatty())
+        renderer: Any = _console_renderer(colors=sys.stderr.isatty())
         formatter_processors = [
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             renderer,

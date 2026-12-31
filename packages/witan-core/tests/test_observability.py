@@ -2,12 +2,14 @@
 
 import json
 import logging
+import secrets
 
 import pytest
 import structlog
 
 from witan_core.observability import configure_observability
 from witan_core.observability.logging import (
+    _install_stderr_default,
     configure_logging,
     get_logger,
     reset_logging,
@@ -94,6 +96,42 @@ def test_stdlib_records_render_in_the_same_shape(capsys):
     payload = json.loads(capsys.readouterr().err.strip())
     assert payload["event"] == "legacy message"
     assert payload["level"] == "warning"
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_console_tracebacks_do_not_show_frame_locals(capsys, configured):
+    token = secrets.token_hex()
+    if configured:
+        configure_logging(log_format="console", force=True)
+    else:
+        reset_logging()
+
+    def fail(held):
+        raise RuntimeError("refused")
+
+    try:
+        fail(token)
+    except RuntimeError:
+        structlog.get_logger("test").exception("failed")
+
+    err = capsys.readouterr().err
+    assert "RuntimeError: refused" in err
+    assert "in fail" in err
+    assert token not in err
+
+
+def test_the_unconfigured_default_does_not_depend_on_stderr(monkeypatch):
+    """It is installed at import, where stderr may be missing or replaced."""
+    for stream in (None, object()):
+        monkeypatch.setattr("sys.stderr", stream)
+        reset_logging()
+
+
+def test_the_unconfigured_default_keeps_a_renderer_already_configured():
+    theirs = structlog.dev.ConsoleRenderer(colors=False, event_key="msg")
+    structlog.configure(processors=[theirs])
+    _install_stderr_default()
+    assert structlog.get_config()["processors"] == [theirs]
 
 
 def test_console_format_is_not_json(capsys):

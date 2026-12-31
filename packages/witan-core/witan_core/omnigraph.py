@@ -82,6 +82,7 @@ from urllib.request import url2pathname
 
 from witan_core import _filelock
 from witan_core import omnigraph_http as _http
+from witan_core.bearer import bearer_token
 from witan_core.graph_ids import GRAPH_ID_RE
 from witan_core.group_commit import (
     ConditionFailed,
@@ -1580,8 +1581,22 @@ def _cluster_internal_hint(server_url: str) -> str:
 
 def _remote_token(token: str | None) -> str | None:
     """The token a remote call presents: the configured one, else the ambient
-    ``OMNIGRAPH_BEARER_TOKEN``. One rule for both transports and every binary."""
-    return token or os.environ.get(BEARER_TOKEN_ENV_VAR) or None
+    ``OMNIGRAPH_BEARER_TOKEN``. One rule for both transports and every binary.
+
+    An unusable token raises ``RuntimeError``. Only ``None`` falls back to the
+    ambient token, which may belong to another actor: a blank one, such as an
+    empty entry in the actor token map, is refused.
+    """
+    source = "The graph token (from the configuration or the actor token map)"
+    if token is None:
+        token = os.environ.get(BEARER_TOKEN_ENV_VAR)
+        source = BEARER_TOKEN_ENV_VAR
+        if not token:
+            return None
+    try:
+        return bearer_token(token)
+    except ValueError as exc:
+        raise RuntimeError(f"{source} {exc}") from None
 
 
 _operator_dir: Path | None = None
@@ -1689,7 +1704,8 @@ def store_cli_args(
     0.14 CLI cannot address at all: a direct ``s3://``/``az://`` store
     (cloud-direct access was removed), and a plain
     ``http://`` server unless it is an anonymous loopback one (the CLI's own
-    endpoint rule; it sends a credential only over HTTPS).
+    endpoint rule; it sends a credential only over HTTPS). For a server it also
+    raises when the token is blank or malformed (:func:`_remote_token`).
     """
     if not cli_speaks_targets(binary):
         if graph_uri.startswith(_SERVER_SCHEMES):
