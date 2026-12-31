@@ -111,6 +111,11 @@ CROSS_REPO_QUERIES = frozenset({"insert_topic"})
 UNSCANNED = "unscanned"
 
 
+#: In every :class:`WriteBlocked` message. A deployment's refusal reaches a
+#: client as text only, so this is how the client tells it from other failures.
+BLOCKED_PHRASE = "sensitive content detected"
+
+
 #: NOTE: a ``RuntimeError`` subclass, so anything catching ``RuntimeError``
 #: broadly on the write path has to be sure it is not swallowing a refusal —
 #: see ``server._edge_property_errors``, which matches the engine's typecheck
@@ -137,7 +142,7 @@ class WriteBlocked(RuntimeError, Refusal):
             f"{field}: {f.detector} {f.preview}" for field, f in findings
         )
         super().__init__(
-            f"witan refused a {query_name} write — sensitive content detected "
+            f"witan refused a {query_name} write — {BLOCKED_PHRASE} "
             f"({detail}). Remove it and retry."
         )
 
