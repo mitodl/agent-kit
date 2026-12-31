@@ -1,6 +1,6 @@
 [project]
 name = "witan-core"
-version = "0.64.0"
+version = "0.65.0"
 description = "Shared core for the witan MCP servers (witan-council + witan-code)"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -59,6 +59,11 @@ sentry = ["sentry-sdk>=3,<4"]
 # and pygls 2.x pins the matching release.
 lsp = ["pygls>=3,<4", "lsprotocol>=2025.0.0"]
 
+# github_app.py: GitHub App JWT signing (joserfc) and the installation token
+# exchange (httpx2). Both are imported inside functions, so an install without
+# this extra imports the module and fails only when it signs.
+github-app = ["joserfc>=1.7.6,<2", "httpx2>=2.5"]
+
 [project.urls]
 Homepage = "https://github.com/mitodl/agent-kit/tree/main/packages/witan-core"
 Repository = "https://github.com/mitodl/agent-kit"
@@ -72,7 +77,7 @@ build-backend = "hatchling.build"
 packages = ["witan_core"]
 
 [tool.bumpversion]
-current_version = "0.64.0"
+current_version = "0.65.0"
 allow_dirty = true
 
 [[tool.bumpversion.files]]
@@ -99,6 +104,7 @@ entry_title_template = "[{{ version }}] - {{ date.strftime('%Y-%m-%d') }}"
 # providers get installed. sentry-sdk: the `sentry` extra; the tests assert on
 # configure_sentry's DSN gating and never-fatal behavior. pygls + lsprotocol:
 # the `lsp` extra; the language-server tests drive the host over real JSON-RPC.
+# joserfc: the `github-app` extra; the tests sign and verify real RS256 JWTs.
 # markdown-it-py: the escaping tests render hover markdown to check it is text.
 test = [
     "pytest>=8",
@@ -115,6 +121,7 @@ test = [
     "pygls>=3,<4",
     "lsprotocol>=2025.0.0",
     "markdown-it-py>=3",
+    "joserfc>=1.7.6,<2",
 ]
 
 [tool.uv.sources]

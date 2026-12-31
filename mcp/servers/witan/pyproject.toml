@@ -319,7 +319,11 @@ dependencies = [
   # ★ >=0.64 IS AN IMPORT FLOOR: server.py imports `witan_core.store_indexes`
   # (added in 0.64.0, with the omnigraph 0.18.0 pin) at module scope for
   # `witan migrate storage`'s full-text rebuild.
-  "witan-core[cli,remote,observability,sentry]>=0.64,<1",
+  #
+  # >=0.65: the first release with the `github-app` extra and
+  # `witan_core.github_app`, which tracker sync (ADR 0014) signs with.
+  # Nothing here imports it yet.
+  "witan-core[cli,remote,observability,sentry,github-app]>=0.65,<1",
   "pyyaml>=6,<7",
   "tomli-w>=1,<2",
   # Direct import in witan/remote/oidc.py for the CLI's OIDC device-code

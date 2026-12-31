@@ -8,6 +8,24 @@ a MINOR bump may include breaking changes).
 
 <!-- scriv-insert-here -->
 
+## [0.65.0] - 2026-12-28
+
+### Added
+
+- `witan_core.github_app`: GitHub App JWT signing and installation token
+  fetch, moved from `witan_code.github_app`. `from_env(prefix)` reads
+  `<prefix>_ID`, `<prefix>_INSTALLATION_ID` and `<prefix>_KEY_FILE`, so each
+  App has its own variables.
+- A `github-app` extra carrying `joserfc` (1.7.6 or later, which excludes
+  GHSA-jpxq-7h8p-2q76 and GHSA-9pg5-8c7x-5hfx) and `httpx2`.
+
+### Security
+
+- Errors raised by `witan_core.github_app` do not quote keys or tokens.
+- An installation id that is not ASCII digits is refused.
+- An API URL with userinfo is refused before any request is made. Errors show
+  an API URL as its scheme and host only.
+
 ## [0.64.0] - 2026-12-08
 
 ### Added

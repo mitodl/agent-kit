@@ -47,6 +47,7 @@ names fails to install and gets reported as a stale witan-core floor.
 Run it as `just check-core-floor`, or one package with `--package witan-code`.
 """
 
+import email
 import json
 import re
 import shutil
@@ -56,10 +57,12 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import NamedTuple
 
 import cyclopts
+from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -189,6 +192,17 @@ for line in other:
 sys.exit(1 if floor else 0)
 """
 
+# `witan_core.github_app` imports joserfc inside the function that signs, so
+# importing every module cannot show it missing. Signing once does, and it is
+# also what checks the floor of a server that does not import the module yet.
+SIGN_APP_JWT = """
+from joserfc.jwk import RSAKey
+from witan_core.github_app import AppCredentials, app_jwt
+
+pem = RSAKey.generate_key(2048).as_pem(private=True).decode()
+app_jwt(AppCredentials(app_id="1", installation_id="2", private_key=pem))
+"""
+
 app = cyclopts.App(
     name="check-core-floor",
     help="Assert each server imports cleanly against the witan-core floor it declares.",
@@ -304,6 +318,26 @@ def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
 
 
+def required_core_extras(wheel: Path) -> set[str]:
+    """The witan-core extras the built wheel requires unconditionally."""
+    with zipfile.ZipFile(wheel) as archive:
+        name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+        metadata = email.message_from_bytes(archive.read(name))
+    requirements = map(Requirement, metadata.get_all("Requires-Dist", []))
+    return {
+        extra
+        for requirement in requirements
+        if requirement.name == "witan-core" and requirement.marker is None
+        for extra in requirement.extras
+    }
+
+
+MISSING_EXTRA = (
+    "does not require witan-core with the `github-app` extra, which carries what "
+    "`witan_core.github_app` needs to sign."
+)
+
+
 def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     """Return a failure description, or None when the server imports cleanly."""
     lowest = [v for v in published_versions("witan-core") if v in floor.specifier]
@@ -342,6 +376,10 @@ def check(root: Path, floor: Floor, workdir: Path) -> str | None:
     wheel = next(iter(sorted(dist.glob("*.whl"))), None)
     if wheel is None:
         return f"uv build produced no wheel for {floor.server}"
+    # Read off the wheel: installing cannot show the extra missing, because
+    # fastmcp brings joserfc in too.
+    if "github-app" not in required_core_extras(wheel):
+        return MISSING_EXTRA
 
     venv = workdir / f"venv-{floor.server}"
     # Built OUTSIDE the repo, so nothing about the workspace can reach it: the
@@ -391,6 +429,12 @@ def check(root: Path, floor: Floor, workdir: Path) -> str | None:
             f"{target} (from {source}):\n\n"
             f"{imported.stdout.strip()}\n{imported.stderr.strip()}"
         )
+    signed = run([str(venv / "bin" / "python"), "-c", SIGN_APP_JWT], cwd=workdir)
+    if signed.returncode != 0:
+        return (
+            f"declares witan-core{floor.specifier}, but cannot sign a GitHub App "
+            f"JWT against {target} (from {source}):\n\n{signed.stderr.strip()}"
+        )
     for line in imported.stdout.strip().splitlines():
         print(
             f"  {floor.server}: witan-core{floor.specifier} -> {target} "
@@ -436,17 +480,28 @@ def main(*, package: str | None = None, root: str = ".") -> None:
     # Flushed, or the progress lines land after the failure block in a CI log
     # that merges the two streams — which reads as if the check ran twice.
     sys.stdout.flush()
-    print("\nWITAN-CORE FLOOR IS STALE\n", file=sys.stderr)
+    stale = any(failure != MISSING_EXTRA for _, failure in problems)
+    heading = (
+        "WITAN-CORE FLOOR IS STALE" if stale else "WITAN-CORE REQUIREMENT IS INCOMPLETE"
+    )
+    print(f"\n{heading}\n", file=sys.stderr)
     for server, failure in problems:
         print(f"  {server} {failure}\n", file=sys.stderr)
-    print(
-        "A server that imports a witan_core symbol added in the same change "
-        "must raise its floor in that same change: the workspace resolves "
-        "witan-core by path, so nothing else can catch it. Raise the "
-        "`witan-core[...]>=X` pin in the server's pyproject.toml to the "
-        "version that introduces the symbol named above.",
-        file=sys.stderr,
-    )
+    if stale:
+        print(
+            "A server that imports a witan_core symbol added in the same change "
+            "must raise its floor in that same change: the workspace resolves "
+            "witan-core by path, so nothing else can catch it. Raise the "
+            "`witan-core[...]>=X` pin in the server's pyproject.toml to the "
+            "version that introduces the symbol named above.",
+            file=sys.stderr,
+        )
+    if any(failure == MISSING_EXTRA for _, failure in problems):
+        print(
+            "Add `github-app` to the extras of the `witan-core[...]` requirement "
+            "in the server's pyproject.toml.",
+            file=sys.stderr,
+        )
     raise SystemExit(1)
 
 
