@@ -696,6 +696,36 @@ def load_claim_config() -> ClaimConfig:
         ) from exc
 
 
+class TrackerConfig(BaseModel):
+    """One ``[trackers.<name>]`` table, as far as linking a URL reads it.
+
+    Other keys (ADR 0014, "Configuration") are ignored.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    provider: str
+    repos: list[str]
+    """``owner/repo`` names whose items this tracker syncs."""
+
+
+def load_tracker_configs() -> list[TrackerConfig]:
+    """The ``[trackers.<name>]`` tables in config.toml, in file order."""
+    tables = _load_toml().get("trackers", {})
+    if not isinstance(tables, dict):
+        raise ValueError("The 'trackers' section in config must be a table.")  # noqa: TRY004 - config errors are ValueError
+    trackers = []
+    for name, table in tables.items():
+        try:
+            trackers.append(TrackerConfig.model_validate({**table, "name": name}))
+        except (TypeError, ValidationError) as exc:
+            raise ValueError(
+                f"Invalid [trackers.{name}] in config.toml: {exc}"
+            ) from exc
+    return trackers
+
+
 def default_config_toml() -> str:
     """Render a starter ``config.toml``: every optional setting present,
     commented out, shown at its actual current default (pulled from
@@ -843,6 +873,13 @@ def default_config_toml() -> str:
 # target, this machine for a local store. Env: WITAN_CLAIM_LEASE_SECONDS
 [claims]
 # lease_seconds = {claims.lease_seconds}
+
+# ── [trackers.<name>] — issue trackers (ADR 0014) ───────────────────────────
+# A tracker_url in one of these repos is recorded as synced with that tracker.
+# Read by whichever process serves the write.
+# [trackers.engineering]
+# provider = "github"
+# repos = ["myorg/planning"]
 """
 
 

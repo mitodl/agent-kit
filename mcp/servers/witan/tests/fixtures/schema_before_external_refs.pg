@@ -1,0 +1,405 @@
+// Agent Memory — team-wide knowledge graph for coding agents.
+//
+// One node type with a kind discriminator keeps cross-kind search simple.
+// Optional fields are populated only for the relevant kind:
+//   pattern      → language
+//   project_fact → category
+//   lesson       → severity
+//   agent_context → (no additional fields)
+//
+// Slug convention:
+//   pat-   pattern          e.g. pat-always-use-uv
+//   pf-    project_fact     e.g. pf-ol-django-vault-secrets
+//   les-   lesson           e.g. les-no-raw-sql-in-views
+//   ctx-   agent_context    e.g. ctx-ticket-1234-approach
+
+node Memory {
+    slug: String @key
+    kind: enum(pattern, project_fact, lesson, agent_context) @index
+    title: String @index
+    content: String @index    // @index enables the BM25 search($m.content, …) queries
+    repo: String? @index
+    language: String? @index
+    category: String? @index
+    severity: enum(info, warning, critical)? @index
+    author: String @index
+    created_at: DateTime @index
+    updated_at: DateTime
+    tags: [String]?
+    symbol_refs: [String]?   // soft refs into the code-graph store (repo#path::Name)
+    confidence: F32?         // author/agent-set trust 0.0–1.0; null treated as default
+    // Prompt-injection screen (witan/screen/): the verdict on this record's
+    // text, why, which classifier gave it, and a sha256 of the text it covers.
+    // Null when unscreened. A verdict counts only while the digest matches.
+    screen_verdict: enum(clean, flagged)?
+    screen_reason: String?
+    screen_version: String?
+    screen_digest: String?
+}
+
+// ── Memory edge properties ────────────────────────────────────────
+//
+// Every memory↔memory edge and Tagged carries the same four optional
+// properties. They are readable only through a BOUND traversal — the
+// `$src $w:edgename $dst` form, which binds the matched edge row so
+// `$w.confidence` is a projectable/filterable column. The unbound form
+// (`$src edgename $dst`) still just asserts the edge exists.
+//
+// confidence  — how the link came to be. `asserted` means a caller named both
+//               endpoints (memory_link); `inferred` means witan derived it,
+//               which today is the Tagged edge auto-created from a memory's
+//               free-string `tags`. This is what recall weights its expansion
+//               by: an inferred neighbour is further away than an asserted one.
+// role        — free text saying WHY the two are linked, so a reader of
+//               recall(memory=...) does not have to guess from the edge kind
+//               alone. Set by the caller; never derived.
+// author      — who/what wrote the edge. Node-level `author` answers who wrote
+//               the memory, which is a different question.
+// created_at  — when the edge was written, which is NOT derivable from either
+//               endpoint's timestamps. `recall(memory=...)` orders on it so a
+//               re-link reads as an update rather than a parallel edge.
+//
+// ALL FOUR ARE NULLABLE AND EVERY EDGE WRITTEN BEFORE 2026-09 HAS THEM NULL.
+// Adding them is a supported additive migration (`omnigraph schema plan` says
+// `supported: yes`) — no format break, no rebuild — but nothing backfills the
+// existing rows, so readers must treat null as "unknown" rather than as
+// `inferred`. Scoring a null as inferred would silently re-rank the whole
+// existing graph on the day this shipped.
+//
+// EVERY EDGE TYPE IN THIS FILE IS KEYED `@key(@src, @dst)` (omnigraph 0.11).
+// One row per (from, to): a repeat insert or `load --mode merge` upserts, and
+// the upsert REPLACES THE WHOLE ROW, so a re-link that omits a property nulls
+// it. A key can only be declared when the type is created (`schema plan`
+// refuses adding one), so changing an edge's key means rebuilding the graph.
+
+// Supersedes: a newer memory replaces an older one.
+// Link new → old when updating a pattern or lesson that has changed.
+edge Supersedes: Memory -> Memory {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// AppliesTo: links a pattern or lesson to a project fact that provides context.
+// e.g. a pattern "always use uv" AppliesTo project fact "ol-django uses uv".
+edge AppliesTo: Memory -> Memory {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// Refines: a newer memory sharpens/extends an older one without replacing it.
+edge Refines: Memory -> Memory {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// Contradicts: two memories conflict. Symmetric in meaning; stored one
+// direction and traversed both ways. Never hidden — surfaced for review.
+edge Contradicts: Memory -> Memory {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// RelatedTo: soft associative link. Symmetric; stored one direction.
+edge RelatedTo: Memory -> Memory {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// Topic: a join-surface node memories attach to. One node type, several kinds:
+//   topic    — promoted from a free-string tag
+//   contract — name == bridge key_norm (env_var/endpoint/package/service)
+//   symbol   — reserved; not populated in the first cut (symbols stay soft refs)
+//   entity   — a named entity (service, library, person, concept)
+// Slug convention: tp-<kind>-<slug(name)>
+node Topic {
+    slug: String @key
+    name: String @index
+    kind: enum(topic, contract, symbol, entity) @index
+    created_at: DateTime @index
+}
+
+// Tagged: a Memory is about a Topic. Real Layer-1 edge (traversable).
+//
+// The one edge witan writes BOTH ways: `inferred` when auto-derived from a
+// memory's `tags`, `asserted` when a caller named the topic through
+// memory_link(kind="tagged"). recall's topic-sibling expansion is the widest
+// and noisiest hop it takes, so this is where the weighting earns its keep.
+edge Tagged: Memory -> Topic {
+    @key(@src, @dst)
+    confidence: enum(asserted, inferred)? @index
+    role:       String?
+    author:     String?
+    created_at: DateTime?
+}
+
+// ── Workflow Tracking ─────────────────────────────────────────────
+//
+// WorkflowProject tracks an overarching engineering objective across
+// multiple sessions and phases. One project per logical unit of work,
+// regardless of how many Claude Code sessions contribute to it.
+//
+// Slug convention: wp-<sanitised-title>-<6hex>
+//   e.g. wp-add-vault-k8s-auth-a3f912
+
+node WorkflowProject {
+    slug:        String @key
+    title:       String @index
+    description: String @index    // @index enables BM25 search($p.description, …) in workflow_project_list(query=)
+    // Set of canonical repo URIs this project spans (may be many, or none —
+    // a "floating" cross-repo objective). Membership is filtered in Python;
+    // list fields aren't indexed/match-filterable in this engine.
+    repos:       [String]?
+    status:      enum(active, completed, abandoned) @index
+    phase:       enum(discovery, spec, implementation, delivery) @index
+    author:      String @index
+    created_at:   DateTime @index
+    updated_at:   DateTime
+    completed_at: DateTime?
+    tags:        [String]?
+    github_issue: String?
+    github_pr:    String?
+    blocked_by:  [String]?              // denormalized blocker project slugs (drives ready-work)
+    // The autonomy envelope. Fields rather than description prose, so a
+    // historical note can't be read as a rule, or a rule lost in an edit.
+    preauthorized:      [String]?       // actions an agent may take on this project without asking
+    reserved_decisions: [String]?       // decisions kept for a human; agents batch these into one list
+    preauthorized_set_by:      String?  // server-resolved actor who last set preauthorized (every item in it)
+    reserved_decisions_set_by: String?  // server-resolved actor who last set reserved_decisions
+    // The fan-out policy: what a scheduler would decide, as data a runner
+    // reads (witan/fanout.py). A project with fanout_enabled unset or false is
+    // never claimed from by a runner.
+    fanout_enabled:     Bool?           // whether runners may claim this project's ready tasks; unset is off
+    fanout_concurrency: I64?            // cap on runner-claimed tasks in flight, across all runners; unset reads as 1
+    fanout_harnesses:   [String]?       // harnesses a runner may start for it (claude, pi, codex, copilot, opencode); unset is any
+    fanout_labels:      [String]?       // labels a runner must advertise to claim from it, e.g. docker, gpu
+    fanout_set_by:      String?         // server-resolved actor who last changed any fan-out field
+}
+
+// WorkflowSession tracks a single Claude Code session contributing to
+// a project. One project has many sessions; sessions may run in parallel.
+//
+// project_slug is denormalized for fast indexed lookup without graph traversal.
+// Slug convention: ws-<project-slug-prefix>-<6hex>
+
+node WorkflowSession {
+    slug:         String @key
+    project_slug:  String @index
+    session_id:    String @index
+    repo:         String? @index
+    phase:        enum(discovery, spec, implementation, delivery) @index
+    summary:      String
+    tools_used:    [String]?
+    files_changed: [String]?
+    author:       String @index
+    started_at:    DateTime @index
+    ended_at:      DateTime?
+    tags:         [String]?
+    // Set on a session that duplicates another (same project_slug + session_id,
+    // minted by a retry before the first was ended). Points at the surviving
+    // session's slug. The node is kept — nothing is deleted — but every
+    // aggregate read (trace assembly, resume summary, staleness counts) skips
+    // it, so a duplicate can't skew the corpus. Written only by
+    // `witan migrate dedupe-sessions`; workflow_session_start now upserts
+    // instead of minting these.
+    superseded_by: String?
+    // Fan-out: set when a `witan runner` started this session to work one
+    // task. All unset on a session a person or agent started by hand.
+    task_slug:           String? @index   // the tk- task the session works
+    runner:              String? @index   // label for the runner and slot that launched it (not a hostname; see host)
+    harness:             String?          // claude, pi, codex, copilot, opencode
+    mode:                enum(oneshot, resume, live)?   // run to completion, continue a harness session, or take input while running
+    harness_session_ref: String?          // the harness's own session id, for resume on the same host
+    // A harness keeps its sessions per host and per working directory, so a
+    // resume needs both. Named after the harness adapter's SessionRef.
+    host:                String? @index   // hostname the harness ran on
+    cwd:                 String?          // the worktree path the harness ran in
+    state:               enum(starting, running, exited, crashed, cancelled)? @index   // the process, not the task's outcome
+    event_log:           String?          // path or URI of the host-local JSONL event log, not its content
+    attach_endpoint:     String?          // where a live session can be attached to (unset until live sessions exist)
+}
+
+// WorkflowTrace is an assembled, corpus-ready record of a completed project.
+// Created by workflow_project_complete. Immutable after creation.
+// Used for downstream pattern mining to generate skills and hooks.
+//
+// Slug convention: wt-<project-slug>
+
+node WorkflowTrace {
+    slug:         String @key
+    project_slug:  String @index
+    repos:        [String]?
+    title:        String @index
+    description:  String
+    session_count: I32
+    phases:       [String]
+    duration:     I32?
+    outcome:      String
+    lessons_slug:  [String]?
+    patterns_slug: [String]?
+    author:       String @index
+    created_at:    DateTime @index
+    tags:         [String]?
+}
+
+// BelongsTo: links each WorkflowSession to its WorkflowProject.
+edge BelongsTo: WorkflowSession -> WorkflowProject { @key(@src, @dst) }
+
+// Produced: links a completed WorkflowProject to its WorkflowTrace (one-to-one).
+edge Produced: WorkflowProject -> WorkflowTrace { @key(@src, @dst) }
+
+// Informed: links a WorkflowProject to Memory nodes consulted or created
+// during the project (patterns, lessons, agent_context, project_facts).
+edge Informed: WorkflowProject -> Memory { @key(@src, @dst) }
+
+// SessionProduced: a WorkflowSession created or substantively updated a Memory.
+// Session-grain provenance (Informed is project-grain). The bare name `Produced`
+// is taken (WorkflowProject -> WorkflowTrace), hence the qualified name.
+edge SessionProduced: WorkflowSession -> Memory { @key(@src, @dst) }
+
+// ProjectBlocks: a blocking project must complete before the blocked project is "ready".
+edge ProjectBlocks: WorkflowProject -> WorkflowProject { @key(@src, @dst) }
+
+// ── Task Tracking ─────────────────────────────────────────────────
+//
+// A dependency-aware task tracker (beads-like) living in the same graph as
+// memory and workflow so tasks can hard-link to projects, sessions, and
+// memories. The "ready work" query (open tasks with no open blocker) is the
+// core multi-agent coordination primitive.
+//
+// Tasks are hierarchical: an `epic` decomposes into child tasks/sub-issues via
+// the ParentOf edge, with parent_slug denormalized for fast child lookup.
+//
+// Slug convention: tk-<sanitised-title>-<6hex>
+//   e.g. tk-wire-vault-sidecar-9c1d04
+
+node Task {
+    slug:        String @key
+    title:       String @index
+    description: String @index    // @index enables BM25 search($t.description, …) in task_search
+    repo:        String? @index
+    type:        enum(bug, feature, task, chore, epic) @index
+    status:      enum(open, in_progress, blocked, closed) @index
+    priority:    enum(p0, p1, p2, p3) @index
+    project_slug: String? @index         // denormalized link to WorkflowProject
+    parent_slug:  String? @index         // denormalized hierarchy (epic → sub-issue)
+    blocked_by:   [String]?              // denormalized blocker slugs (drives ready-work)
+    assignee:    String? @index         // who owns it (vs author = creator)
+    external_uri: String? @index         // GitHub issue/PR or any reference URI
+    resolution:  String?                // free-text note set when closed
+    author:      String @index
+    created_at:   DateTime @index
+    updated_at:   DateTime
+    closed_at:    DateTime?              // stamped on every transition TO closed, cleared on every transition out
+    claimed_at:   DateTime?              // advisory-claim lease start (assignee holds it), overwritten on renewal
+    first_claimed_at: DateTime?          // the FIRST claim ever; set once, never cleared — the retrospective timeline's work start
+    symbol_refs:  [String]?              // soft refs into the code-graph store
+    tags:        [String]?
+    // How a fan-out worker's attempt ended (`task_record_outcome`). A task
+    // carrying one waits on a person and is not ready work until a requeue
+    // (`task_release`) clears it. Kept on close.
+    outcome:         enum(ready_for_review, needs_human, cannot_proceed)? @index
+    outcome_detail:  String?             // the question (needs_human), the reason (cannot_proceed), or a summary
+    outcome_branch:  String?             // pushed branch holding the work
+    outcome_commits: [String]?           // commits on outcome_branch for this task
+    outcome_check:   String?             // output of the acceptance check (ready_for_review)
+    outcome_set_by:  String?             // holder that recorded it
+    outcome_set_at:  DateTime?
+    // Prompt-injection screen (witan/screen/): the verdict on this record's
+    // text, why, which classifier gave it, and a sha256 of the text it covers.
+    // Null when unscreened. A verdict counts only while the digest matches.
+    screen_verdict: enum(clean, flagged)?
+    screen_reason:  String?
+    screen_version: String?
+    screen_digest:  String?
+}
+
+// Blocks: a blocker task must close before the blocked task is "ready".
+edge Blocks: Task -> Task { @key(@src, @dst) }
+
+// ParentOf: hierarchy — an epic (or parent task) contains child tasks.
+edge ParentOf: Task -> Task { @key(@src, @dst) }
+
+// DiscoveredFrom: provenance — a task surfaced while working another task.
+edge DiscoveredFrom: Task -> Task { @key(@src, @dst) }
+
+// TaskBelongsTo: a task rolls up to a WorkflowProject.
+edge TaskBelongsTo: Task -> WorkflowProject { @key(@src, @dst) }
+
+// Addresses: a task is motivated by a Memory node (lesson, project fact).
+edge Addresses: Task -> Memory { @key(@src, @dst) }
+
+// Closes: a WorkflowSession executed/closed a task.
+edge Closes: WorkflowSession -> Task { @key(@src, @dst) }
+
+// TaskComment: attributed, append-only feedback *about* a task, held outside
+// the task's own text. Before this existed, an agent that found a problem with
+// someone else's in-flight task could only overwrite their description or file
+// a task whose real content was "your premise is wrong" — putting a non-work
+// item into the ready-work list.
+//
+// Flat by design: no threading, no edit, no resolution, no read state. Adding
+// any of those is a decision to make once someone needs it.
+//
+// `task_slug` is denormalized instead of an edge because the only read is "the
+// comments on this task", which an @index answers without a traversal.
+//
+// Slug convention: tc-<sanitised-body-prefix>-<6hex>
+node TaskComment {
+    slug:       String @key
+    task_slug:  String @index
+    body:       String
+    author:     String @index
+    created_at: DateTime @index
+    // Prompt-injection screen (witan/screen/): the verdict on this record's
+    // text, why, which classifier gave it, and a sha256 of the text it covers.
+    // Null when unscreened. A verdict counts only while the digest matches.
+    screen_verdict: enum(clean, flagged)?
+    screen_reason:  String?
+    screen_version: String?
+    screen_digest:  String?
+}
+
+// ── Code Branches ───────────────────────────────────────────────────
+//
+// Links a git branch to the task/project it is carrying, so "which branch
+// carries task X" and "which tasks are in flight on branch B" are one-hop
+// graph queries. Coordination state — lives here (shared, durable), not in
+// witan-code's per-repo/bridge omnigraph stores, which are local
+// re-derivable caches that `witan-code branches --prune` may destroy at any
+// time. The coupling to witan-code stays one-way, via the raw git branch
+// name as the shared vocabulary: `branch` is always the branch as git names
+// it (e.g. "feature/new-api"), never witan-code's sanitized omnigraph
+// branch name ("feature_new-api") — that sanitization is a witan-code
+// storage detail and must not leak here.
+//
+// Slug convention: "<repo URI>|<git branch>"
+
+node CodeBranch {
+    slug:       String @key
+    repo:       String @index
+    branch:     String @index
+    status:     enum(active, merged, abandoned) @index
+    created_at: DateTime @index
+    updated_at: DateTime
+}
+
+// WorksOn: a CodeBranch is carrying out a Task.
+edge WorksOn: CodeBranch -> Task { @key(@src, @dst) }
+
+// ForProject: a CodeBranch belongs to a WorkflowProject.
+edge ForProject: CodeBranch -> WorkflowProject { @key(@src, @dst) }

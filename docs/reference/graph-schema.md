@@ -88,8 +88,9 @@ e.g. wp-add-vault-k8s-auth-a3f912
 | `updated_at` | `DateTime` |  |
 | `completed_at` | `DateTime?` |  |
 | `tags` | `[String]?` |  |
-| `github_issue` | `String?` |  |
+| `github_issue` | `String?` | superseded by tracker_ref; dropped in a later release |
 | `github_pr` | `String?` |  |
+| `tracker_ref` | `String? @index` | ExternalRef slug of the item this project is the work for |
 | `blocked_by` | `[String]?` | denormalized blocker project slugs (drives ready-work) |
 | `preauthorized` | `[String]?` | actions an agent may take on this project without asking |
 | `reserved_decisions` | `[String]?` | decisions kept for a human; agents batch these into one list |
@@ -100,6 +101,10 @@ e.g. wp-add-vault-k8s-auth-a3f912
 | `fanout_harnesses` | `[String]?` | harnesses a runner may start for it (claude, pi, codex, copilot, opencode); unset is any |
 | `fanout_labels` | `[String]?` | labels a runner must advertise to claim from it, e.g. docker, gpu |
 | `fanout_set_by` | `String?` | server-resolved actor who last changed any fan-out field |
+| `screen_verdict` | `enum(clean, flagged)?` |  |
+| `screen_reason` | `String?` |  |
+| `screen_version` | `String?` |  |
+| `screen_digest` | `String?` |  |
 
 ### `WorkflowSession`
 
@@ -186,7 +191,9 @@ e.g. tk-wire-vault-sidecar-9c1d04
 | `parent_slug` | `String? @index` | denormalized hierarchy (epic → sub-issue) |
 | `blocked_by` | `[String]?` | denormalized blocker slugs (drives ready-work) |
 | `assignee` | `String? @index` | who owns it (vs author = creator) |
-| `external_uri` | `String? @index` | GitHub issue/PR or any reference URI |
+| `external_uri` | `String? @index` | superseded by tracker_ref and change_refs; dropped in a later release |
+| `tracker_ref` | `String? @index` | ExternalRef slug of the item this task is the work for |
+| `change_refs` | `[String]?` | ExternalRef slugs of the pull requests that deliver it |
 | `resolution` | `String?` | free-text note set when closed |
 | `author` | `String @index` |  |
 | `created_at` | `DateTime @index` |  |
@@ -231,10 +238,61 @@ Slug convention: tc-&lt;sanitised-body-prefix&gt;-&lt;6hex&gt;
 | `body` | `String` |  |
 | `author` | `String @index` |  |
 | `created_at` | `DateTime @index` |  |
+| `source_url` | `String? @index` |  |
+| `source_actor` | `String?` |  |
 | `screen_verdict` | `enum(clean, flagged)?` |  |
 | `screen_reason` | `String?` |  |
 | `screen_version` | `String?` |  |
 | `screen_digest` | `String?` |  |
+
+### `ProjectComment`
+
+ProjectComment: TaskComment for a project.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `slug` | `String @key` |  |
+| `project_slug` | `String @index` |  |
+| `body` | `String` |  |
+| `author` | `String @index` |  |
+| `created_at` | `DateTime @index` |  |
+| `source_url` | `String? @index` |  |
+| `source_actor` | `String?` |  |
+| `screen_verdict` | `enum(clean, flagged)?` |  |
+| `screen_reason` | `String?` |  |
+| `screen_version` | `String?` |  |
+| `screen_digest` | `String?` |  |
+
+### `ExternalRef`
+
+A linked issue, pull request or other URL. At most one Task or
+WorkflowProject names an item in `tracker_ref`; the key does not enforce
+that, so every write that links one is fenced on the check.
+
+Slug convention: "&lt;provider&gt;:&lt;item&gt;", lowercased for GitHub, whose owner and
+repo names are case-insensitive. e.g. github:mitodl/hq#123
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `slug` | `String @key` |  |
+| `provider` | `String @index` | adapter name, or "web" for a link nothing syncs |
+| `item` | `String` | the provider's own spelling |
+| `url` | `String` |  |
+| `native_id` | `String?` | provider's stable id, to notice a transferred issue |
+| `tracker` | `String? @index` | the configured tracker it syncs with |
+| `synced` | `Bool` | false: recorded, never written to |
+| `comment_id` | `String?` |  |
+| `comment_digest` | `String?` |  |
+| `board_state` | `enum(pending, confirmed, released)?` |  |
+| `board_from` | `String?` |  |
+| `board_to` | `String?` |  |
+| `board_event_at` | `DateTime?` | newest status change seen when the move was recorded |
+| `inbound_cursor` | `DateTime?` |  |
+| `trigger_at` | `DateTime?` | time of the last intake trigger acted on |
+| `close_handled_at` | `DateTime?` | time of the last issue close acted on |
+| `settled_at` | `DateTime?` | read time of the run that published the final state |
+| `created_at` | `DateTime` |  |
+| `updated_at` | `DateTime` |  |
 
 ### `CodeBranch`
 

@@ -125,6 +125,10 @@ export interface TaskDetail extends TaskRow {
 	resolution: string | null;
 	symbol_refs: string[] | null;
 	author: string | null;
+	/** `ExternalRef` slug of the issue or link the task is the work for. */
+	tracker_ref: string | null;
+	/** `ExternalRef` slugs of the pull requests that deliver it. */
+	change_refs: string[] | null;
 	/** The question, the reason, or a summary, by `outcome`. */
 	outcome_detail?: string | null;
 	outcome_branch?: string | null;
@@ -189,7 +193,7 @@ export interface WorkflowProjectSummary extends WorkflowProjectCore {
 /**
  * The rollup's `project`, which is a twelve-field projection.
  *
- * NOT what `workflow_project_get` returns: that one carries seven more fields
+ * NOT what `workflow_project_get` returns: that one carries more fields
  * (see `WorkflowProjectDetail`). Sharing one interface between them made the
  * detail view unable to reach `description`, `blocked_by` or `blocks`, and
  * widening it instead would have promised the rollup fields it does not send.
@@ -208,6 +212,8 @@ export interface WorkflowProjectDetail extends WorkflowProject {
 	/** `blocked_by` resolved, in its order. Always present, possibly empty. */
 	blockers: ProjectBlocker[];
 	github_issue: string | null;
+	/** `ExternalRef` slug of the issue or link the project is the work for. */
+	tracker_ref: string | null;
 	tags: string[] | null;
 	created_at: string;
 	completed_at: string | null;
@@ -705,6 +711,8 @@ export function isTaskDetail(value: unknown): value is TaskDetail {
 			description: nullable(str),
 			resolution: nullable(str),
 			symbol_refs: strList,
+			tracker_ref: nullable(str),
+			change_refs: strList,
 			author: nullable(str),
 			comments: arrayOf(isTaskComment),
 			blocks: arrayOf(str),
@@ -782,6 +790,7 @@ export function isWorkflowProjectDetail(
 			matches(v, { slug: str, title: str, status: str, phase: workflowPhase }),
 		),
 		github_issue: nullable(str),
+		tracker_ref: nullable(str),
 		tags: strList,
 		created_at: str,
 		completed_at: nullable(str),

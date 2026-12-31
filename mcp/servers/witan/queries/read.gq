@@ -753,7 +753,7 @@ query get_workflow_project($slug: String) {
     return {
         $p.slug, $p.title, $p.description, $p.repos,
         $p.status, $p.phase, $p.author, $p.tags,
-        $p.github_issue, $p.github_pr,
+        $p.github_issue, $p.github_pr, $p.tracker_ref,
         $p.created_at, $p.updated_at, $p.completed_at,
         $p.blocked_by, $p.preauthorized, $p.reserved_decisions,
         $p.preauthorized_set_by, $p.reserved_decisions_set_by,
@@ -1201,8 +1201,8 @@ query get_task($slug: String) {
         $t.slug, $t.title, $t.description, $t.repo,
         $t.type, $t.status, $t.priority,
         $t.project_slug, $t.parent_slug, $t.blocked_by,
-        $t.assignee, $t.external_uri, $t.resolution,
-        $t.symbol_refs, $t.tags, $t.author,
+        $t.assignee, $t.external_uri, $t.tracker_ref, $t.change_refs,
+        $t.resolution, $t.symbol_refs, $t.tags, $t.author,
         $t.created_at, $t.updated_at, $t.closed_at, $t.claimed_at,
         $t.first_claimed_at,
         $t.outcome, $t.outcome_detail, $t.outcome_branch, $t.outcome_commits,
@@ -1232,8 +1232,8 @@ query get_tasks_by_slugs($slugs: [String]) {
         $t.slug, $t.title, $t.description, $t.repo,
         $t.type, $t.status, $t.priority,
         $t.project_slug, $t.parent_slug, $t.blocked_by,
-        $t.assignee, $t.external_uri, $t.resolution,
-        $t.symbol_refs, $t.tags, $t.author,
+        $t.assignee, $t.external_uri, $t.tracker_ref, $t.change_refs,
+        $t.resolution, $t.symbol_refs, $t.tags, $t.author,
         $t.created_at, $t.updated_at, $t.closed_at, $t.claimed_at,
         $t.first_claimed_at,
         $t.outcome, $t.outcome_detail, $t.outcome_branch, $t.outcome_commits,
@@ -1637,4 +1637,78 @@ query list_all_task_authors() {
 query list_all_task_comment_authors() {
     match { $c: TaskComment }
     return { $c.slug, $c.author }
+}
+
+query list_all_project_comment_authors() {
+    match { $c: ProjectComment }
+    return { $c.slug, $c.author }
+}
+
+// ── External references (ADR 0014) ──────────────────────────────────
+
+query external_refs($slugs: [String]) {
+    match {
+        $r: ExternalRef
+        $r.slug in $slugs
+    }
+    return {
+        $r.slug, $r.provider, $r.item, $r.url, $r.tracker, $r.synced,
+        $r.created_at, $r.updated_at
+    }
+}
+
+query tasks_by_tracker_ref($tracker_ref: String) {
+    match {
+        $t: Task { tracker_ref: $tracker_ref }
+    }
+    return { $t.slug }
+}
+
+query projects_by_tracker_ref($tracker_ref: String) {
+    match {
+        $p: WorkflowProject { tracker_ref: $tracker_ref }
+    }
+    return { $p.slug }
+}
+
+// Every record, for `witan migrate external-refs`. No `limit`: a record left
+// out would keep its old field and never be carried over.
+query task_external_fields() {
+    match {
+        $t: Task
+    }
+    return {
+        $t.slug, $t.status, $t.external_uri, $t.tracker_ref, $t.change_refs,
+        $t.description
+    }
+}
+
+query project_external_fields() {
+    match {
+        $p: WorkflowProject
+    }
+    return {
+        $p.slug, $p.status, $p.github_issue, $p.github_pr, $p.tracker_ref,
+        $p.description
+    }
+}
+
+query task_refs_by_slugs($slugs: [String]) {
+    match {
+        $t: Task
+        $t.slug in $slugs
+    }
+    return {
+        $t.slug, $t.tracker_ref, $t.change_refs
+    }
+}
+
+query project_refs_by_slugs($slugs: [String]) {
+    match {
+        $p: WorkflowProject
+        $p.slug in $slugs
+    }
+    return {
+        $p.slug, $p.tracker_ref
+    }
 }

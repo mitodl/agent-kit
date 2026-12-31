@@ -372,6 +372,31 @@ kubectl -n witan delete job $JOB
 
 **5. User verifies** through the deployment, as in step 4 of the cutover above.
 
+## External references on a deployment
+
+`witan migrate external-refs` needs a store, so for a deployed graph an
+operator runs it in-cluster, the same way as `repo-keys` above, once the
+omnigraph-server and witan images that carry the new schema are both live.
+Run it with `--dry-run` first and read the choices it made for issues several
+records name. `--keep <url>=<slug>` changes a choice, only before it is written.
+It exits non-zero while an issue is left that no rule settles; give each a
+`--keep` and re-run.
+
+## Links and sync state in a merge
+
+A merge does not move a link the target has: a task or project it already links
+keeps that link, and one whose incoming issue another record holds arrives
+without it. Either way the incoming URL is added to the record's
+description and `witan migrate merge` lists it. An `ExternalRef` the target
+already holds is never overwritten, so its status comment and board state stay.
+A link removed in the source (`tracker_url ""`) is not removed from the target:
+remove it there too.
+
+A link made on the target while a merge is running can still leave two records
+on one issue. The merge checks after writing, lists them and exits non-zero, and
+`witan migrate external-refs --dry-run` lists any pair left behind. Keep one and
+clear the others with `tracker_url ""`.
+
 ## Fallback: no `witan` CLI, only `omnigraph`
 
 ```bash

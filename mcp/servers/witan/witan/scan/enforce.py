@@ -86,6 +86,9 @@ FIELD_MAP: dict[str, tuple[str, tuple[str, ...]]] = {
         ),
     ),
     "insert_task_comment": ("TaskComment", ("body",)),
+    # A web reference's slug and item are built from the URL, so the caller
+    # also refuses a blocked one before deriving them (`server._ref_from_url`).
+    "insert_external_ref": ("ExternalRef", ("url", "item")),
 }
 
 
@@ -99,10 +102,11 @@ _FieldFindings = tuple[
 
 
 #: Writes of a node no single repo owns. A Topic is shared by every repo's
-#: memories and its name is its slug, so its scan takes the strictest policy
-#: across the base config and every ``[scan.overlay]`` (``ScanConfig.strictest``)
-#: rather than the base one a write with no ``repo`` would otherwise get.
-CROSS_REPO_QUERIES = frozenset({"insert_topic"})
+#: memories and an ExternalRef by every record naming its item, and each is
+#: keyed on the text written, so its scan takes the strictest policy across the
+#: base config and every ``[scan.overlay]`` (``ScanConfig.strictest``) rather
+#: than the base one a write with no ``repo`` would otherwise get.
+CROSS_REPO_QUERIES = frozenset({"insert_topic", "insert_external_ref"})
 
 
 #: What :meth:`WriteGuard.stored_text` returns for a value it could not scan.

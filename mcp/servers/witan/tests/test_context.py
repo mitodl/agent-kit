@@ -3,12 +3,14 @@ focused on the CodeBranch "In-Flight Branch" section, and on the
 `witan inject-context` command never failing the hook."""
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -2001,3 +2003,129 @@ def test_inject_context_remote_one_failed_read_costs_only_its_own_block(
     assert "## Active Workflow Projects" in text
     assert "## Ready Tasks" in text
     assert "Ready one" in text
+
+
+def _show_live(monkeypatch):
+    """Answer every live lookup with a line naming the URL, without ``gh``."""
+    from witan import live_pr
+
+    monkeypatch.setattr(live_pr, "enabled", lambda: True)
+    monkeypatch.setattr(live_pr, "live_state", lambda url: {"url": url})
+    monkeypatch.setattr(live_pr, "describe", lambda state: f"live {state['url']}")
+
+
+_ISSUE = "https://github.com/test/ctx/issues/3"
+_PR = "https://github.com/test/ctx/pull/4"
+
+
+@requires_omnigraph
+def test_inject_context_reads_the_reference_fields(tmp_path, monkeypatch):
+    from witan import context as ctx_module
+    from witan import server as srv
+
+    monkeypatch.setenv("WITAN_CONTEXT_TTL", "0")
+    store, queries_dir = _setup(tmp_path, monkeypatch, "https://github.com/test/ctx")
+    base = _git_repo(tmp_path / "r")
+    _git(base, "checkout", "-q", "-b", "feature/refs")
+    monkeypatch.chdir(base)
+    _show_live(monkeypatch)
+
+    _unwrap(srv.workflow_project_create)(
+        title="tracked", description="d", tracker_url=_ISSUE
+    )
+    branch = _unwrap(srv.task_create)(title="on a branch", description="d")["slug"]
+    _unwrap(srv.task_claim)(branch)
+    srv.task_update(branch, change_urls=[_PR])
+    _unwrap(srv.task_create)(
+        title="waiting", description="d", tracker_url="https://example.org/spec"
+    )
+
+    text = ctx_module.inject_context(str(store), queries_dir, None)
+
+    assert f"Issue: {_ISSUE}" in text
+    assert f"live {_ISSUE}" in text
+    assert f"live {_PR}" in text
+    assert " · https://example.org/spec" in text
+
+
+@requires_omnigraph
+def test_inject_context_survives_a_store_without_the_reference_fields(
+    tmp_path, monkeypatch
+):
+    from witan import config as cfg_mod
+    from witan import context as ctx_module
+
+    store = tmp_path / "old.omni"
+    schema = Path(__file__).parent / "fixtures" / "schema_before_external_refs.pg"
+    subprocess.run(
+        ["omnigraph", "init", "--schema", str(schema), str(store)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    monkeypatch.setenv("WITAN_REPO", "https://github.com/test/ctx-old")
+    monkeypatch.setenv("WITAN_CONTEXT_TTL", "0")
+    queries_dir = cfg_mod.load().queries_dir
+    row = {
+        "slug": "tk-old",
+        "title": "from before",
+        "description": "d",
+        "type": "task",
+        "status": "open",
+        "priority": "p2",
+        "external_uri": _ISSUE,
+        "author": "pytest",
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+    }
+    data = tmp_path / "seed.jsonl"
+    data.write_text(json.dumps({"type": "Task", "data": row}) + "\n")
+    subprocess.run(
+        [
+            "omnigraph",
+            "load",
+            "--data",
+            str(data),
+            "--mode",
+            "merge",
+            "--target",
+            str(store),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    text = ctx_module.inject_context(str(store), queries_dir, None)
+
+    assert "from before" in text
+    assert f" · {_ISSUE}" in text
+
+
+def test_inject_context_remote_reads_the_reference_fields(tmp_path, monkeypatch):
+    from witan import context as ctx_module
+
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("WITAN_CONTEXT_TTL", "0")
+    monkeypatch.setenv("WITAN_REPO", "https://github.com/test/ctx")
+    _show_live(monkeypatch)
+    server = _FakeRemoteServer(
+        projects=[
+            {
+                "slug": "wp-r",
+                "title": "tracked",
+                "phase": "spec",
+                "tracker_url": _ISSUE,
+            }
+        ],
+        ready=[
+            {"slug": "tk-r", "title": "waiting", "change_urls": [_PR], "status": "open"}
+        ],
+        sessions_by_project={},
+    )
+
+    text = ctx_module.inject_context_remote(server, "https://witan.example.org/mcp")
+
+    assert f"Issue: {_ISSUE}" in text
+    assert f"live {_ISSUE}" in text
+    assert f" · {_PR}" in text

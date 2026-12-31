@@ -109,13 +109,28 @@ of the item the record is the work for. `Task` also gains
 Separating the two is what makes "move the card when the PR merges" possible.
 With one field, recording the PR overwrites the link to the issue.
 
-One item links to at most one record, a task or a project. Two records reporting
-on one card would each undo the other's status. The node's key does not enforce
+An item a tracker provider holds links to at most one record, a task or a
+project. Two records reporting on one card would each undo the other's status.
+Amended 2026-12-28: a `web` reference may be named by any number of records,
+because nothing syncs to a web link. Its node has no `tracker`, is `synced:
+false`, and its `trigger_at`, `close_handled_at` and `inbound_cursor` stay
+empty. Linking and unlinking never write to a web node that is already there, so
+what one record does leaves the others' links as they were. A GitHub issue in a
+repository no tracker is configured for still follows the one-record rule, since
+configuring the tracker later would sync it. The node's key does not enforce
 this, since two records could name the same node. The write does: the record and
 its `ExternalRef` go in one commit, fenced on the graph head read by the check
 that no other record names the item. `task_create` is not fenced today, so
 linking adds that. A run that stops during intake therefore leaves both or
 neither, and the next run cannot create a second task.
+
+Amended 2026-12-28: `tracker_url: ""` on either update tool removes a record's
+link. Removing or re-pointing it sets `synced: false` on the old node in the
+same fenced commit and keeps the rest of its sync state, so no item keeps
+syncing with no record behind it. A node another record still holds is left as
+it is. When `external_uri` or `github_issue` names the old item, removing
+empties it and re-pointing sets it to the new URL, or the migration would link
+the old item again.
 
 The node may already exist, from the migration or an earlier link. The same
 fenced read finds it, and linking then updates only `tracker`, `synced` and the
@@ -123,7 +138,7 @@ three times below. It never replaces the row, which would lose the comment id
 and the record that a person holds the card.
 
 Linking and backfill set `trigger_at`, `close_handled_at` and `inbound_cursor`
-to the time of linking. Intake sets `trigger_at` to the trigger's own time.
+to the time of linking, except on a web link. Intake sets `trigger_at` to the trigger's own time.
 Labels, closes and comments older than the link therefore have no effect.
 
 The tool parameters follow the fields. `task_create`, `task_update`,
@@ -143,11 +158,16 @@ The migration has three steps, because a removed field cannot be read back:
 1. Add the node and the new fields.
 2. Run `witan migrate external-refs`. A GitHub PR URL becomes a `change_refs`
    entry, an issue URL becomes `tracker_ref`, and any other URL becomes a `web`
-   reference. Every row it creates has `synced: false`. When several records
-   name one issue, the command lists them, links none and exits non-zero. A
-   person reruns it with `--keep <issue-url>=<slug>` to say which record gets
-   the link. Each of the others gets the URL added to its description, so the
-   association is not lost.
+   reference. Every row it creates has `synced: false`. Amended 2026-12-28:
+   records sharing a web link are all linked to it. When several records name
+   one issue, a link made before the migration wins; otherwise the command
+   gives it to the only project among them, or failing that to the only record
+   still live (a task not closed, an active project). It prints each choice, and
+   `--dry-run` prints them without writing. An issue neither rule settles is
+   listed, linked to nothing, and makes the command exit non-zero.
+   `--keep <issue-url>=<slug>` says which record gets an issue, overriding the
+   two rules (not an existing link). Each record that does not get it has the
+   URL added to its description, so the association is not lost.
 3. Drop the old fields in a later release. The schema migration in that release
    refuses to run while any record has a value in an old field that step 2 has
    not carried over, so an unresolved duplicate blocks the drop.

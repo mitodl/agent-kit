@@ -14,7 +14,7 @@ from witan_core.client_instance import CLIENT_INSTANCE_ENV, new_client_instance
 from witan_core.observability import get_logger
 
 from .. import config as config_module
-from .. import envelope, provenance
+from .. import envelope, provenance, refs
 from .. import repo as repo_module
 from ..config import Config
 from ..harness.transport import agent_environ
@@ -340,13 +340,14 @@ def _run_prompt(
         f"Title:    {t.get('title', '')}",
         f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}",
     ]
-    for label, key in (
-        ("Repo", "repo"),
-        ("Project", "project_slug"),
-        ("Reference", "external_uri"),
+    for label, value in (
+        ("Repo", t.get("repo")),
+        ("Project", t.get("project_slug")),
+        ("Reference", " ".join(refs.item_urls(t, "external_uri"))),
+        ("Changes", " ".join(t.get("change_urls") or [])),
     ):
-        if t.get(key):
-            lines.append(f"{label}:{' ' * (10 - len(label))}{t[key]}")
+        if value:
+            lines.append(f"{label}:{' ' * (10 - len(label))}{value}")
     if t.get("symbol_refs"):
         lines.append(
             f"Symbols:  {', '.join(t['symbol_refs'])}  (use the code_* tools to inspect)"
@@ -408,8 +409,8 @@ def _project_run_prompt(
     repos = p.get("repos") or []
     if repos:
         lines.append(f"Repos:    {', '.join(repos)}")
-    if p.get("github_issue"):
-        lines.append(f"Issue:    {p['github_issue']}")
+    if issues := refs.item_urls(p, "github_issue"):
+        lines.append(f"Issue:    {' '.join(issues)}")
     lines += [
         "",
         "Description:",

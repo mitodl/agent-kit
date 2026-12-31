@@ -220,6 +220,7 @@ _ADMIN_ONLY = frozenset(
         "apply_schema",
         "migrate_topics",
         "migrate_repo_keys",
+        "migrate_external_refs",
         "migrate_dedupe_sessions",
         "migrate_storage_format",
         "_topic_schema_present",
@@ -664,6 +665,8 @@ class RemoteServerProxy(RemoteMCPProxy):
             "passthrough": 0,
             "duplicate_slugs": 0,
         }
+        # Keyed by URL: a later batch can name the same item again.
+        doubled: dict[str, dict] = {}
         # Threaded batch to batch rather than reduced at the end: the source is
         # split across batches, so no single result covers it, and folding the
         # running value in server-side keeps every timestamp comparison on the
@@ -688,6 +691,9 @@ class RemoteServerProxy(RemoteMCPProxy):
             # two batches would reach a keyed graph twice.
             rows, collapsed = normalize_export(rows)
             totals["duplicate_slugs"] += collapsed
+            # Batches commit on their own, so a merge that stops between two
+            # must not leave a record naming a reference still to come.
+            rows.sort(key=lambda row: row.get("type") != "ExternalRef")
             # MCP_LOAD_MAX_BYTES, not the default: these rows ride as a JSON
             # tool parameter, so the binding ceiling is the MCP session's 4 MiB
             # body cap, not omnigraph's much larger buffered-body one.
@@ -785,6 +791,7 @@ class RemoteServerProxy(RemoteMCPProxy):
                 decisions.extend(result.get("decisions") or [])
                 for key in totals:
                     totals[key] += result.get(key, 0)
+                doubled.update({d["url"]: d for d in result.get("doubled") or []})
                 # Same rule as the watermark below, and the same reason: a
                 # deployment that does not report these leaves the merge
                 # unverifiable, and a total summed over the batches that DID
@@ -810,6 +817,7 @@ class RemoteServerProxy(RemoteMCPProxy):
             "source_rows": source_rows if accounted else None,
             "batches": applied,
             "batches_applied": applied,
+            "doubled": list(doubled.values()),
             **totals,
         }
 

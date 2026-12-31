@@ -28,8 +28,10 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import time
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,14 +52,26 @@ _GH_TIMEOUT_SECONDS = 5.0
 # state changes in practice, and the rendered line carries its fetch time.
 _CACHE_TTL_SECONDS = 120.0
 
-# The URL fields that link a record to GitHub, by the tool that returns it.
+# The single-URL field that links a record to GitHub, by the tool that returns
+# it. A record's tracker_url and change_urls are read too (`linked_urls`).
 LINKED_FIELDS = {"task_get": "external_uri", "workflow_project_get": "github_pr"}
 
+# One spelling per item, so that one item gets one ``ExternalRef``. Scheme and
+# host match in any case, and only as ASCII. Userinfo, a default port, a
+# trailing dot on the host and `www.` do not change which item is named, so
+# they are accepted and dropped. Anything else that could name a different
+# resource does not match: another port, a backslash before the host, a
+# non-ASCII character, an encoded reserved character, a dot segment.
 _URL = re.compile(
-    r"^(?:https?://)?(?:www\.)?github\.com/"
-    r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/(?P<kind>pull|issues)/(?P<number>\d+)"
-    r"(?:[/?#].*)?$"
+    r"^(?:(?i:https?)://(?:[^/?#@\\]*@)?)?"
+    r"(?i:(?:www\.)?github\.com\.?)(?::(?:443|80))?/"
+    r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/"
+    r"(?P<kind>pull|issues)/(?P<number>[0-9]{1,18})"
+    r"(?P<rest>/[^?#]*)?(?:[?#].*)?$"
 )
+_DOT_SEGMENTS = frozenset({".", ".."})
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
 
 _PR_FIELDS = "number,state,isDraft,reviewDecision,mergedAt,statusCheckRollup"
 _ISSUE_FIELDS = "number,state,closedAt"
@@ -83,17 +97,38 @@ def enabled() -> bool:
     return os.environ.get("WITAN_LIVE_PR", "1") != "0"
 
 
+def has_gap(value: str) -> bool:
+    """Whether ``value`` holds whitespace, a control or an invisible character."""
+    return any(c.isspace() or unicodedata.category(c).startswith("C") for c in value)
+
+
+def _decode_unreserved(url: str) -> str:
+    """``url`` with the escapes that never change its meaning (RFC 3986) decoded."""
+
+    def decoded(match: re.Match) -> str:
+        char = chr(int(match[1], 16))
+        return char if char in _UNRESERVED else match[0]
+
+    return _ESCAPE.sub(decoded, url)
+
+
 def parse(url: str) -> tuple[str, str, str] | None:
     """``(kind, canonical url, "owner/repo#N")`` for a GitHub PR or issue URL.
 
-    ``kind`` is ``"pr"`` or ``"issue"``. Accepts a URL without a scheme
-    (``github.com/o/r/pull/1``, the form the project-tracker skill shows) and
-    anything after the number (``/files``, ``#issuecomment-…``).
+    ``kind`` is ``"pr"`` or ``"issue"``. Accepts anything after the number
+    (``/files``, ``#issuecomment-…``), and a URL without a scheme
+    (``github.com/o/r/pull/1``) so values already stored that way still resolve.
+    The ``tracker_url`` and ``change_urls`` parameters refuse that form.
     """
-    match = _URL.match(url.strip())
-    if not match:
+    url = url.strip()
+    if has_gap(url) or not (match := _URL.match(_decode_unreserved(url))):
         return None
-    owner, repo, kind, number = match.group("owner", "repo", "kind", "number")
+    owner, repo, kind, number, rest = match.group(
+        "owner", "repo", "kind", "number", "rest"
+    )
+    if _DOT_SEGMENTS & {owner, repo, *(rest or "").split("/")}:
+        return None
+    number = int(number)
     return (
         "pr" if kind == "pull" else "issue",
         f"https://github.com/{owner}/{repo}/{kind}/{number}",
@@ -146,8 +181,39 @@ def live_state(url: str) -> dict[str, Any]:
         return {"error": f"live state lookup failed: {exc}"}
 
 
+def linked_urls(record: dict, field: str) -> list[str]:
+    """The GitHub URLs whose live state ``record`` should show.
+
+    Its pull requests (``change_urls``, then ``field`` when that is one not
+    already listed), or failing any, the items it tracks (``field`` when it
+    names another than ``tracker_url``, then ``tracker_url``).
+    """
+
+    def parsed(url: object) -> tuple[str, str, str] | None:
+        return parse(url) if isinstance(url, str) else None
+
+    legacy = parsed(record.get(field))
+    # Keyed on the item, since GitHub ignores case in `owner/repo`.
+    found = {
+        p[2].lower(): p[1]
+        for p in (parsed(u) for u in record.get("change_urls") or [])
+        if p is not None
+    }
+    if legacy and legacy[0] == "pr":
+        found.setdefault(legacy[2].lower(), legacy[1])
+    if found:
+        return list(found.values())
+    # `tracker_url` last: `live_pr` reports the last of them.
+    items = [legacy, parsed(record.get("tracker_url"))]
+    return list({p[2].lower(): p[1] for p in items if p is not None}.values())
+
+
 def annotate(record: Any, field: str) -> Any:
-    """Add ``live_pr`` to ``record`` when its ``field`` is a GitHub URL.
+    """Add ``live_pr`` to ``record`` for the GitHub URLs it links.
+
+    ``field`` is the record's single-URL field (:data:`LINKED_FIELDS`);
+    :func:`linked_urls` decides what is looked up. ``live_pr`` is the last of
+    them, and ``live_prs`` holds every one when there are several.
 
     Returns ``record`` unchanged when it is not a dict, carries no such URL
     (a URL that is not GitHub's is not an error worth reporting on every
@@ -155,10 +221,14 @@ def annotate(record: Any, field: str) -> Any:
     """
     if not enabled() or not isinstance(record, dict):
         return record
-    url = record.get(field)
-    if not isinstance(url, str) or parse(url) is None:
+    urls = linked_urls(record, field)
+    if not urls:
         return record
-    return {**record, "live_pr": live_state(url)}
+    states = [live_state(url) for url in urls]
+    annotated = {**record, "live_pr": states[-1]}
+    if len(states) > 1:
+        annotated["live_prs"] = states
+    return annotated
 
 
 def annotate_tool_results() -> None:

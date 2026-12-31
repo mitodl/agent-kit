@@ -18,11 +18,12 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from witan_core.observability import get_logger
 from witan_core.timeutil import parse_timestamp
 
-from . import envelope, live_pr, provenance, readiness, session_state
+from . import envelope, live_pr, provenance, readiness, refs, session_state
 from . import repo as repo_module
 from .graph import OmnigraphClient
 
@@ -400,11 +401,26 @@ def _live_urls(
     """
     if not live_pr.enabled():
         return []
-    urls = [t.get("external_uri") for t in held[:_HELD_TASK_LIMIT]]
-    urls += [t.get("external_uri") for t in open_branch_tasks]
-    urls += [p.get("github_pr") for p in projects[:3]]
-    linked = (u for u in urls if isinstance(u, str) and live_pr.parse(u))
-    return list(dict.fromkeys(linked))[:_LIVE_LOOKUP_LIMIT]
+    tasks = [*held[:_HELD_TASK_LIMIT], *open_branch_tasks]
+    urls = [u for t in tasks for u in live_pr.linked_urls(t, "external_uri")]
+    urls += [u for p in projects[:3] for u in live_pr.linked_urls(p, "github_pr")]
+    return list(dict.fromkeys(urls))[:_LIVE_LOOKUP_LIMIT]
+
+
+def _with_refs(
+    read: Callable,
+    node_type: Literal["Task", "WorkflowProject"],
+    rows: list[dict],
+    *,
+    debug: bool,
+) -> list[dict]:
+    """:func:`refs.attach`, or ``rows`` as they are when the store cannot answer
+    (one that has not applied the schema since ``ExternalRef`` was added)."""
+    try:
+        return refs.attach(read, node_type, rows)
+    except Exception:  # noqa: BLE001
+        _dbg_exc(debug, f"{node_type} reference read failed (showing old fields)")
+        return rows
 
 
 def _live_calls(urls: list[str]) -> dict[str, Callable[[], Awaitable[object]]]:
@@ -584,6 +600,24 @@ def inject_context(
         return client.read("read.gq", "list_task_comments", {"task_slug": slug})
 
     held = _held_by(all_rows, author)
+    ready = readiness.filter_ready(tasks, blocker_rows=all_rows)
+    # One read for every task the block can name, then each list picks up its
+    # rows. The projects shown are the first three.
+    shown = {
+        t["slug"]: t for t in (*held[:_HELD_TASK_LIMIT], *open_branch_tasks, *ready[:5])
+    }
+    shown = {
+        t["slug"]: t
+        for t in _with_refs(client.read, "Task", list(shown.values()), debug=debug)
+    }
+    held, open_branch_tasks, ready = (
+        [shown.get(t["slug"], t) for t in rows]
+        for rows in (held, open_branch_tasks, ready)
+    )
+    projects = [
+        *_with_refs(client.read, "WorkflowProject", projects[:3], debug=debug),
+        *projects[3:],
+    ]
     commented = _held_task_comments(held, comments_for, graph_uri, debug=debug)
 
     live_urls = _live_urls(held, open_branch_tasks, projects)
@@ -596,7 +630,6 @@ def inject_context(
     # ``all_rows`` is the all-Task scan ``tasks`` was sliced out of, so passing
     # it costs no read and lets a cross-repo blocker resolve to its real status
     # instead of defaulting to closed.
-    ready = readiness.filter_ready(tasks, blocker_rows=all_rows)
     _dbg(
         debug,
         f"ready={len(ready)} open_branch_tasks={len(open_branch_tasks)} "
@@ -767,8 +800,9 @@ def _render_context_block(
     # What this render actually delivers, which is what gets recorded below.
     rendered: list[tuple[dict, list[dict]]] = []
 
-    def live_line(url: object) -> list[str]:
-        return [f"  {live[url]}"] if isinstance(url, str) and url in live else []
+    def live_lines(record: dict, field: str = "external_uri") -> list[str]:
+        urls = live_pr.linked_urls(record, field)
+        return [f"  {live[url]}" for url in urls if url in live]
 
     # First, ahead of the projects and ready-work blocks. A comment on work you
     # are already holding is the only thing here addressed to you specifically,
@@ -792,7 +826,7 @@ def _render_context_block(
             lines.append(
                 f"- **{task.get('title', task['slug'])}** (slug: `{task['slug']}`)"
             )
-            lines.extend(live_line(task.get("external_uri")))
+            lines.extend(live_lines(task))
             for comment in shown:
                 body = " ".join((comment.get("body") or "").split())
                 if len(body) > _COMMENT_PREVIEW_CHARS:
@@ -817,9 +851,7 @@ def _render_context_block(
 
     named = {t["slug"] for t, _ in commented} | {t["slug"] for t in open_branch_tasks}
     held_live = [
-        t
-        for t in held[:_HELD_TASK_LIMIT]
-        if t["slug"] not in named and live_line(t.get("external_uri"))
+        t for t in held[:_HELD_TASK_LIMIT] if t["slug"] not in named and live_lines(t)
     ]
     if held_live:
         lines += [
@@ -834,7 +866,7 @@ def _render_context_block(
         ]
         for t in held_live:
             lines.append(f"- **{t.get('title', t['slug'])}** (slug: `{t['slug']}`)")
-            lines.extend(live_line(t.get("external_uri")))
+            lines.extend(live_lines(t))
         lines.append("")
 
     if projects:
@@ -850,9 +882,9 @@ def _render_context_block(
         for p in projects[:3]:
             lines.append(f"- **{p['title']}** (slug: `{p['slug']}`)")
             lines.append(f"  Phase: {p['phase']}")
-            if p.get("github_issue"):
-                lines.append(f"  Issue: {p['github_issue']}")
-            lines.extend(live_line(p.get("github_pr")))
+            if issues := refs.item_urls(p, "github_issue"):
+                lines.append(f"  Issue: {' '.join(issues)}")
+            lines.extend(live_lines(p, "github_pr"))
             lines.extend(envelope.context_lines(p))
             lines.extend(
                 _project_session_lines(sessions_by_project.get(p["slug"], []), p)
@@ -875,7 +907,7 @@ def _render_context_block(
         for t in open_branch_tasks:
             held_by = f" (claimed by {t['assignee']})" if t.get("assignee") else ""
             lines.append(f"- **{t['title']}** (slug: `{t['slug']}`){held_by}")
-            lines.extend(live_line(t.get("external_uri")))
+            lines.extend(live_lines(t))
         lines += [
             "",
             "This is likely the work this session should continue, not a new task.",
@@ -895,7 +927,10 @@ def _render_context_block(
             "",
         ]
         for t in ready[:5]:
-            ext = f" · {t['external_uri']}" if t.get("external_uri") else ""
+            urls = refs.item_urls(t, "external_uri") or t.get("change_urls") or []
+            # Two only when the old field names a second item.
+            shown = urls if t.get("tracker_url") else urls[:1]
+            ext = f" · {' '.join(shown)}" if shown else ""
             lines.append(
                 f"- `[{t.get('priority', 'p2')}]` **{t['title']}**"
                 f" (slug: `{t['slug']}`){ext}"

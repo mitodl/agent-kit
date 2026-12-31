@@ -637,6 +637,45 @@ isn't applied yet (`migrate schema` first). No flags.
 witan migrate topics
 ```
 
+### `migrate external-refs`
+
+Carry `external_uri` and `github_issue` over to `tracker_ref` and
+`change_refs` ([ADR 0014](adr/0014-tracker-sync.md)). Nothing it creates is
+synced, the old fields are left in place, and it is safe to re-run.
+
+```bash
+witan migrate external-refs --dry-run
+witan migrate external-refs
+witan migrate external-refs --keep https://github.com/org/repo/issues/7=tk-the-work-abc123
+```
+
+Records sharing a web link are all linked to it, since nothing syncs to one. An
+issue several records name goes to, in order:
+
+1. the record already linked to it;
+2. the only project among them;
+3. the only one still live (a task not closed, an active project).
+
+Each such choice is printed. An issue none of these settles is listed, linked to
+nothing, and makes the command exit non-zero until `--keep <url>=<slug>` picks
+one. The records that do not get an issue have its URL added to their
+description. `--keep` overrides rules 2 and 3, on a run before the choice is
+written, so look at `--dry-run` first.
+
+A value that is not one URL (free text, or a URL followed by more) is added to
+the record's description as it is. No reference is made for it, so it is never
+a duplicate. It is listed with the noted records.
+
+The new tool parameters take only a single `http` or `https` URL. A GitHub issue
+or pull request has one reference however its URL is spelled: the case of the
+scheme and host, `www.`, a trailing dot, userinfo, a default port, leading zeros,
+a query or a fragment make no difference. A spelling that could name something
+else (another port, a non-ASCII character, an encoded `/`, a `..` segment) is a
+plain web link.
+
+It runs against a store, not through a deployment's MCP endpoint (see the
+[migration runbook](migration-runbook.md) for running it in-cluster).
+
 ### `migrate dedupe-sessions`
 
 Reconcile `WorkflowSession` nodes that a pre-upsert `workflow_session_start`

@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, NamedTuple, TypeVar
 
 import anyio.to_thread
 from fastmcp import Context, FastMCP
@@ -47,6 +47,7 @@ from witan_core.observability import get_logger
 from witan_core.observability.middleware import ObservabilityMiddleware
 from witan_core.omnigraph import (
     WriteContention,
+    WriteIndeterminate,
     acquire_store_flock,
     init_cli_args,
     release_store_flock,
@@ -68,6 +69,7 @@ from . import (
     merge_report,
     provenance,
     readiness,
+    refs,
     scan,
     screen,
     session_state,
@@ -197,6 +199,7 @@ def _ensure_graph(graph_uri: str) -> None:
 cfg = cfg_module.load()
 rank_cfg = cfg_module.load_rank_config()
 scan_cfg = cfg_module.load_scan_config()
+tracker_cfg = cfg_module.load_tracker_configs()
 identity_cfg = cfg_module.load_identity_config()
 # Resolved here so a bad lease length fails the server's start, not its first
 # claim or readiness read.
@@ -1312,6 +1315,241 @@ def _retry_fenced(attempt_once: Callable[[], _T], exhausted: str) -> _T:
     raise AssertionError("unreachable: the loop returns or raises")
 
 
+class AlreadyLinked(ValueError, Refusal):
+    """A write would give one tracker item a second record."""
+
+    def __init__(self, ref: refs.Ref, record: str) -> None:
+        super().__init__(
+            f"{ref.url} is already linked to {record}, and one issue links to one "
+            "record. Nothing was written."
+        )
+
+
+def _ref_from_url(url: str) -> refs.Ref:
+    """The reference a caller's ``url`` names, scanned as ``insert_external_ref``
+    stores it.
+
+    Refused before anything is derived from it: the slug and ``tracker_ref``
+    are built from the URL and are not scanned themselves. Refused too when
+    scanning fails, or redacts part of what the URL names, since what is left
+    would link something else or nothing.
+    """
+    url = url.strip()
+    if client.guard is not None:
+        client.guard.refuse_blocked("insert_external_ref", {"url": url})
+    stored = _slug_text("insert_external_ref", "url", url, None)
+    if not refs.is_url(url):
+        raise ValueError(
+            f"{stored!r} is not a single http(s) URL, and only one can be linked. "
+            "Include the https:// prefix. Nothing was written."
+        )
+    # `ref.url` is scanned as well: parsing decodes `%41`, which hides a secret
+    # from the first scan. So is `ref.item`, which the insert scans on its own.
+    if (
+        not refs.is_url(stored)
+        or (ref := refs.parse_ref(stored)).slug != refs.parse_ref(url).slug
+        or _slug_text("insert_external_ref", "url", ref.url, None) != ref.url
+        or _slug_text("insert_external_ref", "item", ref.item, None) != ref.item
+    ):
+        # The URL is not echoed: it is what the scanner objected to.
+        raise ValueError(
+            "The URL could not be linked: it could not be scanned, or redaction "
+            "would change what it names. Nothing was written."
+        )
+    return ref
+
+
+def _change_refs_from_urls(urls: list[str]) -> list[refs.Ref]:
+    found = {}
+    for url in urls:
+        ref = _ref_from_url(url)
+        if ref.kind == "issue":
+            raise ValueError(
+                f"change_urls takes pull requests, and {ref.url} is an issue; "
+                "pass it as tracker_url"
+            )
+        found[ref.slug] = ref
+    return list(found.values())
+
+
+def _records_linked_to(
+    ref_slug: str, store: OmnigraphClient | None = None
+) -> list[str]:
+    """The tasks and projects whose ``tracker_ref`` is ``ref_slug``."""
+    params = {"tracker_ref": ref_slug}
+    return [
+        row["slug"]
+        for query in ("tasks_by_tracker_ref", "projects_by_tracker_ref")
+        for row in (store or client).read("read.gq", query, params)
+    ]
+
+
+def _refuse_if_linked(ref: refs.Ref, record: str) -> None:
+    # Nothing syncs to a web link, so any number of records may name one.
+    if ref.provider == "web":
+        return
+    if others := [s for s in _records_linked_to(ref.slug) if s != record]:
+        raise AlreadyLinked(ref, others[0])
+
+
+def _link_fields(tracker: str | None, now: str) -> dict:
+    """The sync state a new link gives its node: events from ``now`` on."""
+    return {
+        "tracker": tracker,
+        "synced": tracker is not None,
+        "trigger_at": now,
+        "close_handled_at": now,
+        "inbound_cursor": now,
+    }
+
+
+def _ref_steps(
+    record: str,
+    tracker: refs.Ref | None,
+    changes: list[refs.Ref],
+    *,
+    linked_ref: str | None,
+    trackers: list[cfg_module.TrackerConfig],
+    insert: str = "insert_external_ref",
+    clear: bool = False,
+    old_value: str | None = None,
+) -> list[_Step]:
+    """The writes that go with ``record`` naming these items, or none.
+
+    Call inside a fenced attempt, after the read whose commit fences it, and
+    commit the steps with the record's own: the check that no other record
+    holds ``tracker``, and that an item has no row yet, are only true of that
+    head. ``linked_ref`` is the ``tracker_ref`` the record already has, and
+    naming it again is not a new link.
+
+    Re-pointing the link, or removing it with ``clear``, stops the old item
+    syncing, unless another record still holds it, and keeps the rest of its
+    sync state. ``old_value`` is the record's ``external_uri``/``github_issue``.
+    When it names the item dropped it takes the new URL, or is emptied by
+    ``clear``, or ``migrate external-refs`` would link that item again.
+    """
+    wanted = {r.slug: r for r in [*changes, *([tracker] if tracker else [])]}
+    now = now_iso()
+    steps: list[_Step] = []
+    dropped = linked_ref and (clear or (tracker and tracker.slug != linked_ref))
+    # A web node is shared and never synced, so there is nothing to stop.
+    # Another record still on the item keeps its sync.
+    if (
+        dropped
+        and not linked_ref.startswith("web:")
+        and not [s for s in _records_linked_to(linked_ref) if s != record]
+    ):
+        steps.append(
+            (
+                "mutations.gq",
+                "unlink_external_ref",
+                {"slug": linked_ref, "updated_at": now},
+            )
+        )
+    old = (old_value or "").strip()
+    # The old field follows the link away from the item it named, to nothing or
+    # to the new URL, so a reader of it sees the current link and
+    # `migrate external-refs` cannot bring the replaced one back.
+    if dropped and old and refs.parse_ref(old).slug == linked_ref:
+        query, field = (
+            ("set_task_external_uri", "external_uri")
+            if record.startswith("tk-")
+            else ("set_project_github_issue", "github_issue")
+        )
+        value = tracker.url if tracker else None
+        steps.append(("mutations.gq", query, {"slug": record, field: value}))
+    if not wanted:
+        return steps
+    existing = {
+        row["slug"]
+        for row in client.read("read.gq", "external_refs", {"slugs": list(wanted)})
+    }
+    unlinked = {
+        "tracker": None,
+        "synced": False,
+        "trigger_at": None,
+        "close_handled_at": None,
+        "inbound_cursor": None,
+    }
+    link: dict = {}
+    # A web link gets no link state: its node is shared, and nothing reads it.
+    if tracker and tracker.provider != "web" and tracker.slug != linked_ref:
+        _refuse_if_linked(tracker, record)
+        link = _link_fields(refs.tracker_for(trackers, tracker), now)
+        if tracker.slug in existing:
+            steps.append(
+                ("mutations.gq", "link_external_ref", {"slug": tracker.slug, **link})
+            )
+    for slug, ref in wanted.items():
+        if slug in existing:
+            continue
+        steps.append(
+            (
+                "mutations.gq",
+                insert,
+                {
+                    "slug": slug,
+                    "provider": ref.provider,
+                    "item": ref.item,
+                    "url": ref.url,
+                    **(link if tracker and slug == tracker.slug and link else unlinked),
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        )
+    return steps
+
+
+def _write_linked(
+    steps: list[_Step],
+    record: str,
+    tracker: refs.Ref | None,
+    changes: list[refs.Ref] | None = None,
+    *,
+    clear: bool = False,
+    drop_old_value: bool = True,
+) -> None:
+    """Commit ``steps`` and the references ``record`` names, together or not at all."""
+
+    def attempt() -> None:
+        # Also reads the head for a record that is a task, or is new: the row
+        # matters only to a project being re-linked.
+        rows, read_commit = client.read_with_commit(
+            "read.gq", "get_workflow_project", {"slug": record}
+        )
+        read_commit = _fence_on(read_commit, record)
+        ref_steps = _ref_steps(
+            record,
+            tracker,
+            changes or [],
+            linked_ref=rows[0].get("tracker_ref") if rows else None,
+            trackers=tracker_cfg,
+            clear=clear,
+            old_value=rows[0].get("github_issue") if rows and drop_old_value else None,
+        )
+        client.change_many(
+            [*steps, *ref_steps], surface_conflict=True, if_commit=read_commit
+        )
+
+    _retry_fenced(
+        attempt,
+        f"{record} was not written: {_TASK_WRITE_MAX_ATTEMPTS} attempts each "
+        "found the graph changed since it was read. Retry once the other "
+        "writers are done.",
+    )
+
+
+def _with_ref_urls(row: dict) -> dict:
+    """``row`` with ``tracker_url`` and ``change_urls`` for the references it names."""
+    tracker, changes = row.get("tracker_ref"), row.get("change_refs") or []
+    slugs = [*([tracker] if tracker else []), *changes]
+    if not slugs:
+        return row
+    found = client.read("read.gq", "external_refs", {"slugs": slugs})
+    return refs.with_urls(row, {r["slug"]: r["url"] for r in found})
+
+
 def _project_repos(row: dict) -> list[str]:
     """The repo set of a project/trace row (empty list when floating)."""
     return list(row.get("repos") or [])
@@ -2096,6 +2334,326 @@ def migrate_repo_keys() -> dict:
     return {**counts, "repos_changed": repos_changed}
 
 
+# ── External references migration (ADR 0014) ─────────────────────
+
+
+class _Record(NamedTuple):
+    node_type: Literal["Task", "WorkflowProject"]
+    slug: str
+    row: dict
+
+
+def _external_records() -> Iterator[tuple[_Record, refs.Ref]]:
+    """Each task and project with a value in ``external_uri``/``github_issue``."""
+    for node_type, query, field in (
+        ("Task", "task_external_fields", "external_uri"),
+        ("WorkflowProject", "project_external_fields", "github_issue"),
+    ):
+        for row in client.read("read.gq", query, {}):
+            if (value := (row.get(field) or "").strip()) != "":
+                yield _Record(node_type, row["slug"], row), refs.parse_ref(value)
+
+
+def _fenced_record_write(record: _Record, plan: Callable[[dict], list[_Step]]) -> None:
+    """Commit the steps ``plan`` makes from a fresh read of ``record``."""
+    query = "get_task" if record.node_type == "Task" else "get_workflow_project"
+
+    def attempt() -> None:
+        rows, read_commit = client.read_with_commit(
+            "read.gq", query, {"slug": record.slug}
+        )
+        read_commit = _fence_on(read_commit, record.slug)
+        if steps := plan(rows[0]):
+            client.change_many(steps, surface_conflict=True, if_commit=read_commit)
+
+    _retry_fenced(
+        attempt,
+        f"the migration stopped at {record.slug}: concurrent writes refused it "
+        f"{_TASK_WRITE_MAX_ATTEMPTS} times. It is safe to re-run.",
+    )
+
+
+def _migrate_link(record: _Record, ref: refs.Ref) -> None:
+    """Point ``record.tracker_ref`` at ``ref``, unless it got one meanwhile."""
+    kind = "task" if record.node_type == "Task" else "project"
+
+    def plan(current: dict) -> list[_Step]:
+        if current.get("tracker_ref"):
+            return []
+        fields: dict = {"slug": record.slug, "tracker_ref": ref.slug}
+        if kind == "task":
+            fields["change_refs"] = current.get("change_refs")
+        return [
+            (
+                "mutations.gq",
+                "migrate_task_refs"
+                if kind == "task"
+                else f"migrate_{kind}_tracker_ref",
+                fields,
+            ),
+            *_ref_steps(
+                record.slug,
+                ref,
+                [],
+                linked_ref=None,
+                trackers=[],
+                insert="migrate_external_ref",
+            ),
+        ]
+
+    _fenced_record_write(record, plan)
+
+
+def _migrate_change(record: _Record, ref: refs.Ref) -> None:
+    def plan(current: dict) -> list[_Step]:
+        have = current.get("change_refs") or []
+        if ref.slug in have:
+            return []
+        return [
+            (
+                "mutations.gq",
+                "migrate_task_refs",
+                {
+                    "slug": record.slug,
+                    "tracker_ref": current.get("tracker_ref"),
+                    "change_refs": [*have, ref.slug],
+                },
+            ),
+            *_ref_steps(
+                record.slug,
+                None,
+                [ref],
+                linked_ref=None,
+                trackers=[],
+                insert="migrate_external_ref",
+            ),
+        ]
+
+    _fenced_record_write(record, plan)
+
+
+def _digest_keeping_flag(stored: dict, before: dict, after: dict) -> str | None:
+    """The ``screen_digest`` that keeps a flagged task flagged once a note has
+    changed its text, or ``None`` when it was not flagged.
+
+    A verdict counts only while its digest matches, so adding the note would
+    otherwise turn ``flagged`` into ``unscreened``. A clean verdict is left to
+    lapse: the note is text no classifier has read.
+    """
+    if stored.get("screen_verdict") != "flagged":
+        return None
+    if stored.get("screen_digest") != screen.text_digest("Task", before):
+        return None
+    return screen.text_digest("Task", after)
+
+
+def _set_screen_digest(slug: str, digest: str) -> _Step:
+    return (
+        "mutations.gq",
+        "set_task_screen_digest",
+        {"slug": slug, "screen_digest": digest},
+    )
+
+
+def _migrate_note(record: _Record, ref: refs.Ref) -> None:
+    """Add the link to the record's description, where no field can hold it."""
+    query = (
+        "migrate_task_description"
+        if record.node_type == "Task"
+        else "migrate_project_description"
+    )
+
+    def plan(current: dict) -> list[_Step]:
+        if refs.carried(current, ref):
+            return []
+        description = refs.with_note(current.get("description"), ref)
+        steps: list[_Step] = [
+            (
+                "mutations.gq",
+                query,
+                {"slug": record.slug, "description": description},
+            )
+        ]
+        if record.node_type == "Task":
+            [stored] = client.read("read.gq", "task_screens", {"slugs": [record.slug]})
+            after = {**current, "description": description}
+            if digest := _digest_keeping_flag(stored, current, after):
+                steps.append(_set_screen_digest(record.slug, digest))
+        return steps
+
+    _fenced_record_write(record, plan)
+
+
+def _is_live(record: _Record) -> bool:
+    """Whether a task is not closed, or a project is active."""
+    if record.node_type == "Task":
+        return record.row.get("status") != "closed"
+    return (record.row.get("status") or "active") == "active"
+
+
+def _settle(
+    holders: list[str], claimants: list[_Record], keep: str | None
+) -> tuple[str | None, str]:
+    """``(record that gets a shared item, why)``; ``(None, "")`` when no rule
+    picks one.
+    """
+    if keep:
+        return keep, "--keep"
+    if holders:
+        return (holders[0], "already linked") if len(holders) == 1 else (None, "")
+    for reason, matches in (
+        ("the only record", claimants),
+        ("the only project", [c for c in claimants if c.node_type != "Task"]),
+        ("the only live record", [c for c in claimants if _is_live(c)]),
+    ):
+        if len(matches) == 1:
+            return matches[0].slug, reason
+    return None, ""
+
+
+def _doubled_links() -> list[dict]:
+    """Each item, web links aside, that more than one record holds."""
+    holders: dict[str, list[str]] = {}
+    for query in ("task_external_fields", "project_external_fields"):
+        for row in client.read("read.gq", query, {}):
+            ref = row.get("tracker_ref")
+            if ref and not ref.startswith("web:"):
+                holders.setdefault(ref, []).append(row["slug"])
+    doubled = {ref: sorted(slugs) for ref, slugs in holders.items() if len(slugs) > 1}
+    if not doubled:
+        return []
+    urls = {
+        row["slug"]: row["url"]
+        for row in client.read("read.gq", "external_refs", {"slugs": list(doubled)})
+    }
+    return [
+        {"url": urls.get(ref) or refs.url_of(ref), "records": slugs}
+        for ref, slugs in doubled.items()
+    ]
+
+
+def migrate_external_refs(
+    keep: dict[str, str] | None = None, *, dry_run: bool = False
+) -> dict:
+    """Carry ``external_uri`` and ``github_issue`` over to the reference fields.
+
+    A task's pull request URL goes into ``change_refs``; an issue or any other
+    URL becomes ``tracker_ref``. Every reference created is ``synced: false``.
+    A value that is not one URL is added to the record's description as it is,
+    and no reference is made for it. The old fields are left as they are.
+
+    Any number of records may name one web link, and each is linked to it.
+    Anything else links to at most one record. Where several name one, it goes
+    to the record ``keep`` (``{url: record slug}``) names, else the one already
+    linked, else the only project among them, else the only task not closed or
+    project active. The others get the URL added to their description. So do a
+    record already linked to another item, and a project whose ``github_issue``
+    is a pull request other than its ``github_pr``. An item no rule settles is
+    linked to nothing and listed under ``duplicates``.
+
+    Idempotent: a record that already carries its value (:func:`refs.carried`)
+    is skipped, so a run that stopped partway is finished by the next one.
+
+    :param dry_run: Report what would be written and write nothing.
+    :returns: ``records_scanned``, ``linked``, ``changes`` and ``noted`` (lists
+        of ``{"record", "url"}``), ``chosen`` (each shared item this settled:
+        ``{"url", "record", "reason", "noted"}``), ``duplicates`` (``{"url",
+        "records", "linked"}``), ``doubled`` (``{"url", "records"}`` for each
+        item more than one record already holds, which the migration leaves
+        for a person to clear) and ``dry_run``.
+    :raises ValueError: when a ``keep`` entry names a web link, no such item, a
+        record that does not name it, or one other than the record already
+        linked to it.
+    """
+    doubled = _doubled_links()
+    scanned = 0
+    pending: list[tuple[_Record, refs.Ref]] = []
+    for record, ref in _external_records():
+        scanned += 1
+        if not refs.carried(record.row, ref):
+            pending.append((record, ref))
+
+    changes: list[tuple[_Record, refs.Ref]] = []
+    notes: list[tuple[_Record, refs.Ref]] = []
+    claims: dict[str, tuple[refs.Ref, list[_Record]]] = {}
+    for record, ref in pending:
+        if ref.kind == "pr" and record.node_type == "Task":
+            changes.append((record, ref))
+        elif ref.kind in ("pr", "text") or record.row.get("tracker_ref"):
+            notes.append((record, ref))
+        else:
+            claims.setdefault(ref.slug, (ref, []))[1].append(record)
+
+    # Every `keep` is checked before anything is written.
+    chosen: dict[str, str] = {}
+    for url, slug in (keep or {}).items():
+        ref = refs.parse_ref(url)
+        ref_slug = ref.slug
+        if ref.provider == "web":
+            raise ValueError(
+                f"--keep {url}={slug}: a web link is shared by every record naming it"
+            )
+        holders = _records_linked_to(ref_slug)
+        claimants = [r.slug for r in claims.get(ref_slug, (None, []))[1]]
+        if slug not in (holders or claimants):
+            where = (
+                f"it is already linked to {', '.join(holders)}"
+                if holders
+                else f"the records naming it are {', '.join(claimants) or 'none'}"
+            )
+            raise ValueError(f"--keep {url}={slug}: {where}")
+        chosen[ref_slug] = slug
+
+    links: list[tuple[_Record, refs.Ref]] = []
+    duplicates = []
+    settled = []
+    for ref_slug, (ref, claimants) in claims.items():
+        if ref.provider == "web":
+            links.extend((record, ref) for record in claimants)
+            continue
+        holders = _records_linked_to(ref_slug)
+        kept, reason = _settle(holders, claimants, chosen.get(ref_slug))
+        if kept is None:
+            names = [*holders, *(r.slug for r in claimants)]
+            duplicates.append({"url": ref.url, "records": names, "linked": holders})
+            continue
+        losers = [r for r in claimants if r.slug != kept]
+        links.extend((r, ref) for r in claimants if r.slug == kept)
+        notes.extend((r, ref) for r in losers)
+        if losers:
+            settled.append(
+                {
+                    "url": ref.url,
+                    "record": kept,
+                    "reason": reason,
+                    "noted": [r.slug for r in losers],
+                }
+            )
+
+    if not dry_run:
+        for write, items in (
+            (_migrate_change, changes),
+            (_migrate_link, links),
+            (_migrate_note, notes),
+        ):
+            for record, ref in items:
+                write(record, ref)
+
+    def report(items: list[tuple[_Record, refs.Ref]]) -> list[dict]:
+        return [{"record": r.slug, "url": ref.url} for r, ref in items]
+
+    return {
+        "records_scanned": scanned,
+        "linked": report(links),
+        "changes": report(changes),
+        "noted": report(notes),
+        "chosen": settled,
+        "duplicates": duplicates,
+        "doubled": doubled,
+        "dry_run": dry_run,
+    }
+
+
 # ── Storage-format migration ────────────────────────────────────
 
 # _is_storage_version_mismatch is imported from .graph — the same detector
@@ -2626,6 +3184,8 @@ _RECONCILE_TS_FIELDS: dict[str, tuple[str, ...]] = {
     "WorkflowTrace": ("created_at",),
     "Topic": ("created_at",),
     "TaskComment": ("created_at",),
+    "ProjectComment": ("created_at",),
+    "ExternalRef": ("updated_at", "created_at"),
 }
 
 
@@ -2661,6 +3221,7 @@ _AUTHORED_TYPES = (
     "WorkflowTrace",
     "Task",
     "TaskComment",
+    "ProjectComment",
 )
 
 
@@ -2841,6 +3402,9 @@ def _reconcile_nodes(
         src_dt = _parse_ts(src_ts)
         dst_dt = _parse_ts(dst_ts)
         won = _source_wins(src_dt, dst_dt)
+        # A node the target holds carries its sync state (the status comment,
+        # who holds the card), which no other store's copy knows.
+        won = won and row_type != "ExternalRef"
         decision = {
             "type": row_type,
             "slug": slug,
@@ -2870,7 +3434,74 @@ def _reconcile_nodes(
         decisions.append(decision)
         if won:
             winners.append(row)
-    return decisions, winners
+    return decisions, _keep_target_links(decisions, winners, source_nodes, target_nodes)
+
+
+def _keep_target_links(
+    decisions: list[dict],
+    winners: list[dict],
+    source_nodes: dict[tuple[str, str], dict],
+    target_nodes: dict[tuple[str, str], dict],
+) -> list[dict]:
+    """``winners``, rewritten so a merge neither moves a link nor doubles one.
+
+    A task or project the target already links keeps that link. One whose
+    incoming link another record holds arrives unlinked. Either way the
+    incoming URL goes into its description and its decision gains ``unlinked``.
+    Web links are shared, so holding one stops nobody.
+    """
+    linking = ("Task", "WorkflowProject")
+    held = {
+        ref
+        for (row_type, _), row in target_nodes.items()
+        if row_type in linking and (ref := row["data"].get("tracker_ref"))
+    }
+    by_key = {(d["type"], d["slug"]): d for d in decisions}
+    rewritten: list[dict] = []
+    for row in winners:
+        row_type = row.get("type")
+        if row_type not in linking:
+            rewritten.append(row)
+            continue
+        data = dict(row["data"])
+        out = {**row, "data": data}
+        rewritten.append(out)
+        existing = target_nodes.get((row_type, data["slug"]))
+        current = existing["data"] if existing else {}
+        # A source from before these fields has neither, which is no edit.
+        if current.get("change_refs") and not data.get("change_refs"):
+            data["change_refs"] = current["change_refs"]
+        kept, incoming = current.get("tracker_ref"), data.get("tracker_ref")
+        if kept:
+            data["tracker_ref"] = kept
+            if not incoming or incoming == kept:
+                continue
+        elif not incoming or incoming.startswith("web:") or incoming not in held:
+            held.add(incoming)
+            continue
+        else:
+            data["tracker_ref"] = None
+        node = source_nodes.get(("ExternalRef", incoming)) or target_nodes.get(
+            ("ExternalRef", incoming)
+        )
+        url = node["data"]["url"] if node else refs.url_of(incoming)
+        by_key[row_type, data["slug"]]["unlinked"] = url
+        ref = refs.parse_ref(url)
+        if refs.carried(data, ref):
+            continue
+        before = dict(data)
+        data["description"] = refs.with_note(data.get("description"), ref)
+        if row_type != "Task":
+            continue
+        if existing is None:
+            if digest := _digest_keeping_flag(before, before, data):
+                data["screen_digest"] = digest
+        # `merge_task` writes no screen column, so the target's verdict stays
+        # and only its digest has to follow the note. Text that differs from
+        # the target's loses the verdict with or without the note.
+        elif screen.text_digest("Task", before) == screen.text_digest("Task", current):
+            out["flag_digest"] = _digest_keeping_flag(current, current, data)
+    return rewritten
 
 
 def _reconcile_edges(
@@ -3037,6 +3668,8 @@ _MERGE_TASK_FIELDS = (
     "blocked_by",
     "assignee",
     "external_uri",
+    "tracker_ref",
+    "change_refs",
     "resolution",
     "author",
     "symbol_refs",
@@ -3058,34 +3691,168 @@ _TASK_DATETIME_FIELDS = (
 )
 
 
+_MERGE_PROJECT_FIELDS = (
+    "slug",
+    "title",
+    "description",
+    "repos",
+    "status",
+    "phase",
+    "author",
+    "created_at",
+    "updated_at",
+    "completed_at",
+    "tags",
+    "github_issue",
+    "github_pr",
+    "tracker_ref",
+    "blocked_by",
+    "preauthorized",
+    "reserved_decisions",
+    "preauthorized_set_by",
+    "reserved_decisions_set_by",
+    "fanout_enabled",
+    "fanout_concurrency",
+    "fanout_harnesses",
+    "fanout_labels",
+    "fanout_set_by",
+    "screen_verdict",
+    "screen_reason",
+    "screen_version",
+    "screen_digest",
+)
+
+
+def _split_new_refs(winners: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(ExternalRef rows, the other winners)``. A merge never writes one over
+    the target's, so each of these was absent from the target's export."""
+    nodes = [row for row in winners if row.get("type") == "ExternalRef"]
+    return nodes, [row for row in winners if row.get("type") != "ExternalRef"]
+
+
+def _load_new_refs(store: OmnigraphClient, batch: list[dict]) -> dict[str, str]:
+    """Insert the ``ExternalRef`` rows the target still lacks.
+
+    A ``merge`` load would replace a node linked since the export, and with it
+    the node's sync state. An ``append`` load refuses the whole batch over a
+    key that exists and writes none of it, so the rows that exist are dropped
+    and the rest sent again.
+
+    Returns ``{slug: reason}`` for each row left as the target has it.
+    """
+    pending = {row["data"]["slug"]: row for row in batch}
+    kept: dict[str, str] = {}
+    while pending:
+        try:
+            store.load_batch(list(pending.values()), "append")
+            break
+        except (StoreUnavailable, WriteIndeterminate):
+            # Not a refusal: rows found now could be this load's own.
+            raise
+        except RuntimeError:
+            found = store.read("read.gq", "external_refs", {"slugs": list(pending)})
+            if not found:
+                raise
+            for node in found:
+                del pending[node["slug"]]
+                kept[node["slug"]] = "created_meanwhile"
+    return kept
+
+
+def _settle_merged_links(
+    store: OmnigraphClient,
+    source_nodes: dict[tuple[str, str], dict],
+    trackers: list[cfg_module.TrackerConfig],
+) -> list[dict]:
+    """Check the items a merge brought links to, after it has written.
+
+    A load takes no precondition, so a link made between the merge's export and
+    its load can leave two records on one item: those are returned as
+    ``{"url", "records"}``. An item the target had unlinked and that a record
+    now holds again gets the link fields a normal link gives it.
+    """
+    slugs = sorted(
+        {
+            ref
+            for (node_type, _), row in source_nodes.items()
+            if node_type in merge_bounds.FENCED_TYPES
+            and (ref := row["data"].get("tracker_ref"))
+            and not ref.startswith("web:")
+        }
+    )
+    if not slugs:
+        return []
+
+    def attempt() -> list[dict]:
+        nodes, read_commit = store.read_with_commit(
+            "read.gq", "external_refs", {"slugs": slugs}
+        )
+        read_commit = _fence_on(read_commit, f"{len(slugs)} merged link(s)")
+        by_slug = {node["slug"]: node for node in nodes}
+        doubled: list[dict] = []
+        steps: list[_Step] = []
+        now = now_iso()
+        for slug in slugs:
+            holders = _records_linked_to(slug, store)
+            node = by_slug.get(slug)
+            url = node["url"] if node else refs.url_of(slug)
+            if len(holders) > 1:
+                doubled.append({"url": url, "records": sorted(holders)})
+            # Unlinking stamps `updated_at`; a node the merge or a migration
+            # created unsynced still has its creation time and stays off.
+            if not holders or not node or node["synced"]:
+                continue
+            if _parse_ts(node["updated_at"]) == _parse_ts(node["created_at"]):
+                continue
+            if name := refs.tracker_for(trackers, refs.parse_ref(url)):
+                params = {"slug": slug, **_link_fields(name, now)}
+                steps.append(("mutations.gq", "link_external_ref", params))
+        if steps:
+            store.change_many(steps, surface_conflict=True, if_commit=read_commit)
+        return doubled
+
+    return _retry_fenced(
+        attempt,
+        "the merge wrote its rows but could not check their links: the graph "
+        "changed on every attempt. Re-running the merge is safe.",
+    )
+
+
 def _split_task_collisions(
     winners: list[dict], target_nodes: dict[tuple[str, str], dict]
 ) -> tuple[list[dict], list[dict]]:
-    """``(task collisions, the other winners)``.
+    """``(collisions, the other winners)``.
 
-    A collision is a winning Task row the target already holds. It is the only
-    kind of winner that can overwrite a claim, because a task the target does
-    not have yet has nobody holding it there. Collisions are written by
-    :func:`_write_task_batch`; every other winner is loaded as before.
+    A collision is a winning Task or WorkflowProject row the target already
+    holds. Only these can overwrite a claim or a link made since the export,
+    because nobody has a record the target does not have yet. Collisions are
+    written by :func:`_write_task_batch`; every other winner is loaded as
+    before.
     """
     collisions: list[dict] = []
     rest: list[dict] = []
     for row in winners:
         key = (row.get("type"), (row.get("data") or {}).get("slug"))
-        if key[0] == "Task" and key in target_nodes:
+        if key[0] in merge_bounds.FENCED_TYPES and key in target_nodes:
             collisions.append(row)
         else:
             rest.append(row)
     return collisions, rest
 
 
-def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
-    """Why the target's task must be kept over ``source``, or ``None`` to write it.
+def _task_kept_by(
+    node_type: str, source: dict, exported: dict, current: dict
+) -> str | None:
+    """Why the target's record must be kept over ``source``, or ``None`` to write it.
 
     ``exported`` is the target row reconciliation compared ``source`` against;
     ``current`` is the same row as the fenced read just returned it.
     """
-    for field in _CLAIM_FIELDS:
+    # Linked since the export: the source row's links were computed without it.
+    for field in ("tracker_ref", "change_refs"):
+        if exported.get(field) != current.get(field):
+            return "link_changed"
+    for field in _CLAIM_FIELDS if node_type == "Task" else ():
         before, after = exported.get(field), current.get(field)
         if field == "claimed_at":
             # An export and a read can spell one instant differently (a 0.9 or
@@ -3093,8 +3860,8 @@ def _task_kept_by(source: dict, exported: dict, current: dict) -> str | None:
             before, after = _parse_ts(before), _parse_ts(after)
         if before != after:
             return "claim_changed"
-    src_dt = _parse_ts(_reconcile_timestamp("Task", source))
-    dst_dt = _parse_ts(_reconcile_timestamp("Task", current))
+    src_dt = _parse_ts(_reconcile_timestamp(node_type, source))
+    dst_dt = _parse_ts(_reconcile_timestamp(node_type, current))
     if not _source_wins(src_dt, dst_dt):
         return "target_newer"
     return None
@@ -3108,7 +3875,17 @@ def _merge_task_params(data: dict) -> dict:
     at the millisecond precision the store holds.
     """
     params = {field: data.get(field) for field in _MERGE_TASK_FIELDS}
-    for field in _TASK_DATETIME_FIELDS:
+    return _iso_datetimes(params, _TASK_DATETIME_FIELDS)
+
+
+def _merge_project_params(data: dict) -> dict:
+    """``merge_workflow_project``'s parameters from an exported row."""
+    params = {field: data.get(field) for field in _MERGE_PROJECT_FIELDS}
+    return _iso_datetimes(params, ("created_at", "updated_at", "completed_at"))
+
+
+def _iso_datetimes(params: dict, fields: tuple[str, ...]) -> dict:
+    for field in fields:
         parsed = _parse_ts(params[field])
         params[field] = (
             parsed.isoformat(timespec="milliseconds") + "Z" if parsed else None
@@ -3127,9 +3904,10 @@ def _write_task_batch(
     batch: list[dict],
     target_nodes: dict[tuple[str, str], dict],
 ) -> dict[str, str]:
-    """Write one batch of winning Task rows over the target's copies, fenced.
+    """Write one batch of winning Task and WorkflowProject rows over the
+    target's copies, fenced.
 
-    Returns ``{slug: reason}`` for each task in it left as the target has it.
+    Returns ``{slug: reason}`` for each record in it left as the target has it.
 
     ★ NOT A LOAD. A merge exports the target, reconciles, then writes, and on a
     served target nothing stops a ``task_claim`` landing in between: its write
@@ -3150,7 +3928,7 @@ def _write_task_batch(
     """
     return _retry_fenced(
         functools.partial(_write_task_batch_once, store, batch, target_nodes),
-        f"the merge stopped at a batch of {len(batch)} task(s) the target already "
+        f"the merge stopped at a batch of {len(batch)} record(s) the target already "
         f"holds: {_TASK_WRITE_MAX_ATTEMPTS} attempts each found the graph "
         "changed since they were read, and none of that batch was written. "
         "Re-running the merge is safe; rows that already landed are kept, not "
@@ -3166,21 +3944,36 @@ def _write_task_batch_once(
     """One fenced attempt of :func:`_write_task_batch`."""
     slugs = [row["data"]["slug"] for row in batch]
     rows, read_commit = store.read_with_commit(
-        "read.gq", "get_tasks_by_slugs", {"slugs": slugs}
+        "read.gq",
+        "get_tasks_by_slugs",
+        {"slugs": [r["data"]["slug"] for r in batch if r["type"] == "Task"]},
     )
-    read_commit = _fence_on(read_commit, f"{len(slugs)} merged task(s)")
+    # Fenced on the first read, so a write before any later one refuses the batch.
+    read_commit = _fence_on(read_commit, f"{len(slugs)} merged record(s)")
     current = {row["slug"]: row for row in rows}
+    for row in batch:
+        if row["type"] == "WorkflowProject":
+            slug = row["data"]["slug"]
+            [current[slug]] = store.read(
+                "read.gq", "get_workflow_project", {"slug": slug}
+            )
     kept: dict[str, str] = {}
     steps: list[_Step] = []
     for row in batch:
         data = row["data"]
         slug = data["slug"]
-        exported = target_nodes[("Task", slug)]["data"]
-        # Every slug here was in the export, and a Task is never deleted
-        # (mutations.gq has no `delete Task`), so the read has each one.
-        reason = _task_kept_by(data, exported, current[slug])
-        if reason is None:
+        node_type = row["type"]
+        exported = target_nodes[(node_type, slug)]["data"]
+        # Every slug here was in the export, and neither type is ever deleted
+        # (mutations.gq has no `delete` for them), so the read has each one.
+        reason = _task_kept_by(node_type, data, exported, current[slug])
+        if reason is None and node_type == "WorkflowProject":
+            params = _merge_project_params(data)
+            steps.append(("mutations.gq", "merge_workflow_project", params))
+        elif reason is None:
             steps.append(("mutations.gq", "merge_task", _merge_task_params(data)))
+            if digest := row.get("flag_digest"):
+                steps.append(_set_screen_digest(slug, digest))
         else:
             kept[slug] = reason
     store.change_many(steps, surface_conflict=True, if_commit=read_commit)
@@ -3217,10 +4010,11 @@ class MergeBatchTooLarge(RuntimeError, Refusal):
 def _keep_target(
     decisions: list[dict], collisions: list[dict], kept: dict[str, str]
 ) -> list[dict]:
-    """Mark the tasks a fenced write kept as ``kept-target`` in ``decisions``
+    """Mark the records a guarded write kept as ``kept-target`` in ``decisions``
     (in place, naming why in ``fenced``), and return the collisions written."""
     for decision in decisions:
-        if decision["type"] == "Task" and decision["slug"] in kept:
+        guarded = (*merge_bounds.FENCED_TYPES, "ExternalRef")
+        if decision["type"] in guarded and decision["slug"] in kept:
             decision["decision"] = "kept-target"
             decision["fenced"] = kept[decision["slug"]]
     return [row for row in collisions if row["data"]["slug"] not in kept]
@@ -3502,6 +4296,9 @@ def merge_store(
                 "target": target,
                 "decisions": decisions,
                 "rows_loaded": 0,
+                "doubled": _settle_merged_links(
+                    target_client, source_nodes, tracker_cfg
+                ),
                 "watermark": watermark,
                 **accounting,
                 **counts,
@@ -3533,9 +4330,18 @@ def merge_store(
         loaded = 0
         applied = 0
         kept: dict[str, str] = {}
+        # Nodes first, so a merge that stops part-way leaves no record naming
+        # a missing one.
+        new_refs, to_load = _split_new_refs(to_load)
+        ref_batches = list(chunking.chunk_records(new_refs))
         batches = list(chunking.chunk_records(to_load))
         task_batches = _task_batches(collisions)
         try:
+            for batch in ref_batches:
+                batch_kept = _load_new_refs(target_client, batch)
+                kept |= batch_kept
+                loaded += len(batch) - len(batch_kept)
+                applied += 1
             for batch in batches:
                 outputs.append(target_client.load_batch(batch, "merge"))
                 loaded += len(batch)
@@ -3556,7 +4362,7 @@ def merge_store(
                 exc,
                 {
                     "target": target,
-                    "batches": len(batches) + len(task_batches),
+                    "batches": len(ref_batches) + len(batches) + len(task_batches),
                     "batches_applied": applied,
                     # See the remote path's copy: an interrupt is the
                     # one failure here with no message of its own.
@@ -3568,6 +4374,7 @@ def merge_store(
             )
             raise
         load_out = "\n".join(out.strip() for out in outputs if out.strip())
+        doubled = _settle_merged_links(target_client, source_nodes, tracker_cfg)
 
     written = _keep_target(decisions, collisions, kept)
     return {
@@ -3578,6 +4385,7 @@ def merge_store(
         "batches": applied,
         "batches_applied": applied,
         "output": load_out.strip(),
+        "doubled": doubled,
         "watermark": _next_watermark(
             None, source_nodes, target_nodes, loadable + written
         ),
@@ -3645,10 +4453,10 @@ def store_merge(
     holds, by the *same* ``_reconcile_nodes`` the in-process path uses. Edges
     are reconciled on ``(edge, from, to)`` by the same ``_reconcile_edges``.
 
-    A winning Task row this graph already holds is not loaded. It is written by
-    a mutation fenced on a fresh read of that task (``_write_task_batch``), so
-    a claim, release or close that lands after the export keeps the target's
-    row (its decision becomes ``kept-target`` with a ``fenced`` reason) rather
+    A winning Task or WorkflowProject row this graph already holds is not
+    loaded. It is written by a mutation fenced on a fresh read of that record
+    (``_write_task_batch``), so a claim, release, close or link that lands after
+    the export keeps the target's row (its decision becomes ``kept-target`` with a ``fenced`` reason) rather
     than being overwritten by the source. That write is a second commit after
     the load; see the batching note below.
 
@@ -3696,11 +4504,11 @@ def store_merge(
     inside the gateway's request budget. A dry run is refused the same way,
     so it predicts the real run.
 
-    One call is up to two commits: the load, then the fenced write of the
-    tasks this graph already holds. A call that fails after its load (the
-    fenced write ran out of attempts with ``WriteContention``, say) leaves the
-    load applied and returns no result. Batches commit independently too, so
-    a failure part-way leaves earlier ones applied. Both are safe to recover
+    One call is up to three commits: the ``ExternalRef`` rows the graph lacks,
+    the load, then the fenced write of the records it already holds. A call
+    that fails part-way (the fenced write ran out of attempts with
+    ``WriteContention``, say) leaves the earlier commits applied and returns no
+    result. Batches commit independently too. Both are safe to recover
     from by re-running, since reconciliation makes a re-sent row lose to its
     own already-applied copy. It is not, however, atomic, and a caller needing
     all-or-nothing has to arrange that itself.
@@ -3708,7 +4516,8 @@ def store_merge(
     Returns this batch's per-row ``decisions`` plus ``added``/``updated``/
     ``kept_target``/``diverged`` counts, ``rows_loaded``, and the running
     ``watermark`` to hand to the next batch. With ``dry_run`` the decisions are
-    computed and nothing is written.
+    computed and nothing is written. A real merge also returns ``doubled``, the
+    issues this batch names that more than one record now holds.
 
     Also returns this batch's ``source_rows`` (records received),
     ``passthrough`` (typed rows with no slug — loaded as they are, never
@@ -3783,9 +4592,12 @@ def store_merge(
     # would reach nobody: the only callers that can hit it are clients older
     # than the split, and their proxy drops keys it does not know.
     collisions, loadable = _split_task_collisions(winners, target_nodes)
+    # Only tasks count toward the refusal: a client that splits its batches by
+    # Task rows alone must not be refused for the projects it also carries.
+    tasks = [row for row in collisions if row["type"] == "Task"]
+    if len(_task_batches(tasks)) > 1:
+        raise MergeBatchTooLarge(len(tasks))
     task_batches = _task_batches(collisions)
-    if len(task_batches) > 1:
-        raise MergeBatchTooLarge(len(collisions))
 
     if dry_run:
         return {
@@ -3799,17 +4611,21 @@ def store_merge(
         }
 
     to_load = loadable + edge_winners + source_passthrough
+    new_refs, records = _split_new_refs(to_load)
     kept: dict[str, str] = {}
     with _data_tier_outage_reads_as_retryable():
-        if to_load:
-            client.load_batch(to_load, "merge")
+        kept |= _load_new_refs(client, new_refs)
+        if records:
+            client.load_batch(records, "merge")
         for batch in task_batches:
             kept |= _write_task_batch(client, batch, target_nodes)
+        doubled = _settle_merged_links(client, source_nodes, tracker_cfg)
     written = loadable + _keep_target(decisions, collisions, kept)
     return {
         "dry_run": False,
         "decisions": decisions,
         "rows_loaded": len(to_load) + len(collisions) - len(kept),
+        "doubled": doubled,
         "authorship_claimed": claimed(written),
         "watermark": _next_watermark(watermark, source_nodes, target_nodes, written),
         **accounting,
@@ -3841,6 +4657,12 @@ _AUTHORSHIP_SOURCES = (
         "set_task_comment_author",
         False,
     ),
+    (
+        "ProjectComment",
+        "list_all_project_comment_authors",
+        "set_project_comment_author",
+        False,
+    ),
 )
 
 
@@ -3856,7 +4678,7 @@ def claim_authorship(was: str, apply: bool = False) -> dict:
     ``was`` is the identity the rows currently carry: your local ``cfg.author``
     (``WITAN_AUTHOR`` / git ``user.name`` / ``$USER``) at the time you merged,
     which is what ``witan whoami`` contrasts against your deployed identity.
-    Every matching row across all five authored node types is restamped to the
+    Every matching row across every authored node type is restamped to the
     calling actor.
 
     Dry by default — pass ``apply=True`` to write. Idempotent: a second run
@@ -5820,6 +6642,7 @@ def workflow_project_create(
     fanout_concurrency: StrictInt | None = None,
     fanout_harnesses: list[Harness] | None = None,
     fanout_labels: list[str] | None = None,
+    tracker_url: str | None = None,
 ) -> dict:
     """
     Create a new workflow project to track an engineering objective.
@@ -5868,6 +6691,9 @@ def workflow_project_create(
     fanout_labels:
         Labels a runner must advertise to claim from this project, e.g.
         ``docker`` or ``gpu``.
+    tracker_url:
+        The issue (or other URL) this project is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -5897,10 +6723,12 @@ def workflow_project_create(
         for r in _search_project_rows(title, "active")[:3]
     ]
 
-    client.change(
+    tracker = None if tracker_url is None else _ref_from_url(tracker_url)
+    insert: _Step = (
         "mutations.gq",
         "insert_workflow_project",
         {
+            "tracker_ref": tracker.slug if tracker else None,
             "slug": slug,
             "title": title,
             "description": description,
@@ -5922,6 +6750,10 @@ def workflow_project_create(
             "updated_at": now,
         },
     )
+    if tracker is None:
+        client.change_many([insert])
+    else:
+        _write_linked([insert], slug, tracker)
     return _with_ui_url(
         {"slug": slug, "repos": repo_set, "phase": phase, "similar": similar},
         ui_routes.project_url(slug),
@@ -5971,7 +6803,8 @@ def workflow_project_get(slug: str) -> dict | None:
     project["blocks"] = blocks
     project["blockers"] = _project_blockers(project.get("blocked_by") or [])
     return live_pr.tool_result(
-        "workflow_project_get", _with_ui_url(project, ui_routes.project_url(slug))
+        "workflow_project_get",
+        _with_ui_url(_with_ref_urls(project), ui_routes.project_url(slug)),
     )
 
 
@@ -6180,7 +7013,8 @@ def workflow_project_list(
     if fanout_enabled:
         rows = fanout.enabled_projects(rows)
 
-    return rows[:_SEARCH_LIMIT] if query else rows
+    rows = rows[:_SEARCH_LIMIT] if query else rows
+    return refs.attach(client.read, "WorkflowProject", rows)
 
 
 def _search_project_rows(query: str, status: str | None) -> list[dict]:
@@ -6222,6 +7056,7 @@ def workflow_project_update(
     fanout_concurrency: StrictInt | None = None,
     fanout_harnesses: list[Harness] | None = None,
     fanout_labels: list[str] | None = None,
+    tracker_url: str | None = None,
 ) -> dict | None:
     """
     Correct a project's metadata after creation, or change what blocks it.
@@ -6275,6 +7110,12 @@ def workflow_project_update(
         Replaces the allowed harnesses; ``[]`` clears, which allows any.
     fanout_labels:
         Replaces the labels a runner must advertise; ``[]`` clears.
+    tracker_url:
+        The issue (or other URL) this project is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
+        ``""`` removes the link. ``github_issue``, when it names the item
+        removed or replaced, is emptied or takes the new URL. That item stops
+        syncing unless another record holds it.
     """
     policy = fanout.validated(
         enabled=fanout_enabled,
@@ -6294,6 +7135,11 @@ def workflow_project_update(
     if not rows:
         return None
     current = rows[0]
+    tracker, clear = None, tracker_url == ""
+    if tracker_url is not None and not clear:
+        tracker = _ref_from_url(tracker_url)
+        # Ahead of the edge deletes below, which commit on their own.
+        _refuse_if_linked(tracker, slug)
 
     # Canonicalize every caller-supplied repo the same way `repo.detect` does,
     # so a differently-cased spelling of a repo already in the set updates that
@@ -6332,6 +7178,7 @@ def workflow_project_update(
     # the removed `workflow_project_block` had the same race.
     lists_only = (
         bool(policy)
+        or tracker_url is not None
         or any(
             v is not None
             for v in (
@@ -6398,10 +7245,27 @@ def workflow_project_update(
     # edge to delete and drops it.
     if unlinks:
         client.change_many(unlinks)
-    client.change_many(steps)
+    if tracker is None and not clear:
+        client.change_many(steps)
+    else:
+        steps.append(
+            (
+                "mutations.gq",
+                "set_workflow_project_tracker_ref",
+                {
+                    "slug": slug,
+                    "tracker_ref": tracker.slug if tracker else None,
+                    "updated_at": now,
+                },
+            )
+        )
+        # A `github_issue` passed in this call is the caller's, not the old one.
+        _write_linked(
+            steps, slug, tracker, clear=clear, drop_old_value=github_issue is None
+        )
 
     updated = client.read("read.gq", "get_workflow_project", {"slug": slug})
-    return updated[0] if updated else payload
+    return _with_ref_urls(updated[0]) if updated else payload
 
 
 @_tool(DESTRUCTIVE)
@@ -7862,6 +8726,7 @@ def _update_task(
     extra_steps: _ExtraSteps | None = None,
     default_if_missing: dict[str, Callable[[], object]] | None = None,
     require: Callable[[dict], None] | None = None,
+    fenced_steps: Callable[[dict], list[_Step]] | None = None,
 ) -> dict | None:
     """Read a task, merge ``changes`` over its mutable fields, write it back.
 
@@ -7892,6 +8757,10 @@ def _update_task(
     written, and raises to refuse the write. It decides on the same snapshot
     the precondition names, so a write that then succeeds proves the row still
     looked that way when it landed. ``task_claim`` checks claimability here.
+
+    ``fenced_steps`` is called with the row, after ``require``, and returns
+    more steps for the same commit. Its reads are covered by the fence, which
+    is what linking a tracker item needs (:func:`_ref_steps`).
 
     ``extra_steps`` ride in the SAME commit as the update — for a caller whose
     change is one logical edit spanning a row and an edge. ``task_update`` with
@@ -7929,6 +8798,7 @@ def _update_task(
             extra_steps=extra_steps,
             default_if_missing=default_if_missing,
             require=require,
+            fenced_steps=fenced_steps,
         ),
         f"{slug} was not updated: {_TASK_WRITE_MAX_ATTEMPTS} attempts each found "
         "the graph changed since the task was read. Nothing was written; retry "
@@ -7943,6 +8813,7 @@ def _update_task_once(
     extra_steps: _ExtraSteps | None,
     default_if_missing: dict[str, Callable[[], object]] | None,
     require: Callable[[dict], None] | None,
+    fenced_steps: Callable[[dict], list[_Step]] | None,
 ) -> dict | None:
     """One fenced attempt of :func:`_update_task`. Raises ``OmnigraphConflict``
     when the store refuses the precondition or another writer moved the head."""
@@ -7955,6 +8826,8 @@ def _update_task_once(
     read_commit = _fence_on(read_commit, slug)
     if require is not None:
         require(current)
+    if fenced_steps is not None:
+        extra_steps = [*(extra_steps or []), *fenced_steps(current)]
     if callable(changes):
         changes = changes(current)
     if changes is None:
@@ -8042,6 +8915,8 @@ def _update_task_once(
         "blocked_by": changes.get("blocked_by", current.get("blocked_by")),
         "assignee": changes.get("assignee", current.get("assignee")),
         "external_uri": changes.get("external_uri", current.get("external_uri")),
+        "tracker_ref": changes.get("tracker_ref", current.get("tracker_ref")),
+        "change_refs": changes.get("change_refs", current.get("change_refs")),
         "resolution": changes.get("resolution", current.get("resolution")),
         "symbol_refs": changes.get("symbol_refs", current.get("symbol_refs")),
         "tags": changes.get("tags", current.get("tags")),
@@ -8096,6 +8971,8 @@ async def task_create(
     tags: list[str] | None = None,
     all_repos: bool = False,
     ctx: Context | None = None,
+    tracker_url: str | None = None,
+    change_urls: list[str] | None = None,
 ) -> dict:
     """
     Create a task in the work-coordination graph.
@@ -8139,6 +9016,11 @@ async def task_create(
         Optional free-form tags.
     all_repos:
         Create the task under no repo, so every repo's task reads include it.
+    tracker_url:
+        The issue (or other URL) this task is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
+    change_urls:
+        Pull requests that deliver this task.
     """
     now = now_iso()
     # Offer to scope the task when nothing is detected; falls back to an
@@ -8147,6 +9029,10 @@ async def task_create(
         repo = await elicit.repo_or_detect(ctx, repo)
     detected_repo = _scope(repo, all_repos)
     slug = _make_slug("task", _slug_text("insert_task", "title", title, detected_repo))
+    tracker = (
+        None if tracker_url is None else await _offload(_ref_from_url, tracker_url)
+    )
+    changes = await _offload(_change_refs_from_urls, change_urls or [])
     # Soft duplicate check (tk-phase-0-bm25-task-search-project-search).
     # Warn-only — never blocks the create — since a lexical hit is a decent
     # duplicate signal but nowhere near certain; the caller decides whether a
@@ -8192,6 +9078,8 @@ async def task_create(
                 "blocked_by": blocked_by,
                 "assignee": None,
                 "external_uri": external_uri,
+                "tracker_ref": tracker.slug if tracker else None,
+                "change_refs": [r.slug for r in changes] or None,
                 "author": _current_author(),
                 "symbol_refs": symbol_refs,
                 "tags": tags,
@@ -8222,7 +9110,10 @@ async def task_create(
         steps.append(
             ("mutations.gq", "link_discovered_from", {"from": slug, "to": source})
         )
-    await _offload(client.change_many, steps)
+    if tracker or changes:
+        await _offload(_write_linked, steps, slug, tracker, changes)
+    else:
+        await _offload(client.change_many, steps)
 
     return _with_ui_url(
         {
@@ -8275,7 +9166,9 @@ def task_get(slug: str) -> dict | None:
         "task_get",
         _with_ui_url(
             {
-                **_with_lease_flag(screen.attach(client, "Task", rows)[0]),
+                **_with_ref_urls(
+                    _with_lease_flag(screen.attach(client, "Task", rows)[0])
+                ),
                 "comments": screen.attach(client, "TaskComment", _task_comments(slug)),
                 "blocks": [r["slug"] for r in blocks],
                 "children": [
@@ -8546,7 +9439,7 @@ def task_list(
         # `updated_at` ordering, so a limit there keeps this repo's tasks
         # first, which is the useful half of that read.
         rows = rows[:limit]
-    return [_with_lease_flag(r) for r in rows]
+    return [_with_lease_flag(r) for r in refs.attach(client.read, "Task", rows)]
 
 
 def _search_task_bm25(params: dict, name: str = "search_tasks") -> list[dict]:
@@ -8748,6 +9641,8 @@ def task_update(
     session_id: str | None = None,
     force: bool = False,
     if_no_outcome_since: str | None = None,
+    tracker_url: str | None = None,
+    change_urls: list[str] | None = None,
 ) -> dict | None:
     """
     Update a task's mutable fields. Only non-null arguments are applied.
@@ -8801,6 +9696,15 @@ def task_update(
         An ISO timestamp. Refuse (``reason: "outcome_recorded"``), writing
         nothing, if an outcome was recorded at or after it. Journal replay
         passes the time the write was queued.
+    tracker_url:
+        The issue (or other URL) this task is the work for. An issue another
+        task or project already has is refused; a web link may be shared.
+        ``""`` removes the link. ``external_uri``, when it names the item
+        removed or replaced, is emptied or takes the new URL. That item stops
+        syncing unless another record holds it.
+    change_urls:
+        Pull requests that deliver this task. Replaces the list, so include
+        the ones already there (``task_get``'s ``change_urls``).
     """
     # The write is fenced on the read it merged from (the whole branch head)
     # and re-merged up to five times, so an edit cannot revert a claim that
@@ -8858,6 +9762,20 @@ def task_update(
         changes["symbol_refs"] = symbol_refs
     if tags is not None:
         changes["tags"] = tags
+    tracker, change_refs = None, []
+    clear = tracker_url == ""
+    if clear:
+        changes["tracker_ref"] = None
+    if (tracker_url is not None and not clear) or change_urls is not None:
+        rows = client.read("read.gq", "get_task", {"slug": slug})
+        if not rows:
+            return None
+        if tracker_url is not None and not clear:
+            tracker = _ref_from_url(tracker_url)
+            changes["tracker_ref"] = tracker.slug
+        if change_urls is not None:
+            change_refs = _change_refs_from_urls(change_urls)
+            changes["change_refs"] = [r.slug for r in change_refs] or None
     # tk-task-update-can-still-manufacture-an-unnameable--9ba86a: a lease with
     # no named holder is unrepresentable through this surface, not just
     # discouraged. Resolved inside `_update_task`, against the read IT takes
@@ -8913,6 +9831,17 @@ def task_update(
         if require_closable is not None:
             require_closable(current)
 
+    def link(current: dict) -> list[_Step]:
+        return _ref_steps(
+            slug,
+            tracker,
+            change_refs,
+            linked_ref=current.get("tracker_ref"),
+            trackers=tracker_cfg,
+            clear=clear,
+            old_value=current.get("external_uri") if external_uri is None else None,
+        )
+
     try:
         updated = _update_task(
             slug,
@@ -8920,6 +9849,7 @@ def task_update(
             extra_steps=extra_steps,
             default_if_missing=default_if_missing or None,
             require=require,
+            fenced_steps=link if tracker or change_refs or clear else None,
         )
     except _TaskWriteRefused as refused:
         return refused.result
@@ -8928,7 +9858,7 @@ def task_update(
     if status == "closed" and updated is not None:
         updated = _with_unswept_warning(updated, _unblock_dependents())
 
-    return updated
+    return None if updated is None else _with_ref_urls(updated)
 
 
 @_tool(DESTRUCTIVE_IDEMPOTENT)
@@ -9548,7 +10478,8 @@ def task_ready(
         and _holder_matches(r.get("assignee"), assignee)
     ]
     ready.sort(key=lambda r: _PRIORITY_ORDER.get(r.get("priority"), 9))
-    return [_with_lease_flag(r) for r in ready[:limit]]
+    rows = refs.attach(client.read, "Task", ready[:limit])
+    return [_with_lease_flag(r) for r in rows]
 
 
 @_tool(READ)
@@ -9574,11 +10505,12 @@ def task_for_branch(branch: str, repo: str | None = None) -> list[dict]:
     detected = _scope(repo)
     if not detected or not branch:
         return []
-    return client.read(
+    rows = client.read(
         "read.gq",
         "code_branch_tasks",
         {"branch_slug": _code_branch_slug(detected, branch)},
     )
+    return refs.attach(client.read, "Task", rows)
 
 
 @_tool(DESTRUCTIVE)

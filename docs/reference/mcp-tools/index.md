@@ -46,7 +46,7 @@ Shared parameters:
 
 Shared result fields:
   ui_url: against a deployment that serves the web UI, the link that opens a task or project there. Hand a person that link rather than building one.
-  live_pr: when witan runs on your machine and a task's external_uri or a project's github_pr is a GitHub PR or issue, its state fetched just now, or {"error": …}. Where it disagrees with the description or comments, live_pr is current.
+  live_pr: when witan runs on your machine and a task or project links a GitHub PR or issue (change_urls, tracker_url, external_uri, github_pr), its state fetched just now, or {"error": …}; live_prs lists each of several. Where it disagrees with the description or comments, live_pr is current.
   lease_expired: on an in_progress task: its claim lapsed, so task_ready offers it for reclaim.
 
 Task writes are compare-and-swap, fenced on the graph head and retried. Running out of attempts raises WriteContention with nothing written; retrying is safe. A call whose outcome is unknown (a timeout, a lost response) may still have landed, so re-read with task_get before retrying it.

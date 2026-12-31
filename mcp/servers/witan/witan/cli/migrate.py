@@ -274,6 +274,38 @@ def _since_marks(entry: dict | None) -> dict | None:
     return {"source_ts": entry.get("source_ts"), "target_ts": entry.get("target_ts")}
 
 
+def _report_unlinked(result: dict) -> None:
+    """Name the incoming links a merge did not make."""
+    unlinked = [
+        d
+        for d in result["decisions"]
+        if d.get("unlinked") and d["decision"] != "kept-target"
+    ]
+    if not unlinked:
+        return
+    console.print(
+        f"\n[yellow]{len(unlinked)} incoming link(s) not made[/yellow]: the target "
+        "already has another link for the record, or the item. The URL is in the "
+        "record's description:"
+    )
+    for d in unlinked:
+        console.print(f"  {d['type']:16} {esc(d['slug'])}  {esc(d['unlinked'])}")
+
+
+def _report_doubled(result: dict) -> bool:
+    """Name the items more than one record is linked to."""
+    doubled = result.get("doubled") or []
+    if doubled:
+        console.print(
+            f"\n[yellow]{len(doubled)} item(s) are linked to more than one record."
+            "[/yellow] Keep one link for each and clear the others with "
+            'task_update or workflow_project_update, tracker_url="":'
+        )
+    for item in doubled:
+        console.print(f"  {esc(item['url'])}  {', '.join(item['records'])}")
+    return bool(doubled)
+
+
 def _report_divergence(result: dict, since: dict | None, dry_run: bool) -> None:
     """Name the nodes both stores wrote, which reconciliation resolves by
     discarding one side's edit.
@@ -519,6 +551,7 @@ def _merge(
         # would tell the next run that everything up to here had already been
         # merged, when nothing had.
         _report_divergence(result, since, dry_run=True)
+        _report_unlinked(result)
         return
 
     console.print(
@@ -529,7 +562,10 @@ def _merge(
     )
     _report_accounting(result)
     _report_divergence(result, since, dry_run=False)
+    _report_unlinked(result)
     _record_watermark(source, key, result)
+    if _report_doubled(result):
+        raise SystemExit(1)
 
 
 def _invalidate_watermark(source: str, key: str) -> None:
@@ -875,6 +911,89 @@ def dedupe_sessions(
 
     if marked and not result["applied"]:
         console.print("\n[dim]Dry run — re-run with --apply to write.[/dim]")
+
+
+@migrate_app.command(name="external-refs")
+def external_refs(*, keep: list[str] | None = None, dry_run: bool = False) -> None:
+    """Carry ``external_uri`` and ``github_issue`` over to external references.
+
+    A task's pull request URL becomes a ``change_refs`` entry, and an issue or
+    other URL becomes ``tracker_ref``. Nothing created here is synced, and the
+    old fields are left in place. Safe to re-run.
+
+    Records may share a web link. An issue several records name goes to the one
+    project among them, else the one still live, and the others get the URL
+    added to their description; each such choice is printed. Exits non-zero
+    when neither rule settles one: those are listed and none is linked until
+    ``--keep`` says which one gets it.
+
+    Not part of ``migrate all``, which must not fail on a duplicate. Runs
+    against a store, not through a deployment's MCP endpoint.
+
+    Parameters
+    ----------
+    keep:
+        ``<url>=<record-slug>``: link the item at this URL to this record,
+        overriding the automatic choice. Repeatable.
+    dry_run:
+        Print what would be written, choices included, and write nothing.
+    """
+    chosen: dict[str, str] = {}
+    for pair in keep or []:
+        # The last `=`: a URL may carry one in its query string, a slug never.
+        url, _, slug = pair.rpartition("=")
+        if not url.strip() or not slug.strip():
+            print_error(f"--keep expects <url>=<record-slug>, got {pair!r}")
+            raise SystemExit(1)
+        chosen[url.strip()] = slug.strip()
+
+    try:
+        result = _srv().migrate_external_refs(keep=chosen or None, dry_run=dry_run)
+    except (RuntimeError, ValueError) as exc:
+        print_error(exc)
+        raise SystemExit(1) from None
+
+    if result["dry_run"]:
+        console.print("[yellow]Dry run[/yellow]: nothing was written. It would:")
+    console.print(
+        f"Scanned {result['records_scanned']} record(s) with a URL; linked "
+        f"{len(result['linked'])}, recorded {len(result['changes'])} pull "
+        f"request(s), noted {len(result['noted'])} in a description."
+    )
+    if result["chosen"]:
+        console.print(
+            f"\nChose a record for {len(result['chosen'])} shared item(s). "
+            "--keep overrides a choice only before it is written."
+        )
+        for choice in result["chosen"]:
+            console.print(f"  {esc(choice['url'])}")
+            console.print(
+                f"    {choice['record']} ({choice['reason']}); noted on "
+                f"{', '.join(choice['noted'])}"
+            )
+    settled = {
+        (slug, choice["url"]) for choice in result["chosen"] for slug in choice["noted"]
+    }
+    for entry in result["noted"]:
+        if (entry["record"], entry["url"]) not in settled:
+            console.print(f"  noted on {entry['record']}: {esc(entry['url'])}")
+
+    doubled = _report_doubled(result)
+    if not result["duplicates"]:
+        if doubled:
+            raise SystemExit(1)
+        return
+    console.print(
+        "\n[yellow]Several records name these items and no rule picks one, so "
+        "none was linked.[/yellow] "
+        "Re-run with --keep <url>=<record-slug> for each:"
+    )
+    for dup in result["duplicates"]:
+        console.print(f"  {esc(dup['url'])}")
+        for record in dup["records"]:
+            held = " (already linked)" if record in dup["linked"] else ""
+            console.print(f"    {record}{held}")
+    raise SystemExit(1)
 
 
 @migrate_app.command(name="all")
