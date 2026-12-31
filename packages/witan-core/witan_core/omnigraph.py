@@ -1704,7 +1704,8 @@ def store_cli_args(
     0.14 CLI cannot address at all: a direct ``s3://``/``az://`` store
     (cloud-direct access was removed), and a plain
     ``http://`` server unless it is an anonymous loopback one (the CLI's own
-    endpoint rule; it sends a credential only over HTTPS).
+    endpoint rule; it sends a credential only over HTTPS). For a server it also
+    raises when the token is blank or malformed (:func:`_remote_token`).
     """
     if not cli_speaks_targets(binary):
         if graph_uri.startswith(_SERVER_SCHEMES):
