@@ -277,10 +277,12 @@ def app_jwt(credentials: AppCredentials, *, now: int | None = None) -> str:
             RSAKey.import_key(credentials.private_key),
         )
     except Exception as exc:  # noqa: BLE001 - raised again below
-        reason = str(exc)
-    # Raised outside the handler: an encoding error holds the key text.
+        reason = f"{type(exc).__name__}: {exc}"
+    # Raised outside the handler: an encoding error holds the key text, and any
+    # chained traceback carries frames that do.
     raise GitHubAppError(
-        f"The GitHub App private key is not a usable RSA PEM: {reason}"
+        f"Could not sign with the GitHub App private key ({reason}). It must be a "
+        "usable RSA PEM."
     )
 
 

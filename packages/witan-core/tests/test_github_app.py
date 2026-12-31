@@ -72,8 +72,21 @@ def test_app_jwt_rejects_a_key_that_is_not_a_pem(credentials):
     broken = AppCredentials(
         app_id="1", installation_id="2", private_key="-----BEGIN NOPE-----"
     )
-    with pytest.raises(GitHubAppError, match="not a usable RSA PEM"):
+    with pytest.raises(GitHubAppError, match="must be a usable RSA PEM"):
         app_jwt(broken)
+
+
+def test_a_signing_failure_names_its_cause_without_chaining_it(
+    credentials, monkeypatch
+):
+    def mismatch(*args, **kwargs):
+        raise TypeError("unexpected keyword")
+
+    monkeypatch.setattr(jwt, "encode", mismatch)
+    with pytest.raises(GitHubAppError, match="TypeError: unexpected keyword") as caught:
+        app_jwt(credentials)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 # ── installation_token ────────────────────────────────────────────────────────
@@ -387,7 +400,7 @@ def test_a_malformed_api_url_is_not_quoted(credentials, api_url):
 
 def test_a_key_that_cannot_be_encoded_is_not_chained():
     key = "secretbody\udcff"
-    with pytest.raises(GitHubAppError, match="not a usable") as caught:
+    with pytest.raises(GitHubAppError, match="must be a usable") as caught:
         app_jwt(AppCredentials(app_id="1", installation_id="2", private_key=key))
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
