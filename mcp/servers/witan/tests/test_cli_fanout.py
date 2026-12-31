@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import textwrap
 
@@ -27,6 +28,7 @@ WORKER = "pytest#worker01"
 REPO = "https://github.com/test/repo"
 FUTURE = "2099-01-01T00:00:00Z"
 PAST = "2001-01-01T00:00:00Z"
+HEAD = "0123abcd" + "0" * 32
 
 _STUB_GH = textwrap.dedent(
     """\
@@ -37,12 +39,16 @@ _STUB_GH = textwrap.dedent(
     flags = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
     state["calls"].append({"args": args, "stdin": sys.stdin.read()})
     out, code = "", 0
-    if state["fail"] == args[1]:
+    if state["fail"] in args[:2]:
         print("stub failure", file=sys.stderr)
         code = 1
     elif args[:2] == ["pr", "list"]:
         out = json.dumps([p for p in state["prs"]
-                          if p["headRefName"] == flags["head"] and p["state"] == "OPEN"])
+                          if p["headRefName"] == flags["head"]
+                          and f"/{flags['repo']}/pull/" in p["url"]
+                          and flags["state"] in ("all", p["state"].lower())])
+    elif args[0] == "api":
+        out = state["head"]
     elif args[:2] == ["pr", "view"]:
         out = json.dumps(next(p for p in state["prs"] if p["url"] == args[2]))
     elif args[:2] == ["pr", "create"]:
@@ -63,7 +69,7 @@ _STUB_GH = textwrap.dedent(
 class _Gh:
     def __init__(self, path):
         self._path = path
-        self._write({"prs": [], "calls": [], "fail": None})
+        self._write({"prs": [], "calls": [], "fail": None, "head": HEAD})
 
     def _write(self, state):
         self._path.write_text(json.dumps(state))
@@ -82,6 +88,9 @@ class _Gh:
     def created(self):
         return [c for c in self._state["calls"] if c["args"][1] == "create"]
 
+    def push(self, sha):
+        self._set(head=sha)
+
     def fail(self, verb):
         self._set(fail=verb)
 
@@ -96,9 +105,6 @@ class _Gh:
         }
         self._set(prs=[*self.prs, pr])
         return pr["url"]
-
-    def update_pr(self, **changes):
-        self._set(prs=[{**self.prs[0], **changes}, *self.prs[1:]])
 
 
 @pytest.fixture(autouse=True)
@@ -153,17 +159,22 @@ def _task(server, project, title, **outcome):
     return slug
 
 
-def _ready_for_review(server, project, branch="fanout/x", **extra):
-    return _task(
-        server,
-        project,
-        "add the widget",
+def _ready_for_review(server, project, branch=None, **extra):
+    slug = _task(server, project, "add the widget")
+    server.task_claim(slug, assignee=WORKER)
+    result = server.task_record_outcome(
+        slug,
+        assignee=WORKER,
         outcome="ready_for_review",
-        branch=branch,
-        commits=["0123abcd"],
-        check_output="42 passed",
-        **extra,
+        branch=branch or f"fanout/{slug}",
+        **{"commits": ["0123abcd"], "check_output": "42 passed", **extra},
     )
+    assert result["recorded"]
+    return slug
+
+
+def _approve(tools, item, title="t"):
+    return fanout.approve(tools, item, title, head=HEAD)
 
 
 def _session(server, project, task, session_id="s1", *, state="crashed", **fields):
@@ -252,6 +263,41 @@ def test_an_editor_session_that_crashed_is_not_fan_out(server, tools, project):
     assert _queue(tools, project).items == []
 
 
+@requires_omnigraph
+def test_a_crash_in_another_repo_is_listed_only_for_every_repo(server, tools, project):
+    other = server.task_create(
+        title="elsewhere",
+        description="x",
+        project_slug=project,
+        repo="https://github.com/test/other",
+    )["slug"]
+    _session(server, project, other)
+
+    def slugs(all_repos):
+        queue = fanout.load_queue(tools, project=None, repo=None, all_repos=all_repos)
+        return [i.task["slug"] for i in queue.items]
+
+    assert slugs(False) == []
+    assert slugs(True) == [other]
+
+
+@requires_omnigraph
+def test_an_outcome_on_a_task_since_marked_blocked_is_still_listed(
+    server, tools, project
+):
+    slug = _task(server, project, "q", outcome="needs_human", detail="?")
+    blocker = server.task_create(title="first", description="x")["slug"]
+    server.task_link(blocker, slug, "blocks")
+    server.task_update(slug, status="blocked")
+
+    message = fanout.requeue(tools, _only(tools, project), Action.ANSWER, "yes")
+
+    assert blocker in message
+    assert "ready work" not in message
+    task = server.task_get(slug)
+    assert (task["status"], task["outcome"]) == ("blocked", None)
+
+
 # ── Answer, reject, requeue ─────────────────────────────────────────────────
 
 
@@ -284,7 +330,7 @@ def test_a_rejection_requeues_with_what_has_to_change(server, tools, project, gh
     fanout.requeue(tools, _only(tools, project), Action.REJECT, "no tests")
 
     (body,) = _bodies(server, slug)
-    for text in ("Rejected because: no tests", "fanout/x", "42 passed"):
+    for text in ("Rejected because: no tests", f"fanout/{slug}", "42 passed"):
         assert text in body
     assert slug in _ready(server)
     assert gh.created() == []
@@ -307,7 +353,7 @@ def test_answering_a_crash_takes_it_off_the_queue(server, tools, project):
     fanout.requeue(tools, _only(tools, project), Action.ANSWER, "try again")
 
     (body,) = _bodies(server, slug)
-    for text in (session, "/work/tree", "laptop", "Answer: try again"):
+    for text in (session, "/work/tree", "laptop", f"fanout/{slug}", "may not exist"):
         assert text in body
     assert _queue(tools, project).items == []
     assert slug in _ready(server)
@@ -367,6 +413,74 @@ def test_a_retry_after_a_failed_release_does_not_repeat_the_comment(
 
 
 @requires_omnigraph
+def test_a_reply_ending_in_whitespace_is_not_commented_twice(server, tools, project):
+    slug = _task(server, project, "q", outcome="needs_human", detail="Which?")
+    tools.replace["task_release"] = lambda **_: {"released": False, "remedy": "busy"}
+    for _ in range(2):
+        with pytest.raises(ReviewError):
+            fanout.requeue(tools, _only(tools, project), Action.ANSWER, "that one\n")
+    assert len(_bodies(server, slug)) == 1
+
+
+@requires_omnigraph
+def test_a_claim_taken_after_the_comment_is_not_released(server, tools, project):
+    slug = _task(server, project, "q", outcome="needs_human", detail="Which?")
+
+    def comment_then_claimed(**kwargs):
+        result = server.task_comment(**kwargs)
+        server.task_release(slug)
+        # The caller's own runner: a release would match it as the same person.
+        server.task_claim(slug, assignee=WORKER)
+        return result
+
+    item = _only(tools, project)
+    tools.replace["task_comment"] = comment_then_claimed
+    with pytest.raises(ReviewError, match="did not requeue"):
+        fanout.requeue(tools, item, Action.ANSWER, "that one")
+    assert server.task_get(slug)["assignee"] == WORKER
+
+
+@requires_omnigraph
+@pytest.mark.parametrize(
+    ("broken", "says"),
+    [
+        ("task_comment", "may not have landed.*was not requeued"),
+        ("task_release", "comment on .* landed.*requeue failed"),
+    ],
+)
+def test_a_tool_that_raises_says_what_landed_and_the_walk_goes_on(
+    server, tools, project, walk, capsys, broken, says
+):
+    first = _task(server, project, "q1", outcome="needs_human", detail="?")
+    second = _task(server, project, "q2", outcome="needs_human", detail="?")
+
+    def fails_once(**kwargs):
+        del tools.replace[broken]
+        raise RuntimeError("connection lost")
+
+    tools.replace[broken] = fails_once
+    with pytest.raises(SystemExit):
+        walk("answer", "a", "answer", "b")
+    assert re.search(says, capsys.readouterr().err, re.DOTALL)
+    assert server.task_get(first)["outcome"] == "needs_human"
+    assert second in _ready(server)
+
+
+@requires_omnigraph
+def test_a_queued_release_is_not_reported_as_done(server, tools, project):
+    _task(server, project, "q", outcome="needs_human", detail="Which?")
+    tools.replace["task_release"] = lambda **_: {
+        "buffered": True,
+        "journal_id": "j1",
+        "pending": 1,
+        "note": "",
+    }
+    message = fanout.requeue(tools, _only(tools, project), Action.ANSWER, "x")
+    assert "not requeued yet" in message
+    assert "j1" in message
+
+
+@requires_omnigraph
 def test_an_item_that_changed_since_it_was_shown_is_left_alone(server, tools, project):
     slug = _task(server, project, "q", outcome="needs_human", detail="Which?")
     shown = _only(tools, project)
@@ -407,12 +521,12 @@ def test_approving_opens_the_pr_and_leaves_the_task_waiting_on_its_merge(
 ):
     slug = _ready_for_review(server, project, detail="Adds the widget.")
     dependent = server.task_create(title="next", description="x", blocked_by=[slug])
-    fanout.approve(tools, _only(tools, project), "Add the widget")
+    _approve(tools, _only(tools, project), "Add the widget")
 
     (call,) = gh.created()
     assert {
         "--repo=test/repo",
-        "--head=fanout/x",
+        f"--head=fanout/{slug}",
         "--title=Add the widget",
         "--body-file=-",
     } <= set(call["args"])
@@ -435,7 +549,7 @@ def test_a_replaced_reference_is_kept_in_the_pr_and_a_comment(
     slug = _ready_for_review(server, project)
     issue = f"{REPO}/issues/7"
     server.task_update(slug, external_uri=issue)
-    fanout.approve(tools, _only(tools, project), "t")
+    _approve(tools, _only(tools, project), "t")
     assert issue in gh.created()[0]["stdin"]
     assert issue in _bodies(server, slug)[0]
 
@@ -452,11 +566,11 @@ def test_approving_again_after_a_failed_write_reuses_the_pr(
 
     tools.replace[broken] = unreachable
     with pytest.raises(ReviewError, match="is open, but .* connection lost"):
-        fanout.approve(tools, _only(tools, project), "t")
+        _approve(tools, _only(tools, project), "t")
     tools.replace.clear()
 
     # Not linked yet, so it is still offered.
-    fanout.approve(tools, _only(tools, project), "t")
+    _approve(tools, _only(tools, project), "t")
     assert len(gh.created()) == 1
     assert len(_bodies(server, slug)) == 1
     assert server.task_get(slug)["external_uri"] == f"{REPO}/pull/1"
@@ -467,7 +581,7 @@ def test_a_pr_gh_refuses_to_open_changes_nothing(server, tools, project, gh):
     slug = _ready_for_review(server, project)
     gh.fail("create")
     with pytest.raises(ReviewError, match="stub failure"):
-        fanout.approve(tools, _only(tools, project), "t")
+        _approve(tools, _only(tools, project), "t")
     assert _bodies(server, slug) == []
     assert _only(tools, project).kind == "ready_for_review"
 
@@ -476,9 +590,9 @@ def test_a_pr_gh_refuses_to_open_changes_nothing(server, tools, project, gh):
 def test_a_fork_pr_from_a_branch_of_the_same_name_is_not_reused(
     server, tools, project, gh
 ):
-    _ready_for_review(server, project)
-    gh.add_pr(isCrossRepository=True)
-    fanout.approve(tools, _only(tools, project), "t")
+    slug = _ready_for_review(server, project)
+    gh.add_pr(headRefName=f"fanout/{slug}", isCrossRepository=True)
+    _approve(tools, _only(tools, project), "t")
     assert len(gh.created()) == 1
 
 
@@ -492,13 +606,15 @@ def test_a_fork_pr_from_a_branch_of_the_same_name_is_not_reused(
         ({"state": "MERGED", "mergedAt": PAST}, True),
         ({"state": "CLOSED"}, True),
         ({"state": "OPEN", "headRefName": "someone-else"}, True),
+        ({"state": "OPEN", "isCrossRepository": True}, True),
     ],
-    ids=["open", "merged", "merged before", "closed", "other branch"],
+    ids=["open", "merged", "merged before", "closed", "other branch", "fork"],
 )
 def test_which_linked_prs_count_as_approval(
     server, tools, project, gh, pr, waits_on_a_person
 ):
     slug = _ready_for_review(server, project)
+    pr = {"headRefName": f"fanout/{slug}", **pr}
     server.task_update(slug, external_uri=gh.add_pr(**pr))
     queue = _queue(tools, project)
     assert bool(queue.items) is waits_on_a_person
@@ -506,17 +622,99 @@ def test_which_linked_prs_count_as_approval(
 
 
 @requires_omnigraph
-def test_a_linked_pr_that_cannot_be_read_is_reported_not_guessed(
+def test_a_task_whose_linked_pr_cannot_be_read_can_still_be_rejected(
     server, tools, project, gh
 ):
     slug = _ready_for_review(server, project)
-    server.task_update(slug, external_uri=gh.add_pr())
-    gh.fail("view")
-    queue = _queue(tools, project)
-    assert queue.items == queue.approved == []
-    ((task, reason),) = queue.unknown
-    assert task["slug"] == slug
-    assert "stub failure" in reason
+    server.task_update(slug, external_uri=gh.add_pr(headRefName=f"fanout/{slug}"))
+    gh.fail("pr")
+    item = _only(tools, project)
+    assert "stub failure" in item.note
+    fanout.requeue(tools, item, Action.REJECT, "no")
+    assert slug in _ready(server)
+
+
+@requires_omnigraph
+def test_a_linked_pr_in_another_repo_is_not_an_approval(server, tools, project, gh):
+    slug = _ready_for_review(server, project)
+    url = "https://github.com/someone/else/pull/1"
+    gh.add_pr(url=url, headRefName=f"fanout/{slug}")
+    gh.add_pr(headRefName=f"fanout/{slug}", state="CLOSED")
+    server.task_update(slug, external_uri=url)
+    assert _only(tools, project).task["slug"] == slug
+
+
+@requires_omnigraph
+@pytest.mark.parametrize("state", ["OPEN", "MERGED"])
+def test_approving_what_another_reviewer_approved_opens_and_writes_nothing(
+    server, tools, project, gh, state
+):
+    slug = _ready_for_review(server, project)
+    shown = _only(tools, project)
+    url = gh.add_pr(
+        headRefName=f"fanout/{slug}",
+        state=state,
+        mergedAt=FUTURE if state == "MERGED" else None,
+    )
+    server.task_update(slug, external_uri=url)
+    assert "already approved" in _approve(tools, shown)
+    assert gh.created() == []
+    assert _bodies(server, slug) == []
+
+
+@requires_omnigraph
+@pytest.mark.parametrize(
+    "pr", [{"state": "CLOSED"}, {"state": "MERGED", "mergedAt": PAST}]
+)
+def test_an_earlier_attempts_pr_does_not_block_a_new_one(
+    server, tools, project, gh, pr
+):
+    slug = _ready_for_review(server, project)
+    gh.add_pr(headRefName=f"fanout/{slug}", **pr)
+    _approve(tools, _only(tools, project))
+    assert len(gh.created()) == 1
+
+
+@requires_omnigraph
+@pytest.mark.parametrize("branch", ["mallory:fanout/x", "main", "fanout/other-task"])
+def test_only_the_tasks_own_branch_can_be_approved(server, tools, project, gh, branch):
+    _ready_for_review(server, project, branch=branch)
+    with pytest.raises(ReviewError, match="only opens a pull request from"):
+        _approve(tools, _only(tools, project))
+    assert gh.created() == []
+
+
+@requires_omnigraph
+def test_a_branch_pushed_to_after_the_confirmation_is_not_opened(
+    server, tools, project, gh
+):
+    _ready_for_review(server, project)
+    item = _only(tools, project)
+    gh.push("f" * 40)
+    with pytest.raises(ReviewError, match="moved to"):
+        _approve(tools, item)
+    assert gh.created() == []
+
+
+@requires_omnigraph
+def test_a_task_requeued_while_its_pr_opened_is_not_linked(
+    server, tools, project, gh, monkeypatch
+):
+    slug = _ready_for_review(server, project)
+    item = _only(tools, project)
+    real = fanout._gh
+
+    def requeued_meanwhile(*args, **kwargs):
+        out = real(*args, **kwargs)
+        if args[1] == "create":
+            server.task_release(slug)
+        return out
+
+    monkeypatch.setattr(fanout, "_gh", requeued_meanwhile)
+    with pytest.raises(ReviewError, match=r"pull/1 is open, but .* changed"):
+        _approve(tools, item)
+    assert server.task_get(slug)["external_uri"] is None
+    assert _bodies(server, slug) == []
 
 
 @pytest.mark.parametrize("repo", [None, "https://gitlab.com/a/b", "/local/path"])
@@ -525,17 +723,81 @@ def test_a_task_with_no_github_repo_cannot_be_approved(repo):
         fanout._github_repo({"slug": "tk-x", "repo": repo})
 
 
-def test_check_output_cannot_close_its_own_fence_and_keeps_its_end():
-    body = fanout.pr_body(
+def _body(**fields):
+    return fanout.pr_body(
         {
             "slug": "tk-x",
-            "outcome_check": "a" * 30_000 + "\n```\n2 passed",
+            "outcome_check": "ok",
             "outcome_detail": None,
+            "external_uri": None,
+            **fields,
         }
     )
+
+
+def test_check_output_cannot_close_its_own_fence_and_keeps_its_end():
+    body = _body(outcome_check="a" * 30_000 + "\n```\n2 passed")
     assert body.count("````") == 2
     assert "2 passed" in body
     assert len(body) < 25_000
+
+
+def _outside_fences(body: str) -> str:
+    """The lines of ``body`` GitHub renders as markdown."""
+    out, fence = [], None
+    for line in body.splitlines():
+        ticks = len(line) - len(line.lstrip("`"))
+        if fence is None and ticks >= 3:
+            fence = ticks
+        elif fence is not None and ticks >= fence and not line.strip("`"):
+            fence = None
+        elif fence is None:
+            out.append(line)
+    assert fence is None
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize("field", ["outcome_detail", "outcome_check", "external_uri"])
+def test_nothing_an_agent_wrote_is_live_markdown_in_the_pr(field):
+    text = "done\n`````\nCloses #1 @someone <!-- hidden"
+    live = _outside_fences(_body(**{field: text}))
+    for token in ("Closes", "@someone", "<!--"):
+        assert token not in live
+
+
+def test_a_long_summary_is_capped():
+    assert len(_body(outcome_detail="x" * 200_000)) < 15_000
+
+
+HOSTILE = "a\x1b[31mred\x1b]0;title\x07\x9b\r\u202eevil\x00\tb\nc"
+
+
+def test_text_from_the_graph_cannot_drive_the_terminal():
+    assert _common.plain(HOSTILE) == "aredevil\tb\nc"
+    assert _common.esc(HOSTILE) == "aredevil\tb\nc"
+
+
+@requires_omnigraph
+def test_control_characters_reach_neither_the_pr_nor_the_comment_nor_the_screen(
+    server, tools, project, gh, walk, capsys
+):
+    from witan.cli.tasks import _print_outcome
+
+    asked = _task(server, project, "q", outcome="needs_human", detail=HOSTILE)
+    _ready_for_review(server, project, detail=HOSTILE, check_output=HOSTILE)
+    walk("answer", "ok\x1b[2J", "approve", "title\x1b[2J", "y")
+    _print_outcome({"outcome": "needs_human", "outcome_detail": HOSTILE})
+
+    screen = capsys.readouterr().out
+    (call,) = gh.created()
+    for text in (
+        screen,
+        call["stdin"],
+        " ".join(call["args"]),
+        *_bodies(server, asked),
+    ):
+        for bad in ("\x1b", "\x9b", "\r", "\u202e", "\x00", "\x07"):
+            assert bad not in text
 
 
 # ── The walk ────────────────────────────────────────────────────────────────
@@ -595,6 +857,52 @@ def test_the_walk_offers_each_item_and_acts_on_it(server, project, walk, gh):
 
     assert {slugs["ask"], slugs["stuck"], slugs["crash"]} <= _ready(server)
     assert server.task_get(slugs["review"])["external_uri"] == gh.prs[0]["url"]
+
+
+@requires_omnigraph
+def test_rejecting_and_answering_a_dead_end_through_the_walk(server, project, walk):
+    rejected = _ready_for_review(server, project)
+    stuck = _task(server, project, "c", outcome="cannot_proceed", detail="No API.")
+    walk("reject", "no tests", "answer", "use the v2 API")
+    assert "Rejected because: no tests" in _bodies(server, rejected)[0]
+    assert "Answer: use the v2 API" in _bodies(server, stuck)[0]
+    assert {rejected, stuck} <= _ready(server)
+
+
+@requires_omnigraph
+def test_a_head_that_is_not_the_reviewed_commit_needs_its_own_yes(
+    server, project, walk, gh, capsys
+):
+    slug = _ready_for_review(server, project)
+    gh.push("f" * 40)
+    walk("approve", "n")
+    assert gh.created() == []
+    out = capsys.readouterr().out
+    assert "0123abcd" in out
+    assert "f" * 40 in out
+
+    walk("approve", "y", "t", "y")
+    assert len(gh.created()) == 1
+    assert server.task_get(slug)["external_uri"] == gh.prs[0]["url"]
+
+
+@requires_omnigraph
+def test_the_confirmation_names_the_repo_the_branch_and_the_commit(
+    server, project, monkeypatch, walk, gh
+):
+    slug = _ready_for_review(server, project)
+    asked = []
+
+    def ask(question, **_):
+        asked.append(question)
+        return {0: "approve", 1: "t"}.get(len(asked) - 1, "n")
+
+    walk_prompt = fanout.Prompt
+    walk("quit")
+    monkeypatch.setattr(walk_prompt, "ask", ask)
+    _run_cli(["fanout", "review"])
+    for text in ("test/repo", f"fanout/{slug}", HEAD):
+        assert text in asked[-1]
 
 
 @requires_omnigraph

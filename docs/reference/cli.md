@@ -266,14 +266,15 @@ The queue holds tasks a worker ended with ``needs_human``,
 session crashed. Each item offers the actions that fit it:
 
 - answer: record your reply and requeue the task.
-- approve: open the pull request from the worker's branch with ``gh``, as
-  you, after showing its body. The task stays out of ready work until it is
-  closed.
+- approve: open the pull request from the task's ``fanout/<slug>`` branch
+  with ``gh``, as you, after showing its body and the commit it opens. The
+  task stays out of ready work until it is closed.
 - reject: record what has to change and requeue the task.
 - requeue: requeue it with an optional note.
 
-A requeued task carries a comment with the worker's question or reason, its
-branch and commits, and your reply. Without a terminal, or under
+Requeueing writes a task comment with the worker's question or reason, its
+branch and commits, and your reply, then releases the task. Workers can
+pick it up once nothing blocks it. Without a terminal, or under
 ``--output-format json|toml|yaml``, it prints the queue and changes
 nothing.
 

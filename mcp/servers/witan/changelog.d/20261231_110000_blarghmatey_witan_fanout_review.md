@@ -8,3 +8,9 @@
   worker's branch with `gh` and links it on the task, which stays out of ready
   work until you close it. Without a terminal, with `--list-only`, or under
   `--output-format json|toml|yaml`, it prints the queue and changes nothing.
+
+### Security
+
+- Text read from the graph no longer reaches the terminal with its control
+  characters: `witan`'s text output drops ANSI and OSC escape sequences, other
+  C0 and C1 controls, and Unicode bidirectional overrides.
