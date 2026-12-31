@@ -194,6 +194,24 @@ _STATUS_STYLE = {
 }
 
 
+# A colour or cursor sequence, or a complete OSC (window title, hyperlink). An
+# OSC with no terminator is left to `_CONTROL`, which removes only its escape
+# character: dropping the rest would hide text from the person reading it.
+_ESCAPE_SEQUENCE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)"
+)
+# C0 except tab and newline, DEL, C1, and the Unicode bidirectional controls,
+# which reorder what is displayed without changing what is stored.
+_CONTROL = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def plain(value: str) -> str:
+    """``value`` with nothing in it that can drive a terminal or hide text."""
+    return _CONTROL.sub("", _ESCAPE_SEQUENCE.sub("", value))
+
+
 def esc(value: object) -> str:
     """Escape stored graph content for interpolation into a markup string.
 
@@ -207,8 +225,12 @@ def esc(value: object) -> str:
     :func:`render_table`, which applies it per cell. Escape at the boundary
     where graph text meets markup, not at each call site: agent-kit#261 fixed
     two sites that way and every other one stayed broken.
+
+    Control characters go too (:func:`plain`), for the same reason: any
+    teammate's agent can write this text, and Rich passes escape sequences on
+    to the terminal.
     """
-    return escape("" if value is None else str(value))
+    return escape(plain("" if value is None else str(value)))
 
 
 def print_error(message: object) -> None:

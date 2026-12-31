@@ -16,6 +16,8 @@ witan — agent memory, planning, and collaboration graph.
 - [`login`](#witan-login)
 - [`logout`](#witan-logout)
 - [`whoami`](#witan-whoami)
+- [`fanout`](#witan-fanout)
+    - [`review`](#witan-fanout-review)
 - [`graph`](#witan-graph)
 - [`inject-context`](#witan-inject-context)
 - [`session-checkpoint`](#witan-session-checkpoint)
@@ -119,6 +121,7 @@ witan — agent memory, planning, and collaboration graph.
 * [`acp`](#witan-acp): Run witan's ACP agent on stdio, for an editor's agent panel to start.
 * [`cleanup`](#witan-cleanup): Remove old Lance versions to reclaim disk (**destructive**).
 * [`code`](#witan-code): witan-code — tree-sitter code graph + cross-repo bridge.
+* [`fanout`](#witan-fanout): Review what fan-out workers left for a person.
 * [`graph`](#witan-graph): Visualize the workflow project and task dependency graph.
 * [`inject-context`](#witan-inject-context): Print workflow context for the UserPromptSubmit hook.
 * [`journal`](#witan-journal): Inspect and replay task writes queued while the deployment was unreachable.
@@ -149,8 +152,8 @@ witan — agent memory, planning, and collaboration graph.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -182,8 +185,8 @@ It is documented on the launcher rather than repeated on each command.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -204,8 +207,8 @@ Forget the cached token for the configured deployment.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -226,13 +229,61 @@ Show the identity the CLI presents to the deployed witan service.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
     could be pointed at one before. Overrides auto-detection by checkout
     path and repo org. Env: WITAN_TARGET. *[env: WITAN_TARGET]*
+
+## witan fanout
+
+Review what fan-out workers left for a person.
+
+**Parameters**:
+
+* `--output-format CHOICE`: txt | json | toml | yaml.
+    Applies to tasks, task <slug>, projects, project status, project
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+* `--target STR`: Which deployment to talk to.
+    Names a [targets.<name>] block, and applies to every command — `witan
+    tasks`, `witan memory` and `witan code index` included, none of which
+    could be pointed at one before. Overrides auto-detection by checkout
+    path and repo org. Env: WITAN_TARGET. *[env: WITAN_TARGET]*
+
+### witan fanout review
+
+```console
+witan fanout review [OPTIONS]
+```
+
+Walk the fan-out tasks waiting on a person, one at a time.
+
+The queue holds tasks a worker ended with ``needs_human``,
+``ready_for_review`` or ``cannot_proceed``, and tasks whose newest fan-out
+session crashed. Each item offers the actions that fit it:
+
+- answer: record your reply and requeue the task.
+- approve: open the pull request from the task's ``fanout/<slug>`` branch
+  with ``gh``, as you, after showing its body and the commit it opens. The
+  task stays out of ready work until it is closed.
+- reject: record what has to change and requeue the task.
+- requeue: requeue it with an optional note.
+
+Requeueing writes a task comment with the worker's question or reason, its
+branch and commits, and your reply, then releases the task. Workers can
+pick it up once nothing blocks it. Without a terminal, or under
+``--output-format json|toml|yaml``, it prints the queue and changes
+nothing.
+
+**Parameters**:
+
+* `--project STR`: Only this ``wp-`` project's tasks.
+* `--repo STR`: Only this repo's tasks (default: auto-detected).
+* `--all-repos, --no-all-repos`: Every repo's tasks. *[default: False]*
+* `--list-only, --no-list-only`: Print the queue without asking about each item. *[default: False]*
 
 ## witan graph
 
@@ -249,8 +300,8 @@ interactive HTML graph (vis-network) or a Graphviz DOT file.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -283,8 +334,8 @@ is not in git.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -327,8 +378,8 @@ summary stands and only the stale handle is dropped.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -343,8 +394,8 @@ Inspect and replay task writes queued while the deployment was unreachable.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -387,8 +438,8 @@ Host-local named locks for commands that parallel workers contend on.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -448,8 +499,8 @@ cleanup to the next cleanup window.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -481,8 +532,8 @@ Stop hook and the deployed maintenance job use.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -511,8 +562,8 @@ Search memory (BM25), or with no query list memories (filtered by --kind).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -607,8 +658,8 @@ List workflow projects (default: active in the current repo).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -644,8 +695,8 @@ Manage workflow projects.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -861,8 +912,8 @@ Introspect and dry-run write-path content scanning (ADR 0001).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -905,8 +956,8 @@ Manage workflow sessions.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1024,8 +1075,8 @@ Re-run after every upgrade to refresh installed files.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1045,8 +1096,8 @@ Register and inspect named [targets.*] blocks (deployed witan endpoints).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1207,8 +1258,8 @@ Pass ``--status closed`` to see them (or any other status to filter to it).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1253,8 +1304,8 @@ Manage tasks.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1547,8 +1598,8 @@ List corpus workflow traces (default: current repo).
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1578,8 +1629,8 @@ Inspect corpus trace records.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1669,8 +1720,8 @@ this page and does its own login.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1688,8 +1739,8 @@ One-shot, idempotent schema and data migrations.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -1915,8 +1966,8 @@ witan-code — tree-sitter code graph + cross-repo bridge.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -2402,8 +2453,8 @@ deployment would 403 every request from the browser UI. See the call to
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -2444,8 +2495,8 @@ server. Needs the ``lsp`` extra: ``uv tool install 'witan-council[lsp]'``.
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -2473,8 +2524,8 @@ each session's folder is matched as the CLI matches a checkout. Needs the
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
@@ -2505,8 +2556,8 @@ The single-slug form of ``witan task run``: same claim, same launch, same
 
 * `--output-format CHOICE`: txt | json | toml | yaml.
     Applies to tasks, task <slug>, projects, project status, project
-    tasks, session list, memory, memory import, traces, scan, target list,
-    and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
+    tasks, fanout review, session list, memory, memory import, traces, scan,
+    target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT. *[choices: txt, json, toml, yaml]* *[env: WITAN_OUTPUT_FORMAT]* *[default: txt]*
 * `--target STR`: Which deployment to talk to.
     Names a [targets.<name>] block, and applies to every command — `witan
     tasks`, `witan memory` and `witan code index` included, none of which
