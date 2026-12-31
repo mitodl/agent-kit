@@ -1412,6 +1412,36 @@ def test_a_deployment_that_reports_no_watermark_yields_none(
     assert result["watermark"] is None
 
 
+def test_a_merge_stopped_between_batches_has_sent_every_reference_first(
+    proxy, tmp_path, monkeypatch
+):
+    from witan.remote import proxy as proxy_mod
+
+    export = tmp_path / "links.jsonl"
+    export.write_text(
+        '{"type": "Task", "data": {"slug": "tk-a", "tracker_ref": "github:o/r#1"}}\n'
+        '{"type": "ExternalRef", "data": {"slug": "github:o/r#1"}}\n'
+        '{"type": "WorkflowProject", "data": {"slug": "wp-a"}}\n'
+        '{"type": "ExternalRef", "data": {"slug": "github:o/r#2"}}\n'
+    )
+    sent: list[str] = []
+
+    def _stops_at_the_first_record(*, rows, **_):
+        if rows[0]["type"] != "ExternalRef":
+            raise RuntimeError("cut off")
+        sent.extend(row["data"]["slug"] for row in rows)
+        return {"decisions": [], "rows_loaded": len(rows)}
+
+    monkeypatch.setattr(
+        proxy_mod, "chunk_records", lambda rows, *_: [[r] for r in rows]
+    )
+    monkeypatch.setattr(proxy, "store_merge", _stops_at_the_first_record)
+    with pytest.raises(RuntimeError, match="cut off"):
+        proxy.merge_store(str(export))
+
+    assert sent == ["github:o/r#1", "github:o/r#2"]
+
+
 def test_duplicate_edges_collapse_before_the_rows_are_batched(
     proxy, tmp_path, monkeypatch
 ):

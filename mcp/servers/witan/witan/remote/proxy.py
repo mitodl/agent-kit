@@ -691,6 +691,9 @@ class RemoteServerProxy(RemoteMCPProxy):
             # two batches would reach a keyed graph twice.
             rows, collapsed = normalize_export(rows)
             totals["duplicate_slugs"] += collapsed
+            # Batches commit on their own, so a merge that stops between two
+            # must not leave a record naming a reference still to come.
+            rows.sort(key=lambda row: row.get("type") != "ExternalRef")
             # MCP_LOAD_MAX_BYTES, not the default: these rows ride as a JSON
             # tool parameter, so the binding ceiling is the MCP session's 4 MiB
             # body cap, not omnigraph's much larger buffered-body one.
