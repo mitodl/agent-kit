@@ -22,6 +22,7 @@ from witan_core.github_app import (
     app_jwt,
     from_env,
     installation_token,
+    safe_url,
 )
 
 _JWT_MAX_LIFETIME = 600  # GitHub's hard limit on an App JWT.
@@ -469,3 +470,19 @@ def test_a_refused_proxy_reports_only_its_status(credentials, message, detail):
     with pytest.raises(GitHubAppError, match=detail) as caught:
         installation_token(credentials, client=_client(handler))
     assert "s3cret" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://s3cret%40ghe.example/api/v3",
+        "https://bob:s3cret%40ghe.example",
+        "https://bob:s3cret@ghe.example",
+    ],
+)
+def test_safe_url_does_not_show_userinfo(url):
+    assert "s3cret" not in safe_url(url)
+
+
+def test_safe_url_shows_a_plain_host():
+    assert safe_url("https://ghe.example:8443/api/v3?x=1") == "https://ghe.example:8443"

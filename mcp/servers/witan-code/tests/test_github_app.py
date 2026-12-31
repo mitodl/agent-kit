@@ -262,6 +262,18 @@ def test_an_echoed_token_is_redacted_from_a_failed_lookup():
         "https://[s3cret/o/n",
         "https://github.com/s3cret/o/n",
         "http://github.com/s3cret/n",
+        "https://github.com/o/n?private_token=s3cret",
+        "https://github.com/o/n#s3cret",
+        "https://github.com/o/n;s3cret",
+        "https://x:s3cret%40github.com/o/n",
+        "https://s3cret%40github.com/o/n",
+        "https://github.com/o/../s3cret",
+        "https://github.com/../s3cret",
+        "https://github.com/s3cret/..",
+        "https://github.com/s3cret/.git",
+        "https://github.com//s3cret/n",
+        "https://github.com/o/n\ns3cret",
+        "https://github.com/o/s3cret\n",
     ],
 )
 def test_repo_owner_name_refuses_without_echoing_credentials(uri):
@@ -296,6 +308,8 @@ def test_a_name_that_only_resembles_a_token_is_accepted(name):
     [
         "https://user:s3cret@ghe.example/api/v3",
         "s3cret@ghe.example",
+        "https://bob:s3cret%40ghe.example",
+        "https://s3cret%40ghe.example",
         "https://user:s3cre/t@ghe.example",
     ],
 )

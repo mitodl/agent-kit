@@ -244,6 +244,7 @@ def _index(tmp_path, uri: str, mint: str) -> subprocess.CompletedProcess[str]:
         f"https://github.com/o/{TOKEN}",
         f"https://github.com/o/github_pat_{TOKEN}",
         f"https://github.com/{'0123456789' * 4}/n",
+        f"https://x:{TOKEN}%40github.com/o/n",
     ],
 )
 @pytest.mark.parametrize("mint", ["echo ghs_minted", "exit 1"])

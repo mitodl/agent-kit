@@ -68,7 +68,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-import unicodedata
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -134,6 +133,15 @@ _TOKEN_SHAPE = re.compile(
     r"|[0-9a-f]{40}([^A-Za-z0-9]|$))"
 )
 
+_HOST = r"[A-Za-z0-9.-]+(:[0-9]+)?"
+# The whole URI, so nothing the clone would use goes unchecked: no userinfo,
+# query, fragment, percent-encoding or dot segment.
+_CANONICAL_REPO = re.compile(
+    rf"https://(?P<host>{_HOST})"
+    r"/(?P<owner>(?!\.\.?/)[A-Za-z0-9_.-]+)"
+    r"/(?P<name>(?!\.\.?/?$|\.git/?$)[A-Za-z0-9_.-]+)/?"
+)
+
 _HTTP_TIMEOUT = 15
 _HTTP_OK = 200
 
@@ -153,6 +161,8 @@ def api_repo_host(api_url: str) -> str:
         netloc = urlsplit(api_url.strip()).netloc.lower()
     except ValueError:
         raise GitHubAppError(f"{API_URL_ENV_VAR} is not a valid URL") from None
+    if not re.fullmatch(_HOST, netloc):
+        raise GitHubAppError(f"{API_URL_ENV_VAR} has no plain host[:port] in it")
     return netloc.removeprefix("api.") if netloc == "api.github.com" else netloc
 
 
@@ -178,43 +188,28 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
     """
     expected_host = api_repo_host(api_url)
     expected = f"expected a canonical URI like https://{expected_host}/owner/name."
-    # A canonical URI has no `@`, so one that does is not quoted back. NFKC
-    # folds the full-width form.
-    if "@" in unicodedata.normalize("NFKC", repo):
-        raise GitHubAppError(
-            "Cannot read an owner and repository name out of a URI with `@` in "
-            f"it (not shown, it may carry a credential); {expected}"
-        )
     if _TOKEN_SHAPE.search(repo):
         raise GitHubAppError(
             "Refusing a repository URI with what looks like a GitHub token in it "
             f"(not shown); {expected}"
         )
-    shown = "a URI (not shown)" if "?" in repo or "#" in repo else repr(repo)
-    try:
-        split = urlsplit(repo.strip())
-    except ValueError:
+    canonical = _CANONICAL_REPO.fullmatch(repo)
+    if canonical is None:
+        # Not shown: whatever made it non-canonical may be a credential.
         raise GitHubAppError(
-            f"Cannot read an owner and repository name out of a URI (not shown); "
+            "Cannot read an owner and repository name out of a URI (not shown); "
             f"{expected}"
-        ) from None
-    path = split.path.removesuffix(".git")
-    parts = [component for component in path.split("/") if component]
-    if split.scheme != "https" or len(parts) != 2:  # owner and name
-        # The path is not shown: any segment of it may be a credential.
-        raise GitHubAppError(
-            "Cannot read an owner and repository name out of a URI (path not "
-            f"shown) at {safe_url(repo)}; {expected}"
         )
-    if split.netloc.lower() != expected_host:
+    host = canonical["host"].lower()
+    if host != expected_host:
         raise GitHubAppError(
-            f"Refusing to check {shown} against {safe_url(api_url)}: that API answers "
+            f"Refusing to check {repo!r} against {safe_url(api_url)}: that API answers "
             f"for {expected_host!r}, so it would report some other "
             f"repository's visibility while the clone used this URI. Point "
-            f"{API_URL_ENV_VAR} at the API for {split.netloc!r} if that is "
+            f"{API_URL_ENV_VAR} at the API for {host!r} if that is "
             "the host meant."
         )
-    return parts[0], parts[1]
+    return canonical["owner"], canonical["name"].removesuffix(".git")
 
 
 def repo_is_private(

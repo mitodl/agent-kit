@@ -198,7 +198,12 @@ def safe_url(url: str) -> str:
         host, port = split.hostname, split.port
     except ValueError:
         return "<unparsable URL>"
-    if split.scheme not in ("http", "https") or not host or "@" in url:
+    if (
+        split.scheme not in ("http", "https")
+        or "@" in url
+        # An encoded `@` (`%40`) leaves the userinfo in the host.
+        or not re.fullmatch(r"[A-Za-z0-9.:-]+", host or "")
+    ):
         return "<URL not shown>"
     if ":" in host:
         host = f"[{host}]"
