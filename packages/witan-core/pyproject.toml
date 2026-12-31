@@ -62,7 +62,7 @@ lsp = ["pygls>=3,<4", "lsprotocol>=2025.0.0"]
 # github_app.py: GitHub App JWT signing (joserfc) and the installation token
 # exchange (httpx2). Both are imported inside functions, so an install without
 # this extra imports the module and fails only when it signs.
-github-app = ["joserfc>=1.0,<2", "httpx2>=2.5"]
+github-app = ["joserfc>=1.7.6,<2", "httpx2>=2.5"]
 
 [project.urls]
 Homepage = "https://github.com/mitodl/agent-kit/tree/main/packages/witan-core"
@@ -121,7 +121,7 @@ test = [
     "pygls>=3,<4",
     "lsprotocol>=2025.0.0",
     "markdown-it-py>=3",
-    "joserfc>=1.0,<2",
+    "joserfc>=1.7.6,<2",
 ]
 
 [tool.uv.sources]

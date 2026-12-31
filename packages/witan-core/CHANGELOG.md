@@ -16,7 +16,8 @@ a MINOR bump may include breaking changes).
   fetch, moved from `witan_code.github_app`. `from_env(prefix)` reads
   `<prefix>_ID`, `<prefix>_INSTALLATION_ID` and `<prefix>_KEY_FILE`, so each
   App has its own variables.
-- A `github-app` extra carrying `joserfc` and `httpx2`.
+- A `github-app` extra carrying `joserfc` (1.7.6 or later, which excludes
+  GHSA-jpxq-7h8p-2q76 and GHSA-9pg5-8c7x-5hfx) and `httpx2`.
 
 ### Security
 
