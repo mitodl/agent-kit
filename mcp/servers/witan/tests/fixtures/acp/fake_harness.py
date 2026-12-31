@@ -48,8 +48,10 @@ def config_options():
 
 
 def save():
-    with open(RECORD, "w", encoding="utf-8") as f:
+    # Replaced whole, because a test can read it while this runs.
+    with open(RECORD + ".new", "w", encoding="utf-8") as f:
         json.dump(record, f)
+    os.replace(RECORD + ".new", RECORD)
 
 
 def send(message):

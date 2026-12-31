@@ -90,6 +90,7 @@ class _Client:
 
     def __init__(self, harness: str, spec: SessionSpec) -> None:
         self._harness = harness
+        self._profile = PROFILES[harness]
         self._worktree = spec.cwd.resolve()
         self._calls: dict[tuple[Any, Any], ToolCallFacts] = {}
         self._updated = asyncio.Condition()
@@ -152,7 +153,12 @@ class _Client:
         # Checked after the wait: another request may have parked meanwhile.
         if self.parked.is_set():
             return cancelled
-        why = refusal(facts, self._worktree)
+        why = refusal(facts, self._worktree, self._profile.REPO_CONFIG)
+        if why is None:
+            try:
+                self._profile.refuse_repo_config(self._worktree)
+            except AcpStartError as exc:
+                why = str(exc)
         option = allow_once(params.get("options") or ())
         if why is None and option is None:
             why = "the harness offers no way to allow this call alone"
@@ -253,9 +259,10 @@ class AcpAgentSession:
 
         The harness is asked to cancel first, and given
         :data:`STOP_TIMEOUT_SECONDS` to do it, because it alone can end the
-        commands it runs outside its process group. :meth:`wait` then returns
-        an exit whose ``error`` says it was stopped. Safe from any thread, and
-        again or after the end, when it does nothing.
+        commands it runs outside its process group. Closing it can take a few
+        seconds more. :meth:`wait` then returns an exit whose ``error`` says it
+        was stopped, with the request in ``parked`` if a person was needed.
+        Safe from any thread, and again or after the end, when it does nothing.
         """
         self._call(self._stopping.set)
         self._ended.wait()
@@ -362,6 +369,7 @@ class AcpAgentSession:
         try:
             await self._select(session, "mode", profile.AGENT)
             await self._select(session, "model", self._spec.model)
+            profile.refuse_repo_config(self._spec.cwd)
         except BaseException:
             await session.close()
             raise
@@ -399,11 +407,17 @@ class AcpAgentSession:
             await asyncio.wait(
                 {prompt, parked, stopping}, return_when=asyncio.FIRST_COMPLETED
             )
-            if not prompt.done():
-                limit = CANCEL_TIMEOUT_SECONDS
+            limit = CANCEL_TIMEOUT_SECONDS
+            if not prompt.done() and client.parked.is_set():
+                await asyncio.wait(
+                    {prompt, stopping},
+                    timeout=limit,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            if not prompt.done() and self._stopping.is_set():
+                stopped = True
+                limit = STOP_TIMEOUT_SECONDS
                 if not client.parked.is_set():
-                    stopped = True
-                    limit = STOP_TIMEOUT_SECONDS
                     with contextlib.suppress(TimeoutError, OSError):
                         async with asyncio.timeout(limit):
                             await session.notify("session/cancel", None)
@@ -428,7 +442,11 @@ class AcpAgentSession:
                 async with asyncio.timeout(CLOSE_TIMEOUT_SECONDS):
                     await session.request("session/close", None)
         stop_reason: StopReason | None = result.get("stopReason")
-        usage = dict(result.get("usage") or {})
+        # OpenCode, the one harness run here, answers with the token counts of
+        # the turn's last model call and reports no others.
+        usage: dict[str, Any] = {}
+        if result.get("usage"):
+            usage["last_model_call"] = result["usage"]
         if client.cost is not None:
             usage["cost"] = client.cost
         return {

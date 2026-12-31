@@ -9,7 +9,7 @@ object:
 - ``turn``: steps played for a prompt, each one of ``{"update": {...}}``,
   ``{"ask": {...}}`` (a permission request's ``toolCall``, with ``options``
   optionally beside it), ``{"ask_nowait": {...}}``, ``{"elicit": {...}}``,
-  ``{"sleep": seconds}``, ``{"child": path}`` (start a process that inherits
+  ``{"sleep": seconds}``, ``{"touch": path}``, ``{"child": path}`` (start a process that inherits
   this one's stdio and write its pid there, with ``"detach": true`` in a
   session of its own) and ``{"exit": status}``.
 - ``on_new``: steps played before ``session/new`` is answered.
@@ -132,6 +132,8 @@ def play(session, steps):
             request("elicitation/create", {"sessionId": session, **step["elicit"]})
         elif "sleep" in step:
             time.sleep(step["sleep"])
+        elif "touch" in step:
+            open(step["touch"], "w", encoding="utf-8").close()
         elif "child" in step:
             child = subprocess.Popen(
                 ["sleep", "60"], start_new_session=step.get("detach", False)

@@ -16,5 +16,7 @@
   worktree or a directory above it has a `.opencode`, `opencode.json` or
   `opencode.jsonc`. OpenCode runs plugins and MCP servers from those without
   asking, and `OPENCODE_DISABLE_PROJECT_CONFIG` does not stop it (checked on
-  1.19.6). Subagents are off, because OpenCode does not pass their permission
+  1.19.6). Editing those files parks the session, and so does the next allowed
+  call after they appear. `Exit.usage` has the token counts of the turn's last
+  model call only, under `last_model_call`. Subagents are off, because OpenCode does not pass their permission
   requests on.

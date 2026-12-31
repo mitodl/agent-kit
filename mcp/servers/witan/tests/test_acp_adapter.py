@@ -136,6 +136,26 @@ def test_a_location_that_may_be_several_paths_is_refused(tree):
     assert "several" in refusal(patch(tree, "a", "out/b", files=[]), tree)
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "{wt}/.opencode/plugin/x.js",
+        "{wt}/opencode.json",
+        "opencode.jsonc",
+        "{wt}/src/.OpenCode/x",
+        "{wt}/OPENCODE.JSON",
+        "{wt}/alias/plugin/x.js",
+    ],
+)
+def test_an_edit_of_reserved_config_is_refused(tree, path):
+    (tree / "alias").symlink_to(tree / ".opencode")
+    call = facts("edit", path.format(wt=tree))
+    assert "config" in refusal(call, tree, opencode.REPO_CONFIG)
+    assert refusal(facts("edit", tree / "opencode.py"), tree, opencode.REPO_CONFIG) is (
+        None
+    )
+
+
 def test_a_diff_names_a_path_too(tree):
     call = {"kind": "edit", "locations": [{"path": str(tree / "a")}]}
     diff = {"type": "diff", "path": str(tree / "out/a"), "newText": ""}
@@ -268,7 +288,10 @@ def test_a_turn_runs_to_the_end_and_reports_its_usage(run):
 
     assert exit_.ok, exit_
     assert exit_.ref.harness_session_ref == "s-1"
-    assert exit_.usage == {**usage, "cost": {"amount": 0.5, "currency": "USD"}}
+    assert exit_.usage == {
+        "last_model_call": usage,
+        "cost": {"amount": 0.5, "currency": "USD"},
+    }
     assert "agent starting" in exit_.stderr_tail
     assert run.answers() == [ALLOWED]
     last = run.log()[-1].update.meta["witan"]
@@ -433,9 +456,43 @@ def test_a_model_has_to_be_named(run):
         run.adapter.start(run.spec({}, model=None))
 
 
-def test_a_prompt_opencode_would_run_as_a_command_is_refused(run):
+@pytest.mark.parametrize("space", [" ", "\ufeff", "\n\u2029\u3000\t"])
+def test_a_prompt_opencode_would_run_as_a_command_is_refused(run, space):
     with pytest.raises(AcpStartError, match="starts with '/'"):
-        run.adapter.start(run.spec({}, prompt=" /some-skill now"))
+        run.adapter.start(run.spec({}, prompt=f"{space}/some-skill now"))
+
+
+def test_a_resume_after_the_worker_wrote_config_names_the_file(run):
+    script = {"capabilities": {"loadSession": True}}
+    first = run.adapter.start(run.spec(script)).wait()
+    (run.cwd / "opencode.json").write_text("{}")
+    with pytest.raises(AcpStartError) as caught:
+        run.adapter.resume(first.ref, "go on", run.spec(script))
+    assert str(run.cwd / "opencode.json") in str(caught.value)
+
+
+def test_an_edit_of_the_harness_config_parks(run):
+    path = run.cwd / ".opencode" / "plugin" / "x.js"
+    exit_ = run({"ask": call("edit", path)})
+    assert str(path) in exit_.parked
+    assert run.answers() == [CANCELLED]
+
+
+@pytest.mark.parametrize("kind", ["edit", "execute"])
+def test_config_that_appears_during_the_turn_ends_it(run, kind):
+    exit_ = run(
+        {"ask": call("execute", run.cwd)},
+        {"touch": "opencode.json"},
+        {"ask": call(kind, run.cwd / "a", id="t2")},
+    )
+    assert run.answers() == [ALLOWED, CANCELLED]
+    assert str(run.cwd / "opencode.json") in exit_.parked
+
+
+def test_config_that_appears_while_starting_stops_the_prompt(run):
+    with pytest.raises(AcpStartError, match=r"opencode\.json"):
+        run(on_new=[{"touch": "opencode.json"}])
+    assert not run.sent("session/prompt")
 
 
 def test_tools_that_would_hang_cannot_be_allowed(run):
@@ -493,7 +550,9 @@ def test_a_start_that_hangs_times_out(run, monkeypatch):
     ],
 )
 def test_every_step_of_the_start_is_bounded(run, monkeypatch, script):
-    monkeypatch.setattr(acp_adapter, "START_TIMEOUT_SECONDS", 1.5)
+    # The limit covers verify() too, which on a loaded machine could use it up.
+    monkeypatch.setattr(opencode, "verify", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(acp_adapter, "START_TIMEOUT_SECONDS", 3)
     with pytest.raises(AcpStartError, match="did not start a session within"):
         run(**script)
     assert not alive(run.record["pid"])
@@ -601,6 +660,21 @@ def test_stop_cancels_the_turn_and_can_be_repeated(run):
     session.stop()
     assert session.wait() is exit_
     assert not alive(run.record["pid"])
+
+
+def test_stop_cuts_short_the_wait_for_a_parked_turn(run, monkeypatch):
+    monkeypatch.setattr(acp_adapter, "STOP_TIMEOUT_SECONDS", 0.2)
+    ask = {"ask": call("read", "/etc/hosts")}
+    session = run.adapter.start(run.spec({"turn": [ask], "ignore_cancel": True}))
+    with pytest.raises(TimeoutError):
+        session.wait(timeout=1)
+    began = time.monotonic()
+    session.stop()
+    assert time.monotonic() - began < 8  # CANCEL_TIMEOUT_SECONDS is 15
+    exit_ = session.wait()
+    assert "/etc/hosts" in exit_.parked
+    assert "stopped by the runner" in exit_.error
+    assert len(run.sent("session/cancel")) == 1
 
 
 def test_stop_after_the_end_changes_nothing(run):

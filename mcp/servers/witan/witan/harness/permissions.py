@@ -23,7 +23,7 @@ user account.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -106,8 +106,25 @@ def _inside(path: Any, worktree: Path) -> bool:
         return False
 
 
-def refusal(facts: ToolCallFacts, worktree: Path) -> str | None:
-    """Why a person has to decide this call, or ``None`` when it is allowed."""
+def _reaches(path: str, worktree: Path, names: Collection[str]) -> bool:
+    """Whether ``path``, as given or resolved, goes through one of ``names``."""
+    given = worktree / path
+    parts = {
+        part.casefold()
+        for p in (given, given.resolve())
+        for part in (p.relative_to(worktree) if p.is_relative_to(worktree) else p).parts
+    }
+    return not parts.isdisjoint(name.casefold() for name in names)
+
+
+def refusal(
+    facts: ToolCallFacts, worktree: Path, reserved: Collection[str] = ()
+) -> str | None:
+    """Why a person has to decide this call, or ``None`` when it is allowed.
+
+    :param reserved: File and directory names no edit may go through, in any
+        case: the harness's own config, which could loosen what it asks about.
+    """
     if outside := [p for p in facts.locations if not _inside(p, worktree)]:
         return f"outside the worktree {worktree}: {', '.join(map(str, outside))}"
     if not facts.kinds:
@@ -118,6 +135,10 @@ def refusal(facts: ToolCallFacts, worktree: Path) -> str | None:
         return "the request names no location"
     if joined := [p for p in facts.locations if isinstance(p, _Joined)]:
         return f"this may be one path or several: {'; '.join(joined)}"
+    if "edit" in facts.kinds and (
+        config := [p for p in facts.locations if _reaches(p, worktree, reserved)]
+    ):
+        return f"an edit of the harness's own config: {', '.join(config)}"
     return None
 
 

@@ -100,9 +100,9 @@ class Exit:
         can exit 0 after a failed model call (Pi does on an HTTP 429), so this,
         not ``returncode``, is what says the turn failed.
     :param usage: Token counts and cost as the harness reported them, which
-        differs between harnesses. OpenCode's token counts are those of the
-        turn's last model call, and its ``cost`` is the whole session's so far,
-        turns before a resume included.
+        differs between harnesses. OpenCode does not report a turn's total:
+        its counts are under ``last_model_call``, and its ``cost`` is the whole
+        session's so far, turns before a resume included.
     :param stderr_tail: The last lines the harness wrote to stderr.
     :param parked: What the harness asked for, when the adapter cancelled the
         turn because only a person can answer it. ``None`` otherwise.

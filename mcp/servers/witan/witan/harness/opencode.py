@@ -11,6 +11,14 @@ servers named in ``opencode.json``) before it asks about anything.
 prompt starts a second config loader that ignores the variable and imports
 ``.opencode/plugin/*``. So a worktree with such files is refused.
 
+A running OpenCode does not notice such files, but it reads them when its
+instance is disposed, which any local process can ask of its HTTP server
+(``POST /instance/dispose``), a worker's shell command included. The second
+loader also starts over after an hour unused. So the check is repeated before
+the prompt and before each call that is allowed, and an edit of those files is
+not allowed. A command that writes them and forces the reload itself is not
+caught.
+
 The repository still reaches the model as text: OpenCode loads its
 ``AGENTS.md`` or ``CLAUDE.md``, and the skills in ``.claude/skills`` and
 ``.agents/skills``, without asking and through symlinks. The user's own config
@@ -58,6 +66,12 @@ subagent's permission requests, and the turn would wait on them forever."""
 
 REPO_CONFIG = (".opencode", "opencode.json", "opencode.jsonc")
 
+JS_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+"""What JavaScript's ``trim()`` removes. Python's ``strip()`` keeps U+FEFF."""
+
 OUTPUT_LIMIT_BYTES = 50 * 1024 * 1024
 
 
@@ -83,7 +97,7 @@ def environment(spec: SessionSpec) -> dict[str, str]:
             "SessionSpec.model is not set; opencode needs an explicit "
             "provider/model to run unattended"
         )
-    if spec.prompt.lstrip().startswith("/"):
+    if spec.prompt.lstrip(JS_WHITESPACE).startswith("/"):
         # The command can be a skill from the repository, and OpenCode runs
         # the !`shell` parts of its text without asking.
         raise AcpStartError(
