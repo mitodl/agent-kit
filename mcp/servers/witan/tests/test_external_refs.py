@@ -1532,6 +1532,25 @@ def test_a_url_redaction_would_change_is_not_linked(server, monkeypatch, tmp_pat
     assert SECRET not in _stored(server, tmp_path)
 
 
+def test_an_item_redaction_would_change_is_not_linked(server, monkeypatch, tmp_path):
+    """The node's ``item`` is scanned apart from its ``url``, and the slug isn't."""
+    guard = _guard(server, monkeypatch, secret_action="redact")
+    item = refs.parse_ref(ISSUE).item
+    real = guard._registry.scan
+
+    def flags_the_bare_item(text, *args, **kwargs):
+        # A secret the scanner finds only in the item on its own.
+        return real(SECRET if text == item else text, *args, **kwargs)
+
+    monkeypatch.setattr(guard._registry, "scan", flags_the_bare_item)
+
+    with pytest.raises(ValueError, match="could not be linked"):
+        _task(server, tracker_url=ISSUE)
+
+    assert server.task_list() == []
+    assert item not in _stored(server, tmp_path)
+
+
 def test_a_malformed_url_is_echoed_as_scanned(server, monkeypatch):
     _guard(server, monkeypatch, secret_action="redact")
 
@@ -1656,6 +1675,25 @@ def test_a_merge_stopped_after_its_nodes_finishes_on_a_rerun(
 
     brought = server.task_get("tk-brought")
     assert (brought["tracker_url"], brought["change_urls"]) == (ISSUE, [PR])
+
+
+@pytest.mark.parametrize("error", ["StoreUnavailable", "WriteIndeterminate"])
+def test_a_node_load_with_an_unknown_outcome_is_not_read_as_a_refusal(
+    server, merge, monkeypatch, error
+):
+    """The rows may be this load's own, so none is reported as someone else's."""
+    from witan_core import omnigraph
+
+    srv = server._module
+    real = srv.OmnigraphClient.load_batch
+
+    def lands_then_fails(self, records, mode="merge"):
+        real(self, records, mode)
+        raise getattr(omnigraph, error)("no answer")
+
+    monkeypatch.setattr(srv.OmnigraphClient, "load_batch", lands_then_fails)
+    with pytest.raises(RuntimeError, match="no answer|temporarily unavailable"):
+        merge([_source_node(ISSUE_SLUG, ISSUE)])
 
 
 @requires_omnigraph_server

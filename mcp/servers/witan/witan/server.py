@@ -47,6 +47,7 @@ from witan_core.observability import get_logger
 from witan_core.observability.middleware import ObservabilityMiddleware
 from witan_core.omnigraph import (
     WriteContention,
+    WriteIndeterminate,
     acquire_store_flock,
     init_cli_args,
     release_store_flock,
@@ -1343,11 +1344,12 @@ def _ref_from_url(url: str) -> refs.Ref:
             "Include the https:// prefix. Nothing was written."
         )
     # `ref.url` is scanned as well: parsing decodes `%41`, which hides a secret
-    # from the first scan.
+    # from the first scan. So is `ref.item`, which the insert scans on its own.
     if (
         not refs.is_url(stored)
         or (ref := refs.parse_ref(stored)).slug != refs.parse_ref(url).slug
         or _slug_text("insert_external_ref", "url", ref.url, None) != ref.url
+        or _slug_text("insert_external_ref", "item", ref.item, None) != ref.item
     ):
         # The URL is not echoed: it is what the scanner objected to.
         raise ValueError(
@@ -3744,6 +3746,9 @@ def _load_new_refs(store: OmnigraphClient, batch: list[dict]) -> dict[str, str]:
         try:
             store.load_batch(list(pending.values()), "append")
             break
+        except (StoreUnavailable, WriteIndeterminate):
+            # Not a refusal: rows found now could be this load's own.
+            raise
         except RuntimeError:
             found = store.read("read.gq", "external_refs", {"slugs": list(pending)})
             if not found:
