@@ -93,8 +93,11 @@ def receive():
         sys.exit(0)
     message = json.loads(line)
     seen["messages"].append(message)
-    with open(os.environ["ACP_RECORD"], "w", encoding="utf-8") as f:
+    # Replaced whole, because a test can read it while this runs.
+    record = os.environ["ACP_RECORD"]
+    with open(record + ".new", "w", encoding="utf-8") as f:
         json.dump(seen, f)
+    os.replace(record + ".new", record)
     cancelled = cancelled or message.get("method") == "session/cancel"
     return message
 
