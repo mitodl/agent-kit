@@ -53,6 +53,7 @@ from .harness.acp_client import (
     STDIO_LIMIT_BYTES,
     AcpSession,
     AcpStartError,
+    option_values,
     start_acp_session,
 )
 from .harness.base import SessionSpec
@@ -741,7 +742,7 @@ class WitanAcpAgent:
         if wanted:
             model = next((o for o in options if o.get("category") == "model"), None)
             current = (model or {}).get("currentValue", "its default")
-            if model is not None and wanted in _option_values(model):
+            if model is not None and wanted in option_values(model):
                 try:
                     result = await harness.request(
                         "session/set_config_option",
@@ -852,16 +853,6 @@ class WitanAcpAgent:
 
 def _without_session(params: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in params.items() if k != "sessionId"}
-
-
-def _option_values(option: Mapping[str, Any]) -> list[Any]:
-    """A select config option's values, its groups' included."""
-    values = []
-    for item in option.get("options") or []:
-        if "value" in item:
-            values.append(item["value"])
-        values += [o["value"] for o in item.get("options") or [] if "value" in o]
-    return values
 
 
 def run(

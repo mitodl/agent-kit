@@ -100,6 +100,8 @@ class Exit:
         not ``returncode``, is what says the turn failed.
     :param usage: Token counts and cost as the harness reported them.
     :param stderr_tail: The last lines the harness wrote to stderr.
+    :param parked: What the harness asked for, when the adapter cancelled the
+        turn because only a person can answer it. ``None`` otherwise.
     """
 
     ref: SessionRef
@@ -108,12 +110,14 @@ class Exit:
     error: str | None
     usage: Mapping[str, Any]
     stderr_tail: str
+    parked: str | None = None
 
     @property
     def ok(self) -> bool:
         return (
             self.returncode == 0
             and self.error is None
+            and self.parked is None
             and self.stop_reason == "end_turn"
         )
 

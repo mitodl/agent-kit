@@ -9,17 +9,17 @@ are appended to the session's JSONL event log as they arrive and passed on.
 
 Everything else the harness asks of its client (``session/request_permission``,
 ``fs/*``, ``terminal/*``) goes to a handler the caller supplies. ``witan acp``
-relays those to the person's editor; a runner would answer them from its own
-policy instead. Unlike :class:`.native.CliAdapter`, the session takes input
-while it runs (:attr:`.Capability.LIVE_INPUT`): each :meth:`AcpSession.prompt`
-is one more turn.
+relays those to the person's editor; :class:`.acp_adapter.AcpAdapter` answers
+them from a runner's own policy instead. Unlike :class:`.native.CliAdapter`,
+the session takes input while it runs (:attr:`.Capability.LIVE_INPUT`): each
+:meth:`AcpSession.prompt` is one more turn.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
 from typing import Any
@@ -33,12 +33,13 @@ from .acp import (
     PROTOCOL_VERSION,
     Notice,
     SessionInfoUpdate,
+    SessionNotification,
     SessionUpdate,
     UserMessageChunk,
     text,
     witan_meta,
 )
-from .base import Capability, SessionRef, SessionSpec
+from .base import Capability, ResumeUnavailable, SessionRef, SessionSpec
 from .native import clip, clip_raw
 from .transport import EventLog, agent_environ, this_host
 
@@ -56,6 +57,9 @@ package ``@agentclientprotocol/claude-agent-acp``. Pi has no ACP mode."""
 STDIO_LIMIT_BYTES = 50 * 1024 * 1024
 """The largest JSON-RPC line read from either side, as the ACP SDK's own
 ``run_agent`` sets it: a prompt with embedded files exceeds asyncio's 64 KiB."""
+
+STDERR_CHUNK_BYTES = 8192
+STDERR_DRAIN_SECONDS = 1.0
 
 ClientHandler = Callable[[str, Any, bool], Awaitable[Any]]
 """Answers what the harness asks of its client: ``(method, params,
@@ -83,6 +87,39 @@ _LOGGED = frozenset(
 
 class AcpStartError(RuntimeError):
     """The harness's ACP server did not start a session."""
+
+
+def option_values(option: Mapping[str, Any]) -> list[Any]:
+    """A select config option's values, its groups' included."""
+    values = []
+    for item in option.get("options") or []:
+        if "value" in item:
+            values.append(item["value"])
+        values += [o["value"] for o in item.get("options") or [] if "value" in o]
+    return values
+
+
+class _StderrDrain:
+    """Hands a harness's stderr to ``sink`` as it arrives, so a full pipe
+    can't stall it."""
+
+    def __init__(self, sink: Callable[[str], None]) -> None:
+        self._sink = sink
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self, stream: asyncio.StreamReader) -> None:
+        self._task = asyncio.create_task(self._drain(stream))
+
+    async def _drain(self, stream: asyncio.StreamReader) -> None:
+        while chunk := await stream.read(STDERR_CHUNK_BYTES):
+            self._sink(chunk.decode("utf-8", "replace"))
+
+    async def stop(self) -> None:
+        """Read what is left. Bounded, because a child the harness left
+        running can hold the pipe open after it exits."""
+        if self._task is not None:
+            await asyncio.wait({self._task}, timeout=STDERR_DRAIN_SECONDS)
+            self._task.cancel()
 
 
 def _logged_content(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -130,8 +167,10 @@ class AcpSession:
 
     :param ref: Where the session lives; ``harness_session_ref`` is the id the
         harness's ACP server gave the session.
-    :param new_session: The harness's whole ``session/new`` result (modes,
-        models, config options), for a caller that shows them.
+    :param new_session: The harness's whole result for the request that opened
+        the session (modes, models, config options), for a caller that shows
+        them.
+    :param agent_capabilities: What the harness advertised at ``initialize``.
     """
 
     capabilities = frozenset(
@@ -140,6 +179,7 @@ class AcpSession:
 
     ref: SessionRef
     new_session: dict[str, Any]
+    agent_capabilities: dict[str, Any]
     _conn: Connection
     _process: asyncio.subprocess.Process
     _stack: contextlib.AsyncExitStack
@@ -181,25 +221,72 @@ class AcpSession:
         """The harness's exit status, once it exits."""
         return await self._process.wait()
 
-    async def close(self) -> int | None:
+    def events(self) -> Iterator[SessionNotification]:
+        """This run's notifications, read back from the log until it closes."""
+        return self._log.follow()
+
+    def note(self, update: SessionUpdate) -> None:
+        """Record an update of this side's own in the event log."""
+        self._log.write(self.ref.harness_session_ref, update)
+
+    async def close(
+        self, meta: Callable[[], Mapping[str, Any]] | None = None
+    ) -> int | None:
         """Stop the harness (stdin closed, then terminated) and close the log.
-        A second call returns the exit status and does nothing else."""
+        A second call returns the exit status and does nothing else.
+
+        :param meta: Called once the harness has stopped, for witan fields to
+            add to the log's ``exited`` update.
+        """
         if self._closed:
             return self._process.returncode
         self._closed = True
         try:
             await self._stack.aclose()
         finally:
-            self._log.write(
-                self.ref.harness_session_ref,
-                SessionInfoUpdate(
-                    meta=witan_meta(
-                        lifecycle="exited", returncode=self._process.returncode
+            try:
+                self.note(
+                    SessionInfoUpdate(
+                        meta=witan_meta(
+                            lifecycle="exited",
+                            returncode=self._process.returncode,
+                            **(meta() if meta else {}),
+                        )
                     )
-                ),
-            )
-            self._log.close()
+                )
+            finally:
+                self._log.close()
         return self._process.returncode
+
+
+async def _open_session(
+    conn: Connection,
+    capabilities: Mapping[str, Any],
+    params: Mapping[str, Any],
+    resume: str | None,
+    replaying: Callable[[bool], None],
+) -> dict[str, Any]:
+    """Open a new session, or ``resume`` one by the means the harness
+    advertises: ``session/resume``, else ``session/load``.
+
+    ``session/load`` replays the whole conversation as updates. The event log
+    a resume appends to already has them, so they are dropped.
+    """
+    if resume is None:
+        return await conn.send_request("session/new", params) or {}
+    params = {**params, "sessionId": resume}
+    if (capabilities.get("sessionCapabilities") or {}).get("resume") is not None:
+        opened = await conn.send_request("session/resume", params)
+    elif capabilities.get("loadSession"):
+        replaying(True)
+        try:
+            opened = await conn.send_request("session/load", params)
+        finally:
+            replaying(False)
+    else:
+        raise ResumeUnavailable("the harness advertises no way to resume a session")
+    # Neither result names the session: it is the one that was asked for.
+    return {**(opened or {}), "sessionId": resume}
 
 
 async def start_acp_session(
@@ -211,6 +298,8 @@ async def start_acp_session(
     client_capabilities: Mapping[str, Any],
     mcp_servers: Sequence[Mapping[str, Any]] = (),
     environ: Mapping[str, str] | None = None,
+    resume: str | None = None,
+    on_stderr: Callable[[str], None] | None = None,
 ) -> AcpSession:
     """Start ``command``'s ACP server in ``spec.cwd`` and open one session.
 
@@ -230,6 +319,12 @@ async def start_acp_session(
     :param environ: The environment the harness starts from, this
         process's by default. A caller whose other threads change
         ``os.environ`` passes a copy taken on the thread that changes it.
+    :param resume: The harness's id for an earlier session to continue,
+        instead of opening a new one.
+    :param on_stderr: Receives the harness's stderr. Without it, stderr goes
+        where this process's does.
+    :raises ResumeUnavailable: when ``resume`` is set and the harness
+        advertises neither ``session/resume`` nor ``session/load``.
     :raises AcpStartError: when the server answers ``initialize`` with a
         protocol version other than 1, or a request fails.
     """
@@ -237,15 +332,26 @@ async def start_acp_session(
     log = EventLog(spec.event_log, meta={"harness": harness, **spec.meta})
     stack = contextlib.AsyncExitStack()
     session_box: dict[str, str] = {}
+    replay = False
+
+    def replaying(value: bool) -> None:
+        nonlocal replay
+        replay = value
 
     async def from_harness(method: str, params: Any, is_notification: bool) -> Any:
+        if method == "session/update" and replay:
+            return None
         if method == "session/update" and isinstance(params, dict):
             update = params.get("update") or {}
             if (logged := for_log(update)) is not None:
                 log.write(params.get("sessionId") or session_box.get("id", ""), logged)
         return await handler(method, params, is_notification)
 
+    drain = _StderrDrain(on_stderr) if on_stderr else None
     try:
+        if drain is not None:
+            # Pushed before the transport, so it stops after the harness has.
+            stack.push_async_callback(drain.stop)
         reader, writer, process = await stack.enter_async_context(
             spawn_stdio_transport(
                 command[0],
@@ -256,10 +362,13 @@ async def start_acp_session(
                 cwd=cwd,
                 # The harness's own diagnostics go where this process's do (an
                 # editor's agent log); an undrained pipe would stall it.
-                stderr=None,
+                stderr=asyncio.subprocess.PIPE if drain else None,
                 limit=STDIO_LIMIT_BYTES,
             )
         )
+        if drain is not None:
+            assert process.stderr is not None
+            drain.start(process.stderr)
         conn = Connection(from_harness, writer, reader)
         stack.push_async_callback(conn.close)
         init = await conn.send_request(
@@ -276,15 +385,20 @@ async def start_acp_session(
                 f"{(init or {}).get('protocolVersion')!r}; witan speaks ACP "
                 f"{PROTOCOL_VERSION}"
             )
-        new = await conn.send_request(
-            "session/new", {"cwd": str(cwd), "mcpServers": list(mcp_servers)}
+        capabilities = init.get("agentCapabilities") or {}
+        new = await _open_session(
+            conn,
+            capabilities,
+            {"cwd": str(cwd), "mcpServers": list(mcp_servers)},
+            resume,
+            replaying,
         )
-        session_id = (new or {}).get("sessionId")
+        session_id = new.get("sessionId")
         if not isinstance(session_id, str) or not session_id:
             raise AcpStartError(
                 f"{' '.join(command)} answered session/new with no session id"
             )
-    except AcpStartError:
+    except (AcpStartError, ResumeUnavailable):
         await _abandon(stack, log)
         raise
     except Exception as exc:
@@ -309,7 +423,7 @@ async def start_acp_session(
                 protocol_version=PROTOCOL_VERSION,
                 host=ref.host,
                 cwd=str(cwd),
-                resumed=False,
+                resumed=resume is not None,
                 pid=process.pid,
                 agent_info=init.get("agentInfo"),
             )
@@ -318,6 +432,7 @@ async def start_acp_session(
     return AcpSession(
         ref=ref,
         new_session=new,
+        agent_capabilities=capabilities,
         _conn=conn,
         _process=process,
         _stack=stack,

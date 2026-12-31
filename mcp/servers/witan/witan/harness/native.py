@@ -48,6 +48,19 @@ def absolute(path: str, cwd: Path) -> str:
     return str(cwd / path) if not Path(path).is_absolute() else path
 
 
+def check_resumable(ref: SessionRef, harness: str, spec: SessionSpec) -> None:
+    """Refuse a ref this host, harness or worktree cannot resume.
+
+    :raises ResumeUnavailable: naming what does not match.
+    """
+    if ref.harness != harness:
+        raise ResumeUnavailable(f"{ref.harness} session given to the {harness} adapter")
+    if ref.host != this_host():
+        raise ResumeUnavailable(f"session ran on {ref.host}, not {this_host()}")
+    if spec.cwd.resolve() != ref.cwd:
+        raise ResumeUnavailable(f"session ran in {ref.cwd}, not {spec.cwd.resolve()}")
+
+
 class CliAdapter(ABC):
     """A harness run as ``<cli> --print`` with JSON lines on stdout.
 
@@ -98,16 +111,7 @@ class CliAdapter(ABC):
     def resume(
         self, ref: SessionRef, message: str, spec: SessionSpec
     ) -> SubprocessSession:
-        if ref.harness != self.name:
-            raise ResumeUnavailable(
-                f"{ref.harness} session given to the {self.name} adapter"
-            )
-        if ref.host != this_host():
-            raise ResumeUnavailable(f"session ran on {ref.host}, not {this_host()}")
-        if spec.cwd.resolve() != ref.cwd:
-            raise ResumeUnavailable(
-                f"session ran in {ref.cwd}, not {spec.cwd.resolve()}"
-            )
+        check_resumable(ref, self.name, spec)
         spec = replace(spec, prompt=message)
         return self._launch(
             self.resume_argv(spec, ref.harness_session_ref), spec, ref, resumed=True
