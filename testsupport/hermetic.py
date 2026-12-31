@@ -91,6 +91,12 @@ _CLEARED = (
     "WITAN_CODE_SERVER",
     "WITAN_CODE_TRANSPORT",
     "WITAN_CODE_INDEX_ROLE",
+    # A configured App makes a test's child process authenticate to GitHub.
+    "WITAN_CODE_GITHUB_APP_ID",
+    "WITAN_CODE_GITHUB_APP_INSTALLATION_ID",
+    "WITAN_CODE_GITHUB_APP_KEY_FILE",
+    "WITAN_CODE_GITHUB_API_URL",
+    "WITAN_CODE_GH_TOKEN",
     "WITAN_REPO",
     "WITAN_AGENT",
     "WITAN_MODEL",
