@@ -19,9 +19,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from acp.connection import Connection
@@ -41,6 +49,7 @@ from .acp import (
 )
 from .base import Capability, ResumeUnavailable, SessionRef, SessionSpec
 from .native import clip, clip_raw
+from .process_group import spawn_in_group
 from .transport import EventLog, agent_environ, this_host
 
 ACP_COMMANDS: dict[str, tuple[str, ...]] = {
@@ -83,6 +92,30 @@ _LOGGED = frozenset(
 )
 """The update kinds the event log models (:data:`.acp.SessionUpdate`). Others
 (e.g. ``available_commands_update``) are relayed but not logged."""
+
+
+def session_environ(
+    spec: SessionSpec, environ: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The environment ``spec``'s harness runs in: ``environ`` (this process's
+    by default) with every agent session id removed, so the harness's own witan
+    names its own session, and ``spec``'s changes applied."""
+    return agent_environ(spec.env, [*SESSION_ID_ENV_VARS, *spec.unset_env], environ)
+
+
+@contextlib.asynccontextmanager
+async def _shared_group(
+    command: Sequence[str], *, env: Mapping[str, str], cwd: Path, stderr: int | None
+) -> AsyncIterator[asyncio.subprocess.Process]:
+    async with spawn_stdio_transport(
+        command[0],
+        *command[1:],
+        env=env,
+        cwd=cwd,
+        stderr=stderr,
+        limit=STDIO_LIMIT_BYTES,
+    ) as (_, _, process):
+        yield process
 
 
 class AcpStartError(RuntimeError):
@@ -300,6 +333,7 @@ async def start_acp_session(
     environ: Mapping[str, str] | None = None,
     resume: str | None = None,
     on_stderr: Callable[[str], None] | None = None,
+    own_group: bool = False,
 ) -> AcpSession:
     """Start ``command``'s ACP server in ``spec.cwd`` and open one session.
 
@@ -323,6 +357,10 @@ async def start_acp_session(
         instead of opening a new one.
     :param on_stderr: Receives the harness's stderr. Without it, stderr goes
         where this process's does.
+    :param own_group: Run the harness in a process group of its own, which is
+        stopped whole, and notice its exit even while a child holds its stdio.
+        Needs ``on_stderr``. Otherwise the harness shares this process's group,
+        so a terminal's Ctrl-C reaches both, and only the harness is stopped.
     :raises ResumeUnavailable: when ``resume`` is set and the harness
         advertises neither ``session/resume`` nor ``session/load``.
     :raises AcpStartError: when the server answers ``initialize`` with a
@@ -352,24 +390,27 @@ async def start_acp_session(
         if drain is not None:
             # Pushed before the transport, so it stops after the harness has.
             stack.push_async_callback(drain.stop)
-        reader, writer, process = await stack.enter_async_context(
-            spawn_stdio_transport(
-                command[0],
-                *command[1:],
-                env=agent_environ(
-                    spec.env, [*SESSION_ID_ENV_VARS, *spec.unset_env], environ
-                ),
-                cwd=cwd,
-                # The harness's own diagnostics go where this process's do (an
-                # editor's agent log); an undrained pipe would stall it.
-                stderr=asyncio.subprocess.PIPE if drain else None,
-                limit=STDIO_LIMIT_BYTES,
+        env = session_environ(spec, environ)
+        if own_group:
+            assert drain is not None
+            transport = spawn_in_group(
+                command, env=env, cwd=cwd, limit=STDIO_LIMIT_BYTES
             )
-        )
+        else:
+            # The harness's own diagnostics go where this process's do (an
+            # editor's agent log); an undrained pipe would stall it.
+            transport = _shared_group(
+                command,
+                env=env,
+                cwd=cwd,
+                stderr=asyncio.subprocess.PIPE if drain else None,
+            )
+        process = await stack.enter_async_context(transport)
+        assert process.stdin is not None and process.stdout is not None
         if drain is not None:
             assert process.stderr is not None
             drain.start(process.stderr)
-        conn = Connection(from_harness, writer, reader)
+        conn = Connection(from_harness, process.stdin, process.stdout)
         stack.push_async_callback(conn.close)
         init = await conn.send_request(
             "initialize",

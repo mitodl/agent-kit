@@ -9,9 +9,13 @@ turn. The text of the request comes back as :attr:`.Exit.parked`, so the runner
 can hand the task to a person and use the slot for something else. A later
 session picks the work up.
 
-An ACP agent only asks about what its own configuration says to ask about.
-OpenCode by default runs commands without asking, so :data:`PERMISSION_ENV`
-turns the asking on for the session, through its environment.
+An ACP agent only asks about what its own configuration says to ask about, so
+each harness needs a module that turns the asking on for the session and checks
+that it is on (:data:`PROFILES`).
+
+The harness runs in a process group of its own. A terminal's Ctrl-C reaches the
+runner and not the harness: :meth:`AcpAgentSession.wait` stops the harness when
+it is interrupted.
 """
 
 from __future__ import annotations
@@ -21,19 +25,21 @@ import contextlib
 import json
 import os
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import replace
 from typing import Any, ClassVar
 
 from acp.exceptions import RequestError
 
+from . import opencode
 from .acp import Notice, SessionNotification, StopReason
 from .acp_client import (
     ACP_COMMANDS,
     AcpSession,
     AcpStartError,
     option_values,
+    session_environ,
     start_acp_session,
 )
 from .base import (
@@ -48,16 +54,19 @@ from .permissions import ToolCallFacts, allow_once, refusal
 from .transport import STDERR_TAIL_LINES
 
 START_TIMEOUT_SECONDS = 120.0
-"""For the server to answer the handshake. It starts its MCP servers first."""
+"""For everything before the prompt: checking the harness's rules, its
+handshake (it starts its MCP servers first), and selecting the model."""
 CANCEL_TIMEOUT_SECONDS = 15.0
 """For a cancelled turn to end before the server is stopped anyway."""
-EXIT_DRAIN_SECONDS = 1.0
-"""For the last output of a harness that exited to be read."""
+STOP_TIMEOUT_SECONDS = 5.0
+"""The same, when the runner asked for the session to stop."""
 CLOSE_TIMEOUT_SECONDS = 5.0
 LOCATION_WAIT_SECONDS = 2.0
 """For the update that names a call's locations, when the request came first:
 OpenCode sends the two independently, in either order."""
 STDERR_TAIL_CHARS = 16_000
+TITLE_CHARS = 200
+REASON_CHARS = 1000
 
 CLIENT_CAPABILITIES: dict[str, Any] = {
     "fs": {"readTextFile": False, "writeTextFile": False},
@@ -66,40 +75,14 @@ CLIENT_CAPABILITIES: dict[str, Any] = {
     "elicitation": {"form": {}},
 }
 
-OPENCODE_PERMISSION = {
-    "*": "ask",
-    "read": "ask",
-    "edit": "ask",
-    "bash": "ask",
-    "external_directory": "ask",
-    "webfetch": "ask",
-    "websearch": "ask",
-    # These act on nothing outside the session. A search outside the worktree
-    # still asks, as external_directory.
-    "glob": "allow",
-    "grep": "allow",
-    "list": "allow",
-    "todowrite": "allow",
-    "skill": "allow",
-    # How the worker reads its task and records its outcome. OpenCode names an
-    # MCP tool <server>_<tool>.
-    "witan_*": "allow",
-    "witan-code_*": "allow",
-}
-"""OpenCode's rules for a worker. The last match wins, so ``*`` comes first.
-The tools a rule is likely to exist for already are named one by one: OpenCode
-merges these over the rules in its config files, where an existing ``edit``
-would otherwise outlast ``*``."""
+PROFILES = {"opencode": opencode}
+"""Per harness, the module that makes it ask before it acts and checks that it
+will. A harness without one is not run unattended."""
 
 
-def _opencode_env(allowed_tools: Sequence[str]) -> dict[str, str]:
-    rules = {**OPENCODE_PERMISSION, **dict.fromkeys(allowed_tools, "allow")}
-    return {"OPENCODE_PERMISSION": json.dumps(rules)}
-
-
-PERMISSION_ENV = {"opencode": _opencode_env}
-"""Per harness, the environment that makes it ask, given the session's
-``allowed_tools``. A harness without one is not run unattended."""
+def _one_line(value: Any, limit: int) -> str:
+    line = " ".join(str(value).split())
+    return line if len(line) <= limit else line[:limit] + "..."
 
 
 class _Client:
@@ -111,6 +94,7 @@ class _Client:
         self._calls: dict[tuple[Any, Any], ToolCallFacts] = {}
         self._updated = asyncio.Condition()
         self.session: AcpSession | None = None
+        """Set when the prompt is sent."""
         self.parked = asyncio.Event()
         self.parked_text: str | None = None
         self.cost: Any = None
@@ -126,7 +110,8 @@ class _Client:
             return await self._permission(params)
         if method == "elicitation/create":
             await self._park(
-                f"{self._harness} asked a question: {params.get('message', '')}",
+                f"{self._harness} asked a question: "
+                f"{_one_line(params.get('message', ''), REASON_CHARS)}",
                 {k: params[k] for k in ("requestedSchema", "url") if k in params},
             )
             return {"action": "cancel"}
@@ -157,6 +142,12 @@ class _Client:
 
     async def _permission(self, params: Mapping[str, Any]) -> dict[str, Any]:
         cancelled = {"outcome": {"outcome": "cancelled"}}
+        call = params.get("toolCall") or {}
+        title = _one_line(call.get("title", "untitled"), TITLE_CHARS)
+        request = f"{self._harness} asked for permission: {title}"
+        if self.session is None:
+            await self._park(request, call.get("rawInput"))
+            return cancelled
         facts = await self._facts(params)
         # Checked after the wait: another request may have parked meanwhile.
         if self.parked.is_set():
@@ -167,10 +158,8 @@ class _Client:
             why = "the harness offers no way to allow this call alone"
         if why is None:
             return {"outcome": {"outcome": "selected", "optionId": option}}
-        call = params.get("toolCall") or {}
         await self._park(
-            f"{self._harness} asked for permission: {call.get('title', 'untitled')}\n"
-            f"Not allowed unattended: {why}",
+            f"Not allowed unattended: {_one_line(why, REASON_CHARS)}\n{request}",
             call.get("rawInput"),
         )
         return cancelled
@@ -180,10 +169,11 @@ class _Client:
         if self.parked.is_set():
             return
         if detail:
-            request += "\n" + json.dumps(detail, ensure_ascii=False, default=str)
-        self.parked_text = clip(request)
+            request += "\n" + clip(json.dumps(detail, ensure_ascii=False, default=str))
+        self.parked_text = request
         self.parked.set()
-        assert self.session is not None
+        if self.session is None:
+            return  # The start fails with the text: there is no turn to cancel.
         self.session.note(
             Notice(
                 severity="warning",
@@ -215,8 +205,11 @@ class AcpAgentSession:
         self._failure: BaseException | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._main: asyncio.Task[None] | None = None
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
+        self._stopping = asyncio.Event()
+        # Waited on instead of Thread.join(), which on Python 3.12 reports a
+        # running thread as finished after a Ctrl-C interrupted it.
+        self._ended = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
         try:
             self._session = self._opened.result()
         except BaseException:
@@ -235,18 +228,47 @@ class AcpAgentSession:
     def send(self, message: str) -> None:
         raise Unsupported(f"{self._harness} runs one prompt per session here")
 
-    def wait(self) -> Exit:
-        self._thread.join()
+    def wait(self, timeout: float | None = None) -> Exit:
+        """The session's exit, once it ends. Interrupted (by Ctrl-C), it stops
+        the session first.
+
+        :param timeout: Seconds to wait. The session keeps running after a
+            timeout; a runner with a deadline then calls :meth:`stop`.
+        :raises TimeoutError: when it has not ended by then.
+        """
+        try:
+            ended = self._ended.wait(timeout)
+        except BaseException:
+            self.stop()
+            raise
+        if not ended:
+            raise TimeoutError(f"{self._harness} is still running after {timeout}s")
         if self._failure is not None:
             raise self._failure
         assert self._exit is not None
         return self._exit
 
-    def _abandon(self) -> None:
-        if self._loop is not None and self._main is not None:
+    def stop(self) -> None:
+        """End the turn and the harness, and return once both are gone.
+
+        The harness is asked to cancel first, and given
+        :data:`STOP_TIMEOUT_SECONDS` to do it, because it alone can end the
+        commands it runs outside its process group. :meth:`wait` then returns
+        an exit whose ``error`` says it was stopped. Safe from any thread, and
+        again or after the end, when it does nothing.
+        """
+        self._call(self._stopping.set)
+        self._ended.wait()
+
+    def _call(self, callback: Callable[[], object]) -> None:
+        if self._loop is not None:
             with contextlib.suppress(RuntimeError):  # the loop already closed
-                self._loop.call_soon_threadsafe(self._main.cancel)
-        self._thread.join()
+                self._loop.call_soon_threadsafe(callback)
+
+    def _abandon(self) -> None:
+        if self._main is not None:
+            self._call(self._main.cancel)
+        self._ended.wait()
 
     def _serve(self) -> None:
         try:
@@ -255,6 +277,8 @@ class AcpAgentSession:
             self._failure = exc
             if not self._opened.done():
                 self._opened.set_exception(exc)
+        finally:
+            self._ended.set()
 
     def _keep_stderr(self, chunk: str) -> None:
         self._stderr = (self._stderr + chunk)[-STDERR_TAIL_CHARS:]
@@ -267,10 +291,9 @@ class AcpAgentSession:
     async def _run(self) -> None:
         self._loop, self._main = asyncio.get_running_loop(), asyncio.current_task()
         client = _Client(self._harness, self._spec)
-        session = client.session = await self._start(client)
+        session = await self._start(client)
         outcome: dict[str, Any] = {}
         try:
-            await self._select_model(session)
             self._opened.set_result(session)
             outcome = await self._turn(session, client)
         finally:
@@ -293,34 +316,62 @@ class AcpAgentSession:
         )
 
     async def _start(self, client: _Client) -> AcpSession:
+        opening = asyncio.create_task(self._open(client))
+        parked = asyncio.create_task(client.parked.wait())
         try:
-            async with asyncio.timeout(START_TIMEOUT_SECONDS):
-                return await start_acp_session(
-                    self._command,
-                    self._spec,
-                    harness=self._harness,
-                    handler=client.handle,
-                    client_capabilities=CLIENT_CAPABILITIES,
-                    environ=self._environ,
-                    resume=self._resume,
-                    on_stderr=self._keep_stderr,
+            await asyncio.wait(
+                {opening, parked},
+                timeout=START_TIMEOUT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if client.parked.is_set():
+                raise AcpStartError(f"before the prompt was sent, {client.parked_text}")
+            if not opening.done():
+                raise AcpStartError(
+                    f"{self._harness} did not start a session within "
+                    f"{START_TIMEOUT_SECONDS:.0f}s"
                 )
-        except TimeoutError as exc:
-            raise AcpStartError(
-                f"{self._harness} did not start a session within "
-                f"{START_TIMEOUT_SECONDS:.0f}s\n{self._stderr_tail}"
-            ) from exc
-        except AcpStartError as exc:
-            raise AcpStartError(f"{exc}\n{self._stderr_tail}") from exc
+            return opening.result()
+        except BaseException as exc:
+            opening.cancel()
+            [opened] = await asyncio.gather(opening, return_exceptions=True)
+            if isinstance(opened, AcpSession):
+                await opened.close()
+            if isinstance(exc, AcpStartError):
+                raise AcpStartError(f"{exc}\n{self._stderr_tail}") from exc
+            raise
+        finally:
+            parked.cancel()
 
-    async def _select_model(self, session: AcpSession) -> None:
-        wanted = self._spec.model
-        if wanted is None:
-            return
+    async def _open(self, client: _Client) -> AcpSession:
+        profile = PROFILES[self._harness]
+        await profile.verify(
+            self._command, self._spec, session_environ(self._spec, self._environ)
+        )
+        session = await start_acp_session(
+            self._command,
+            self._spec,
+            harness=self._harness,
+            handler=client.handle,
+            client_capabilities=CLIENT_CAPABILITIES,
+            environ=self._environ,
+            resume=self._resume,
+            on_stderr=self._keep_stderr,
+            own_group=True,
+        )
+        try:
+            await self._select(session, "mode", profile.AGENT)
+            await self._select(session, "model", self._spec.model)
+        except BaseException:
+            await session.close()
+            raise
+        return session
+
+    async def _select(self, session: AcpSession, category: str, wanted: Any) -> None:
         options = session.new_session.get("configOptions") or []
-        option = next((o for o in options if o.get("category") == "model"), None)
+        option = next((o for o in options if o.get("category") == category), None)
         if option is None or wanted not in option_values(option):
-            raise AcpStartError(f"{self._harness} offers no model {wanted!r}")
+            raise AcpStartError(f"{self._harness} offers no {category} {wanted!r}")
         if option.get("currentValue") != wanted:
             try:
                 await session.request(
@@ -329,50 +380,48 @@ class AcpAgentSession:
                 )
             except (RequestError, ConnectionError) as exc:
                 raise AcpStartError(
-                    f"{self._harness} did not select model {wanted!r}: {exc}"
+                    f"{self._harness} did not select {category} {wanted!r}: {exc}"
                 ) from exc
 
     async def _turn(self, session: AcpSession, client: _Client) -> dict[str, Any]:
         """Run the prompt; returns what the log's ``exited`` update records."""
+        client.session = session
         prompt = asyncio.create_task(
             session.prompt([{"type": "text", "text": self._spec.prompt}])
         )
         parked = asyncio.create_task(client.parked.wait())
-        # Its stdout usually closes with it, which fails the prompt. A child
-        # that inherited stdout keeps it open, so the exit is watched too.
-        gone = asyncio.create_task(session.wait())
+        stopping = asyncio.create_task(self._stopping.wait())
         result: Mapping[str, Any] = {}
         error: str | None = None
         ended = True
+        stopped = False
         try:
             await asyncio.wait(
-                {prompt, parked, gone}, return_when=asyncio.FIRST_COMPLETED
+                {prompt, parked, stopping}, return_when=asyncio.FIRST_COMPLETED
             )
             if not prompt.done():
-                # Parked or gone. Either way the turn is over soon or never.
-                await asyncio.wait(
-                    {prompt, gone},
-                    timeout=CANCEL_TIMEOUT_SECONDS,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                await asyncio.wait({prompt}, timeout=EXIT_DRAIN_SECONDS)
+                limit = CANCEL_TIMEOUT_SECONDS
+                if not client.parked.is_set():
+                    stopped = True
+                    limit = STOP_TIMEOUT_SECONDS
+                    with contextlib.suppress(TimeoutError, OSError):
+                        async with asyncio.timeout(limit):
+                            await session.notify("session/cancel", None)
+                await asyncio.wait({prompt}, timeout=limit)
             if prompt.done():
                 result = prompt.result() or {}
-            elif gone.done():
-                raise ConnectionError
             else:
-                error = (
-                    "the cancelled turn did not end within "
-                    f"{CANCEL_TIMEOUT_SECONDS:.0f}s"
-                )
+                error = f"the cancelled turn did not end within {limit:.0f}s"
         except RequestError as exc:
             error = f"{exc} {exc.data}" if exc.data else str(exc)
         except ConnectionError:
             ended = False
             error = f"{self._harness} exited before the turn ended"
         finally:
-            for task in (prompt, parked, gone):
+            for task in (prompt, parked, stopping):
                 task.cancel()
+        if stopped:
+            error = f"stopped by the runner{f' ({error})' if error else ''}"
         advertised = session.agent_capabilities.get("sessionCapabilities") or {}
         if ended and advertised.get("close") is not None:
             with contextlib.suppress(TimeoutError, RequestError, ConnectionError):
@@ -396,9 +445,9 @@ class AcpAdapter:
 
     :param harness: The name ``WorkflowSession.harness`` records.
     :param command: The ACP server's argv, by default the harness's own from
-        :data:`.acp_client.ACP_COMMANDS`.
-    :raises Unsupported: for a harness with no entry in
-        :data:`PERMISSION_ENV`.
+        :data:`.acp_client.ACP_COMMANDS`. OpenCode's ends in ``acp``, which is
+        replaced to run its ``debug`` commands.
+    :raises Unsupported: for a harness with no entry in :data:`PROFILES`.
     """
 
     capabilities: ClassVar[frozenset[Capability]] = frozenset(
@@ -410,7 +459,7 @@ class AcpAdapter:
     database, and two starting together can end with "database is locked"."""
 
     def __init__(self, harness: str, command: Sequence[str] | None = None) -> None:
-        if harness not in PERMISSION_ENV:
+        if harness not in PROFILES:
             raise Unsupported(
                 f"witan has no configuration that makes {harness} ask before it "
                 "acts, so it is not run unattended"
@@ -424,8 +473,10 @@ class AcpAdapter:
 
         ``spec.session_id`` is not used: an ACP agent names its own sessions.
 
-        :raises AcpStartError: when the harness opens no session, or does not
-            offer ``spec.model``.
+        :raises AcpStartError: when the harness opens no session, asks for
+            anything before the prompt is sent, does not offer ``spec.model``
+            or got none, or when its rules for the session or the worktree's
+            own config mean it would act without asking.
         """
         return self._launch(spec, None)
 
@@ -436,7 +487,7 @@ class AcpAdapter:
         return self._launch(replace(spec, prompt=message), ref.harness_session_ref)
 
     def _launch(self, spec: SessionSpec, resume: str | None) -> AcpAgentSession:
-        env = {**spec.env, **PERMISSION_ENV[self.name](spec.allowed_tools)}
+        env = {**spec.env, **PROFILES[self.name].environment(spec)}
         with self._starting:
             return AcpAgentSession(
                 self.name, self.command, replace(spec, env=env), resume

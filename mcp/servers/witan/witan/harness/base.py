@@ -64,7 +64,8 @@ class SessionSpec:
     :param prompt: The message the session starts with.
     :param cwd: The worktree the harness runs in.
     :param event_log: The JSONL file normalized events are appended to.
-    :param model: The harness's model name or alias, or ``None`` for its default.
+    :param model: The harness's model name or alias, or ``None`` for its
+        default. OpenCode's adapter requires one.
     :param session_id: The harness session id to use, for a harness that takes
         one on the command line. ``None`` mints a fresh UUID.
     :param allowed_tools: The harness's own tool rule list, whose meaning is
@@ -98,7 +99,10 @@ class Exit:
     :param error: The harness's error message, when it reported one. A harness
         can exit 0 after a failed model call (Pi does on an HTTP 429), so this,
         not ``returncode``, is what says the turn failed.
-    :param usage: Token counts and cost as the harness reported them.
+    :param usage: Token counts and cost as the harness reported them, which
+        differs between harnesses. OpenCode's token counts are those of the
+        turn's last model call, and its ``cost`` is the whole session's so far,
+        turns before a resume included.
     :param stderr_tail: The last lines the harness wrote to stderr.
     :param parked: What the harness asked for, when the adapter cancelled the
         turn because only a person can answer it. ``None`` otherwise.

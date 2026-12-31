@@ -1,9 +1,9 @@
 """What a runner lets an ACP harness do without asking a person.
 
 A runner answers ``session/request_permission`` itself. It allows ``read``,
-``edit`` and ``execute`` tool calls that name at least one location, when every
-location resolves inside the session's worktree. Everything else goes to a
-person.
+``search``, ``edit`` and ``execute`` tool calls that name at least one location,
+when every location resolves inside the session's worktree. Everything else goes
+to a person.
 
 This is a check on what the harness says, not a sandbox:
 
@@ -12,6 +12,7 @@ This is a check on what the harness says, not a sandbox:
   the request says what the command touches.
 - Only tool calls the harness asks about are checked. One it runs without
   asking, because of its own configuration, never gets here.
+- What a command starts runs unchecked, and may outlive the session.
 - Paths are resolved when the request arrives. A symlink swapped in between
   the answer and the call is not caught.
 
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-ALLOWED_KINDS = frozenset({"read", "edit", "execute"})
+ALLOWED_KINDS = frozenset({"read", "search", "edit", "execute"})
 
 _URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
@@ -39,7 +40,8 @@ class ToolCallFacts:
     :param kinds: Every kind it gave. A request can disagree with the update
         before it (OpenCode asks about a path outside its directory as
         ``other``, on a call it announced as ``read``), so all must be allowed.
-    :param locations: The paths it named.
+    :param locations: The paths it named, in ``locations``, its diffs and its
+        raw input.
     """
 
     kinds: frozenset[str] = frozenset()
@@ -60,11 +62,37 @@ class ToolCallFacts:
         return self.kinds | {str(kind)} if kind else self.kinds
 
 
+def _field(item: Any, name: str) -> Any:
+    return item.get(name) if isinstance(item, Mapping) else None
+
+
 def _locations(call: Mapping[str, Any]) -> tuple[Any, ...]:
-    return tuple(
-        item.get("path") if isinstance(item, Mapping) else None
-        for item in call.get("locations") or ()
-    )
+    raw = call.get("rawInput")
+    files = _field(raw, "files")
+    if not isinstance(files, list):
+        files = []
+    paths = [_field(item, "path") for item in call.get("locations") or ()]
+    if not files:
+        # OpenCode's patch tool joins the names of the files it changes with
+        # ", ". Taken as one path, that is a harmless file nobody has.
+        paths = [_Joined(p) if isinstance(p, str) and ", " in p else p for p in paths]
+    for item in files:
+        paths.append(_field(item, "filePath"))
+        if (moved := _field(item, "movePath")) is not None:
+            paths.append(moved)
+    paths += [
+        _field(item, "path")
+        for item in call.get("content") or ()
+        if _field(item, "type") == "diff"
+    ]
+    if not paths and call.get("kind") == "search" and _field(raw, "pattern"):
+        # A search that names no path covers the worktree.
+        paths = [_field(raw, "path") or "."]
+    return tuple(paths)
+
+
+class _Joined(str):
+    """A location that may be several paths in one string."""
 
 
 def _inside(path: Any, worktree: Path) -> bool:
@@ -88,6 +116,8 @@ def refusal(facts: ToolCallFacts, worktree: Path) -> str | None:
         return f"{', '.join(other)} calls need a person"
     if not facts.locations:
         return "the request names no location"
+    if joined := [p for p in facts.locations if isinstance(p, _Joined)]:
+        return f"this may be one path or several: {'; '.join(joined)}"
     return None
 
 

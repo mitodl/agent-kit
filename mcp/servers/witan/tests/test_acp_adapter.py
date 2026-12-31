@@ -3,17 +3,23 @@
 Driven against a scripted agent (``fixtures/acp/scripted_agent.py``). The
 OpenCode messages are shaped like ones captured from ``opencode acp`` 1.19.6
 on 2026-12-31: its permission requests often leave ``locations`` empty, and
-the update that names them can come before or after. ``test_live_opencode``
-runs the real one, only when asked (``WITAN_HARNESS_LIVE``).
+the update that names them can come before or after. ``test_real_opencode_*``
+asks the installed one what it resolves, which needs no model.
+``test_live_opencode`` runs a turn, only when asked (``WITAN_HARNESS_LIVE``)
+and given a model.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,12 +32,14 @@ from witan.harness import (
     Unsupported,
     acp_adapter,
     adapter_for,
+    opencode,
+    process_group,
     read_event_log,
 )
-from witan.harness.acp_adapter import OPENCODE_PERMISSION, AcpAdapter
+from witan.harness.acp_adapter import AcpAdapter
 from witan.harness.acp_client import AcpStartError
 from witan.harness.permissions import ToolCallFacts, refusal
-from witan.harness.transport import this_host
+from witan.harness.transport import agent_environ, this_host
 
 AGENT = Path(__file__).parent / "fixtures" / "acp" / "scripted_agent.py"
 
@@ -56,7 +64,7 @@ def facts(kind, *paths):
     )
 
 
-@pytest.mark.parametrize("kind", ["read", "edit", "execute"])
+@pytest.mark.parametrize("kind", ["read", "search", "edit", "execute"])
 @pytest.mark.parametrize(
     "path", ["{wt}", "{wt}/src/a.py", "{wt}/new/file", "src/a.py", "{wt}/in/a.py"]
 )
@@ -86,7 +94,7 @@ def test_one_outside_location_refuses_the_call(tree):
     assert refusal(facts("edit", tree / "a", "/etc/hosts"), tree)
 
 
-@pytest.mark.parametrize("kind", ["delete", "move", "search", "fetch", "other"])
+@pytest.mark.parametrize("kind", ["delete", "move", "fetch", "other"])
 def test_other_kinds_are_refused_even_inside(tree, kind):
     assert kind in refusal(facts(kind, tree / "a"), tree)
 
@@ -96,6 +104,56 @@ def test_a_call_with_no_kind_or_no_location_is_refused(tree):
     assert "no location" in refusal(facts("execute"), tree)
     malformed = ToolCallFacts().with_request({"kind": "read", "locations": [{}]})
     assert refusal(malformed, tree)
+
+
+def patch(tree, *names, **fields):
+    """A permission request of OpenCode's patch tool, as its source builds it:
+    ``filepath`` joins the names, ``files`` has the real paths."""
+    return ToolCallFacts().with_request(
+        {
+            "kind": "edit",
+            "locations": [{"path": ", ".join(names)}],
+            "rawInput": {"filepath": ", ".join(names), **fields},
+        }
+    )
+
+
+def test_each_file_of_a_patch_is_judged(tree):
+    def files(*names):
+        return [{"filePath": str(tree / n)} for n in names]
+
+    inside = patch(tree, "a", "src/b", files=files("a", "src/b"))
+    assert refusal(inside, tree) is None
+    through_link = patch(tree, "a", "out/b", files=files("a", "out/b"))
+    assert "out/b" in refusal(through_link, tree)
+    moved = [{"filePath": str(tree / "a"), "movePath": str(tree / "out/a")}]
+    assert "out/a" in refusal(patch(tree, "a", files=moved), tree)
+    assert refusal(patch(tree, "a", files=[{}]), tree)
+
+
+def test_a_location_that_may_be_several_paths_is_refused(tree):
+    assert "several" in refusal(patch(tree, "a", "out/b"), tree)
+    assert "several" in refusal(patch(tree, "a", "out/b", files=[]), tree)
+
+
+def test_a_diff_names_a_path_too(tree):
+    call = {"kind": "edit", "locations": [{"path": str(tree / "a")}]}
+    diff = {"type": "diff", "path": str(tree / "out/a"), "newText": ""}
+    assert refusal(ToolCallFacts().with_request({**call, "content": [diff]}), tree)
+
+
+@pytest.mark.parametrize(
+    ("raw", "allowed"),
+    [
+        ({"pattern": "x"}, True),
+        ({"pattern": "x", "path": "src"}, True),
+        ({"pattern": "x", "path": "out"}, False),
+        ({"libraryName": "x"}, False),
+    ],
+)
+def test_a_search_is_judged_by_the_path_it_searches(tree, raw, allowed):
+    facts = ToolCallFacts().with_request({"kind": "search", "rawInput": raw})
+    assert (refusal(facts, tree) is None) == allowed
 
 
 def test_a_request_adds_to_what_updates_said(tree):
@@ -124,11 +182,11 @@ def run(tmp_path, monkeypatch):
 
     class Run:
         cwd = worktree
-        adapter = AcpAdapter("opencode", [sys.executable, str(AGENT)])
+        adapter = AcpAdapter("opencode", [sys.executable, str(AGENT), "acp"])
 
         def spec(self, script, **overrides):
+            overrides = {"prompt": "do it", "model": "p/m", **overrides}
             return SessionSpec(
-                prompt="do it",
                 cwd=worktree,
                 event_log=tmp_path / "log" / "s.jsonl",
                 env={"ACP_SCRIPT": json.dumps(script), "ACP_RECORD": str(record)},
@@ -181,6 +239,18 @@ ALLOWED = {"outcome": {"outcome": "selected", "optionId": "once"}}
 CANCELLED = {"outcome": {"outcome": "cancelled"}}
 
 
+def select(**categories):
+    return [
+        {
+            "id": category,
+            "category": category,
+            "currentValue": values[0],
+            "options": [{"value": v} for v in values],
+        }
+        for category, values in categories.items()
+    ]
+
+
 def test_a_turn_runs_to_the_end_and_reports_its_usage(run):
     usage = {"inputTokens": 3, "outputTokens": 2}
     exit_ = run(
@@ -212,9 +282,17 @@ def test_a_turn_runs_to_the_end_and_reports_its_usage(run):
 def test_the_session_is_told_to_ask_and_hides_the_outer_session(run):
     run.adapter.start(run.spec({}, allowed_tools=["semble_*"])).wait()
 
-    rules = json.loads(run.record["permission"])
-    assert rules == {**OPENCODE_PERMISSION, "semble_*": "allow"}
+    config = json.loads(run.record["config"])
+    assert config["default_agent"] == opencode.AGENT
+    assert config["model"] == config["small_model"] == "p/m"
+    rules = config["agent"][opencode.AGENT]["permission"]
+    assert rules["semble_*"] == "allow"
+    assert rules["witan_*"] == "allow"
+    assert rules["task"] == "deny"
+    # The last match wins.
     assert next(iter(rules)) == "*"
+    assert rules["*"] == "ask"
+    assert not {"bash", "edit", "read", "grep", "glob", "list"} & rules.keys()
     assert run.record["session_env"] is None
 
 
@@ -281,7 +359,6 @@ def test_a_question_parks_the_turn(run):
 
 def test_a_cancelled_turn_that_never_ends_is_stopped(run, monkeypatch):
     monkeypatch.setattr(acp_adapter, "CANCEL_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(acp_adapter, "EXIT_DRAIN_SECONDS", 0.1)
     exit_ = run({"ask": call("read", "/etc/hosts")}, ignore_cancel=True)
     assert "/etc/hosts" in exit_.parked
     assert "did not end" in exit_.error
@@ -338,18 +415,56 @@ def test_close_is_sent_only_when_advertised(run):
 
 
 def test_the_model_is_selected_or_the_start_fails(run):
-    options = [
-        {
-            "id": "m",
-            "category": "model",
-            "currentValue": "a",
-            "options": [{"value": "a"}, {"value": "b"}],
-        }
-    ]
-    run.adapter.start(run.spec({"options": options}, model="b")).wait()
-    assert run.sent("session/set_config_option")[0]["params"]["value"] == "b"
-    with pytest.raises(AcpStartError, match="no model 'c'"):
-        run.adapter.start(run.spec({"options": options}, model="c"))
+    options = select(mode=[opencode.AGENT], model=["p/a", "p/b"])
+    run.adapter.start(run.spec({"options": options}, model="p/b")).wait()
+    assert run.sent("session/set_config_option")[0]["params"]["value"] == "p/b"
+    with pytest.raises(AcpStartError, match="no model 'p/c'"):
+        run.adapter.start(run.spec({"options": options}, model="p/c"))
+
+
+def test_a_session_without_the_workers_agent_is_refused(run):
+    options = select(mode=["build"], model=["p/m"])
+    with pytest.raises(AcpStartError, match="no mode 'witan-worker'"):
+        run(options=options)
+
+
+def test_a_model_has_to_be_named(run):
+    with pytest.raises(AcpStartError, match=r"SessionSpec\.model"):
+        run.adapter.start(run.spec({}, model=None))
+
+
+def test_a_prompt_opencode_would_run_as_a_command_is_refused(run):
+    with pytest.raises(AcpStartError, match="starts with '/'"):
+        run.adapter.start(run.spec({}, prompt=" /some-skill now"))
+
+
+def test_tools_that_would_hang_cannot_be_allowed(run):
+    with pytest.raises(AcpStartError, match="task"):
+        run.adapter.start(run.spec({}, allowed_tools=["task"]))
+
+
+@pytest.mark.parametrize("name", opencode.REPO_CONFIG)
+@pytest.mark.parametrize("above", [False, True])
+def test_a_worktree_with_its_own_opencode_config_is_refused(run, name, above):
+    directory = run.cwd.parent if above else run.cwd
+    # Dangling, so it is refused by name and not by what is in it.
+    (directory / name).symlink_to("nowhere")
+    with pytest.raises(AcpStartError, match="without asking") as caught:
+        run()
+    assert str(directory / name) in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ({"worktree_config": {"mcp": {"witan": {}}}}, "config: mcp"),
+        ({"later_rules": {"bash": "allow"}}, "not the ones witan set"),
+        ({"debug_model": "p/other"}, "resolved model p/other"),
+    ],
+)
+def test_config_other_than_what_was_set_fails_the_start(run, script, message):
+    with pytest.raises(AcpStartError, match=message):
+        run(**script)
 
 
 def test_another_protocol_version_fails_the_start_with_stderr(run):
@@ -361,10 +476,192 @@ def test_another_protocol_version_fails_the_start_with_stderr(run):
 def test_a_start_that_hangs_times_out(run, monkeypatch):
     monkeypatch.setattr(acp_adapter, "START_TIMEOUT_SECONDS", 0.3)
     adapter = AcpAdapter(
-        "opencode", [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        "opencode", [sys.executable, "-c", "import time; time.sleep(60)", "acp"]
     )
     with pytest.raises(AcpStartError, match="did not start a session within"):
         adapter.start(run.spec({}))
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        {"unanswered": ["session/new"]},
+        {
+            "unanswered": ["session/set_config_option"],
+            "options": select(mode=[opencode.AGENT], model=["p/a", "p/m"]),
+        },
+    ],
+)
+def test_every_step_of_the_start_is_bounded(run, monkeypatch, script):
+    monkeypatch.setattr(acp_adapter, "START_TIMEOUT_SECONDS", 1.5)
+    with pytest.raises(AcpStartError, match="did not start a session within"):
+        run(**script)
+    assert not alive(run.record["pid"])
+    assert run.adapter._starting.acquire(blocking=False)
+    run.adapter._starting.release()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"ask": {"toolCallId": "t", "title": "early", "kind": "read"}},
+        {"elicit": {"mode": "form", "message": "early"}},
+    ],
+)
+def test_a_request_before_the_prompt_fails_the_start(run, step):
+    with pytest.raises(AcpStartError, match="before the prompt was sent.*early"):
+        run(on_new=[step])
+    assert not run.sent("session/prompt")
+
+
+def test_parked_text_leads_with_the_reason_and_clips_each_part(run):
+    command = "cat <<E\n" + "x" * 10_000
+    parked = run(
+        {
+            "ask": call(
+                "execute", "/etc", title=command, rawInput={"command": "y" * 10_000}
+            )
+        }
+    ).parked
+    reason, title, raw = parked.split("\n")
+    assert reason.startswith("Not allowed unattended: outside the worktree")
+    assert title.startswith("opencode asked for permission: cat <<E xxx")
+    assert len(title) < 300
+    assert raw.startswith('{"command": "yyy')
+    assert len(raw) < 5000
+
+
+# ── stopping ──────────────────────────────────────────────────────────────
+
+
+def alive(pid):
+    """Whether ``pid`` still runs. A zombie nobody reaped yet does not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # os.kill also succeeds on a zombie.
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return not state.stdout.strip().startswith("Z")
+
+
+@pytest.fixture
+def child(tmp_path):
+    """Where a scripted child writes its pid; it is killed if it survives."""
+    path = tmp_path / "child"
+    yield path
+    if path.exists() and alive(int(path.read_text())):
+        os.kill(int(path.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_an_exit_is_noticed_while_a_child_holds_the_pipes(run, child, detach):
+    session = run.adapter.start(
+        run.spec({"turn": [{"child": str(child), "detach": detach}, {"exit": 3}]})
+    )
+    exit_ = session.wait(timeout=10)
+    assert exit_.returncode == 3
+    assert "exited before the turn ended" in exit_.error
+    # One that left the group is not witan's to signal.
+    assert alive(int(child.read_text())) == detach
+
+
+def test_a_harness_that_dies_while_starting_is_noticed(run, child):
+    began = time.monotonic()
+    with pytest.raises(AcpStartError, match="did not start a session"):
+        run(on_new=[{"child": str(child), "detach": True}, {"exit": 3}])
+    assert time.monotonic() - began < 15
+
+
+def test_what_the_harness_started_is_stopped_with_it(run, child):
+    assert run({"child": str(child)}).ok
+    assert not alive(int(child.read_text()))
+
+
+def test_stop_cancels_the_turn_and_can_be_repeated(run):
+    session = run.adapter.start(run.spec({"wait_cancel": True}))
+    with pytest.raises(TimeoutError):
+        session.wait(timeout=0.3)
+    threads = [threading.Thread(target=session.stop) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+        assert not thread.is_alive()
+    exit_ = session.wait()
+    assert exit_.error == "stopped by the runner"
+    assert exit_.stop_reason == "cancelled"
+    assert not exit_.ok
+    assert len(run.sent("session/cancel")) == 1
+    session.stop()
+    assert session.wait() is exit_
+    assert not alive(run.record["pid"])
+
+
+def test_stop_after_the_end_changes_nothing(run):
+    session = run.adapter.start(run.spec({}))
+    exit_ = session.wait()
+    session.stop()
+    assert session.wait() is exit_
+    assert exit_.ok
+
+
+def test_stop_ends_a_harness_that_no_longer_reads(run, monkeypatch):
+    monkeypatch.setattr(acp_adapter, "STOP_TIMEOUT_SECONDS", 0.2)
+    session = run.adapter.start(run.spec({"deaf": True}, prompt="x" * 2_000_000))
+    stopper = threading.Thread(target=session.stop, daemon=True)
+    stopper.start()
+    stopper.join(20)
+    assert not stopper.is_alive()
+    assert "stopped by the runner" in session.wait().error
+    assert not alive(run.record["pid"])
+
+
+def test_an_interrupted_wait_stops_the_harness(run):
+    session = run.adapter.start(run.spec({"wait_cancel": True}))
+    interrupt = threading.Timer(
+        0.3, signal.pthread_kill, (threading.main_thread().ident, signal.SIGINT)
+    )
+    interrupt.start()
+    with pytest.raises(KeyboardInterrupt):
+        session.wait()
+    assert not alive(run.record["pid"])
+    assert session.wait().error == "stopped by the runner"
+
+
+def test_the_harness_leads_no_group_the_terminal_signals(run):
+    session = run.adapter.start(run.spec({"wait_cancel": True}))
+    try:
+        assert os.getpgid(run.record["pid"]) != os.getpgid(0)
+    finally:
+        session.stop()
+
+
+def test_a_group_is_signalled_only_while_its_leader_is_unreaped(monkeypatch):
+    signalled = []
+    killpg = os.killpg
+
+    def checked(pgid, number):
+        signalled.append(pgid)
+        os.kill(pgid, 0)  # raises once the leader is reaped
+        killpg(pgid, number)
+
+    monkeypatch.setattr(process_group.os, "killpg", checked)
+
+    async def body():
+        async with process_group.spawn_in_group(
+            ["true"], env=os.environ, cwd=Path.cwd(), limit=1000
+        ) as process:
+            assert await asyncio.wait_for(process.wait(), 10) == 0
+
+    asyncio.run(body())
+    assert len(signalled) == 3
+    assert len(set(signalled)) == 1
 
 
 def test_one_prompt_per_session(run):
@@ -388,12 +685,58 @@ def test_harnesses_that_would_not_ask_are_refused():
     assert adapter_for("claude").name == "claude"
 
 
-# ── the real CLI, opt-in ──────────────────────────────────────────────────
+# ── the real CLI ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(shutil.which("opencode") is None, reason="needs opencode")
+def test_real_opencode_resolves_the_rules_that_were_set(tmp_path, monkeypatch):
+    """Without a model: the home has no credentials and no prompt is sent."""
+    home, worktree = tmp_path / "home", tmp_path / "wt"
+    config = home / ".config" / "opencode"
+    config.mkdir(parents=True)
+    # Without this OpenCode installs its plugin package into the config
+    # directory first.
+    locked = {"dependencies": {"@opencode-ai/plugin": "*"}}
+    (config / "node_modules").mkdir()
+    (config / "package.json").write_text(json.dumps(locked))
+    (config / "package-lock.json").write_text(json.dumps({"packages": {"": locked}}))
+    # The user's own looser rules, which come before the session's.
+    loose = {"permission": {"task": "allow", "lsp": "allow", "bash": "allow"}}
+    (config / "opencode.json").write_text(json.dumps(loose))
+    worktree.mkdir()
+    for name in ("CONFIG", "DATA", "STATE", "CACHE"):
+        monkeypatch.delenv(f"XDG_{name}_HOME", raising=False)
+    spec = SessionSpec(
+        prompt="unused",
+        cwd=worktree,
+        event_log=tmp_path / "s.jsonl",
+        model="opencode/big-pickle",
+        env={
+            "HOME": str(home),
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
+        },
+    )
+
+    def verify(**config):
+        env = {**opencode.environment(spec), **config}
+        return opencode.verify(
+            ["opencode", "acp"], spec, agent_environ({**spec.env, **env}, ())
+        )
+
+    asyncio.run(verify())
+    set_ = json.loads(opencode.environment(spec)["OPENCODE_CONFIG_CONTENT"])
+    set_["agent"][opencode.AGENT]["permission"]["lsp"] = "allow"
+    with pytest.raises(AcpStartError, match="not the ones witan set"):
+        asyncio.run(verify(OPENCODE_CONFIG_CONTENT=json.dumps(set_)))
 
 
 @pytest.mark.skipif(
-    not os.environ.get("WITAN_HARNESS_LIVE") or shutil.which("opencode") is None,
-    reason="runs opencode against a model; set WITAN_HARNESS_LIVE=1",
+    not os.environ.get("WITAN_HARNESS_LIVE")
+    or not os.environ.get("WITAN_HARNESS_LIVE_OPENCODE_MODEL")
+    or shutil.which("opencode") is None,
+    reason="sends prompts to a model; set WITAN_HARNESS_LIVE=1 and "
+    "WITAN_HARNESS_LIVE_OPENCODE_MODEL=provider/model",
 )
 def test_live_opencode(tmp_path):
     worktree = tmp_path / "wt"
@@ -406,7 +749,7 @@ def test_live_opencode(tmp_path):
             prompt=prompt,
             cwd=worktree,
             event_log=tmp_path / "s.jsonl",
-            model=os.environ.get("WITAN_HARNESS_LIVE_OPENCODE_MODEL"),
+            model=os.environ["WITAN_HARNESS_LIVE_OPENCODE_MODEL"],
             # Its credentials and database live in the real home, which the
             # test environment hides.
             env={"HOME": str(REAL_HOME)},
