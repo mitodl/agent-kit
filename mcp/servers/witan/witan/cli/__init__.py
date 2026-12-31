@@ -22,6 +22,7 @@ from .. import config as cfg_module
 # Import submodules to trigger @app.command / @*_app.command registrations.
 from . import (
     auth,  # noqa: F401
+    fanout,  # noqa: F401
     graph,  # noqa: F401
     hooks,  # noqa: F401
     journal,  # noqa: F401
@@ -427,8 +428,8 @@ def _launcher(
     output_format:
         txt | json | toml | yaml.
         Applies to tasks, task <slug>, projects, project status, project
-        tasks, session list, memory, memory import, traces, scan, target list,
-        and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT.
+        tasks, fanout review, session list, memory, memory import, traces, scan,
+        target list, and mounted witan-code tables. Env: WITAN_OUTPUT_FORMAT.
     target:
         Which deployment to talk to.
         Names a [targets.<name>] block, and applies to every command — `witan
