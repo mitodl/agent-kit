@@ -78,6 +78,8 @@ _GH_TIMEOUT_SECONDS = 60
 _PR_CHECK_CHARS = 20_000
 _PR_SUMMARY_CHARS = 10_000
 _COMMENT_CHECK_CHARS = 2_000
+# One page, GitHub's largest. A longer task asks the person to confirm.
+_HISTORY_COMMITS = 100
 # The graph stores milliseconds, so this is the next instant after a stamp.
 _NEXT_STAMP = timedelta(milliseconds=1)
 
@@ -265,7 +267,10 @@ def _pr_covers(task: dict[str, Any], pr: dict[str, Any]) -> bool:
 
 
 def _covering_pr(task: dict[str, Any]) -> dict[str, Any] | None:
-    """This outcome's pull request in the task's repo, linked on it or not."""
+    """This outcome's pull request in the task's repo, linked on it or not.
+
+    The linked one if there are several, then an open one.
+    """
     rows = json.loads(
         _gh(
             "pr",
@@ -274,12 +279,14 @@ def _covering_pr(task: dict[str, Any]) -> dict[str, Any] | None:
             f"--head={task['outcome_branch']}",
             "--state=all",
             "--limit=100",
-            "--json=url,state,headRefName,mergedAt,isCrossRepository",
+            "--json=url,state,headRefName,headRefOid,mergedAt,isCrossRepository",
         )
     )
     covering = [r for r in rows if _pr_covers(task, r)]
-    return next((r for r in covering if r["state"] == "OPEN"), None) or next(
-        iter(covering), None
+    return max(
+        covering,
+        key=lambda r: (_is_linked(task, r), r["state"] == "OPEN"),
+        default=None,
     )
 
 
@@ -300,14 +307,32 @@ def _remote_head(repo: str, branch: str) -> str:
     ).strip()
 
 
-def _is_reviewed_commit(task: dict[str, Any], head: str) -> bool:
-    """Whether ``head`` is the last commit the outcome recorded.
+def _is_reviewed_commit(repo: str, task: dict[str, Any], head: str) -> bool:
+    """Whether ``head`` is a commit the outcome recorded, on top of all the others.
 
-    A worker may record short hashes; under seven characters is not enough to
-    say which commit it meant.
+    Nothing says which order a worker records them in. A name that is not at
+    least seven hex digits does not say which commit it meant, and neither does
+    a history that cannot be read.
     """
-    last = task["outcome_commits"][-1].lower()
-    return len(last) >= 7 and head.lower().startswith(last)
+    recorded = [c.lower() for c in task["outcome_commits"]]
+    if not all(re.fullmatch(r"[0-9a-f]{7,40}", c) for c in recorded):
+        return False
+    others = [c for c in recorded if not head.startswith(c)]
+    if len(others) == len(recorded):
+        return False
+    if not others:
+        return True
+    try:
+        history = json.loads(
+            _gh(
+                "api",
+                f"repos/{repo}/commits?sha={head}&per_page={_HISTORY_COMMITS}",
+                "--jq=[.[].sha]",
+            )
+        )
+    except ReviewError:
+        return False
+    return all(any(sha.startswith(c) for sha in history) for c in others)
 
 
 def _tail(value: str, limit: int) -> str:
@@ -580,12 +605,19 @@ def _comment(s: Any, task: dict[str, Any], body: str) -> None:
 
 
 def _availability(s: Any, task: dict[str, Any]) -> str:
-    """Whether a released ``task`` can be picked up, or what still holds it."""
-    waiting_on = [
-        slug
-        for slug in task.get("blocked_by") or []
-        if (blocker := _get(s, slug)) and blocker["status"] != "closed"
-    ]
+    """Whether a released ``task`` can be picked up, or what still holds it.
+
+    A failed read is part of the answer: the release has landed by now.
+    """
+    try:
+        waiting_on = [
+            slug
+            for slug in task.get("blocked_by") or []
+            if (blocker := _call(s.task_get, f"could not read {slug}", slug=slug))
+            and blocker["status"] != "closed"
+        ]
+    except ReviewError as exc:
+        return f"done, but whether anything still blocks it is unknown ({exc})"
     if waiting_on:
         return f"it still waits on {', '.join(waiting_on)}"
     return "it is ready work"
@@ -659,7 +691,7 @@ def _create_pr(task: dict[str, Any], repo: str, branch: str, title: str) -> str:
     )
 
 
-def approve(s: Any, item: Item, title: str, *, head: str) -> str:
+def approve(s: Any, item: Item, title: str, *, head: str | None) -> str:
     """Open the pull request for ``item``'s branch and point the task at it.
 
     Approving again after a failure picks up where it stopped: this outcome's
@@ -667,7 +699,7 @@ def approve(s: Any, item: Item, title: str, *, head: str) -> str:
 
     :param title: The pull request's title.
     :param head: The commit the person agreed to open. The branch still has to
-        be at it.
+        be at it. ``None`` when they agreed to link an existing pull request.
     :returns: What happened, for the person.
     :rtype: str
     :raises ReviewError: when a step did not complete.
@@ -680,6 +712,11 @@ def approve(s: Any, item: Item, title: str, *, head: str) -> str:
         return f"{slug} was already approved: {pr['url']} ({pr['state'].lower()})."
     if pr is not None:
         url, verb = pr["url"], "Reused the pull request"
+    elif head is None:
+        raise ReviewError(
+            f"the pull request you agreed to link on {slug} no longer covers it; "
+            "nothing was written"
+        )
     else:
         now = _remote_head(repo, branch)
         if now != head:
@@ -707,6 +744,14 @@ def approve(s: Any, item: Item, title: str, *, head: str) -> str:
         _comment(s, current, note)
     except ReviewError as exc:
         raise ReviewError(f"{unlinked}: {exc}. {again}") from exc
+
+    # `if_no_outcome_since` refuses a newer outcome, but a reject leaves none,
+    # so noticing one rests on this re-read, with nothing between it and the
+    # update. A window remains: a reject that lands between this read and the
+    # update's own leaves the requeued task pointing at the pull request.
+    current = _clean(_call(s.task_get, f"{unlinked}. {again}", slug=slug))
+    if (changed := _changed(item, current)) is not None:
+        raise ReviewError(f"{unlinked}: {changed}. Close the pull request if unwanted")
     after = parse_timestamp(task["outcome_set_at"]) + _NEXT_STAMP
     try:
         result = _fn(s.task_update)(
@@ -797,16 +842,26 @@ def _confirm_and_approve(s: Any, item: Item) -> str | None:
     """Show what would be published and do it; ``None`` when the person declines."""
     task = item.task
     repo, branch = _github_repo(task), _approvable_branch(task)
-    head = _remote_head(repo, branch)
-    if not _is_reviewed_commit(task, head):
+    # Before the branch, which is often deleted once its pull request merges.
+    pr = _covering_pr(task)
+    head = pr["headRefOid"] if pr else _remote_head(repo, branch)
+    if not _is_reviewed_commit(repo, task, head):
         console.print(
-            f"[yellow]{esc(branch)} is at {esc(head)}, but the last commit the "
-            f"worker recorded is {esc(task['outcome_commits'][-1])}. The check "
-            "output above may not describe what would be opened.[/yellow]",
+            f"[yellow]{esc(branch)} is at {esc(head)}, which is not confirmed to be "
+            f"the commits the worker recorded ({esc(', '.join(task['outcome_commits']))}"
+            "). The check output above may not describe what would be opened."
+            "[/yellow]",
             soft_wrap=True,
         )
         if not _yes(f"Go on with {esc(head)} anyway?"):
             return None
+    if pr is not None:
+        if not _yes(
+            f"{esc(pr['url'])} is already {esc(pr['state'].lower())} from "
+            f"{esc(branch)}. Link it on the task?"
+        ):
+            return None
+        return approve(s, item, task["title"], head=None)
     console.print("\n[bold]Pull request body[/bold]")
     console.print(pr_body(task), markup=False, highlight=False)
     title = Prompt.ask("\nTitle", default=task["title"], console=console)

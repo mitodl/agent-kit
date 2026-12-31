@@ -47,14 +47,19 @@ _STUB_GH = textwrap.dedent(
                           if p["headRefName"] == flags["head"]
                           and f"/{flags['repo']}/pull/" in p["url"]
                           and flags["state"] in ("all", p["state"].lower())])
+    elif args[0] == "api" and "/commits?sha=" in args[1]:
+        out = json.dumps(state["history"])
     elif args[0] == "api":
-        out = state["head"]
+        out = state["head"] or ""
+        if not out:
+            print("Not Found (HTTP 404)", file=sys.stderr)
+            code = 1
     elif args[:2] == ["pr", "view"]:
         out = json.dumps(next(p for p in state["prs"] if p["url"] == args[2]))
     elif args[:2] == ["pr", "create"]:
         url = f"https://github.com/{flags['repo']}/pull/{len(state['prs']) + 1}"
         state["prs"].append({"url": url, "headRefName": flags["head"],
-                             "state": "OPEN", "mergedAt": None,
+                             "headRefOid": state["head"], "state": "OPEN", "mergedAt": None,
                              "isCrossRepository": False})
         out = url
     else:
@@ -69,7 +74,9 @@ _STUB_GH = textwrap.dedent(
 class _Gh:
     def __init__(self, path):
         self._path = path
-        self._write({"prs": [], "calls": [], "fail": None, "head": HEAD})
+        self._write(
+            {"prs": [], "calls": [], "fail": None, "head": HEAD, "history": [HEAD]}
+        )
 
     def _write(self, state):
         self._path.write_text(json.dumps(state))
@@ -88,8 +95,12 @@ class _Gh:
     def created(self):
         return [c for c in self._state["calls"] if c["args"][1] == "create"]
 
-    def push(self, sha):
-        self._set(head=sha)
+    def push(self, *shas):
+        """Put the branch at the last of ``shas``, on top of the others."""
+        self._set(head=shas[-1], history=[*reversed(shas)])
+
+    def delete_branch(self):
+        self._set(head=None)
 
     def fail(self, verb):
         self._set(fail=verb)
@@ -98,6 +109,7 @@ class _Gh:
         pr = {
             "url": f"{REPO}/pull/{len(self.prs) + 1}",
             "headRefName": "fanout/x",
+            "headRefOid": HEAD,
             "state": "OPEN",
             "mergedAt": None,
             "isCrossRepository": False,
@@ -467,6 +479,27 @@ def test_a_tool_that_raises_says_what_landed_and_the_walk_goes_on(
 
 
 @requires_omnigraph
+def test_a_requeue_is_reported_done_when_its_blockers_cannot_be_read(
+    server, tools, project
+):
+    slug = _task(server, project, "q", outcome="needs_human", detail="Which?")
+    blocker = server.task_create(title="first", description="x")["slug"]
+    server.task_link(blocker, slug, "blocks")
+
+    def no_blocker(**kwargs):
+        if kwargs["slug"] == blocker:
+            raise RuntimeError("connection lost")
+        return server.task_get(**kwargs)
+
+    item = _only(tools, project)
+    tools.replace["task_get"] = no_blocker
+    message = fanout.requeue(tools, item, Action.ANSWER, "that one")
+    assert message.startswith(f"Answered {slug}")
+    assert "connection lost" in message
+    assert server.task_get(slug)["outcome"] is None
+
+
+@requires_omnigraph
 def test_a_queued_release_is_not_reported_as_done(server, tools, project):
     _task(server, project, "q", outcome="needs_human", detail="Which?")
     tools.replace["task_release"] = lambda **_: {
@@ -694,6 +727,103 @@ def test_a_branch_pushed_to_after_the_confirmation_is_not_opened(
     with pytest.raises(ReviewError, match="moved to"):
         _approve(tools, item)
     assert gh.created() == []
+
+
+@requires_omnigraph
+def test_a_task_rejected_while_its_approval_is_commented_is_not_linked(
+    server, tools, project
+):
+    slug = _ready_for_review(server, project)
+
+    def comment_then_rejected(**kwargs):
+        result = server.task_comment(**kwargs)
+        server.task_release(slug)
+        return result
+
+    item = _only(tools, project)
+    tools.replace["task_comment"] = comment_then_rejected
+    with pytest.raises(ReviewError, match=r"pull/1 is open, but .* changed"):
+        _approve(tools, item)
+    assert server.task_get(slug)["external_uri"] is None
+
+
+@requires_omnigraph
+def test_a_merged_pr_whose_branch_is_gone_can_still_be_linked(
+    server, project, gh, walk
+):
+    slug = _ready_for_review(server, project)
+    url = gh.add_pr(headRefName=f"fanout/{slug}", state="MERGED", mergedAt=FUTURE)
+    gh.delete_branch()
+    walk("approve", "y")
+    assert gh.created() == []
+    assert server.task_get(slug)["external_uri"] == url
+
+
+@requires_omnigraph
+def test_a_linked_merged_pr_is_an_approval_beside_a_second_open_one(
+    server, tools, project, gh
+):
+    slug = _ready_for_review(server, project)
+    branch = f"fanout/{slug}"
+    merged = gh.add_pr(headRefName=branch, state="MERGED", mergedAt=FUTURE)
+    gh.add_pr(headRefName=branch)
+    shown = _only(tools, project)
+    server.task_update(slug, external_uri=merged)
+
+    queue = _queue(tools, project)
+    assert queue.items == []
+    assert [state for _, state in queue.approved] == ["merged"]
+    assert "already approved" in _approve(tools, shown)
+
+
+A, B, C = ("a" * 40, "b" * 40, "c" * 40)
+
+
+@requires_omnigraph
+def test_an_open_pr_at_a_commit_nobody_recorded_warns(
+    server, project, gh, walk, capsys
+):
+    slug = _ready_for_review(server, project)
+    gh.add_pr(headRefName=f"fanout/{slug}", headRefOid=C)
+    walk("approve", "n")
+    assert C in capsys.readouterr().out
+    assert server.task_get(slug)["external_uri"] is None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "pushed", "reviewed"),
+    [
+        ([A], [A], True),
+        ([A, B], [A, B], True),
+        ([B, A], [A, B], True),
+        ([A[:7], B[:12].upper()], [A, B], True),
+        ([A, B], [A, B, C], False),
+        ([A, B], [B], False),
+        ([A[:6]], [A], False),
+        ([B, "main"], [A, B], False),
+    ],
+    ids=[
+        "only commit",
+        "oldest first",
+        "newest first",
+        "abbreviated",
+        "head nobody recorded",
+        "a recorded commit is not in it",
+        "too short to say",
+        "not a hash",
+    ],
+)
+def test_which_heads_count_as_reviewed(gh, recorded, pushed, reviewed):
+    gh.push(*pushed)
+    task = {"outcome_commits": recorded}
+    assert fanout._is_reviewed_commit("test/repo", task, pushed[-1]) is reviewed
+
+
+def test_a_history_that_cannot_be_read_is_not_a_reviewed_one(gh):
+    gh.push(A, B)
+    gh.fail("api")
+    task = {"outcome_commits": [A, B]}
+    assert fanout._is_reviewed_commit("test/repo", task, B) is False
 
 
 @requires_omnigraph
