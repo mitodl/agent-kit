@@ -259,6 +259,15 @@ def _memory_lines(memories: list[dict], subject: str = "this task") -> list[str]
     return lines
 
 
+def one_line(value: object) -> str:
+    """``value`` with any line breaks replaced by spaces, else unchanged.
+
+    For a field a prompt prints on one line: anyone on the team can write one,
+    and a break in it would start a line of the prompt's own.
+    """
+    return " ".join(str(value).splitlines())
+
+
 def _overlap_lines(overlaps: list[dict]) -> list[str]:
     """The in-flight tasks a claim found on the same code, or nothing.
 
@@ -281,7 +290,10 @@ def _overlap_lines(overlaps: list[dict]) -> list[str]:
             if o["symbols"]
             else f"shared files: {', '.join(o['files'])}"
         )
-        lines += [f"  {o['slug']} ({o['assignee']}): {title}", f"    {shared}"]
+        lines += [
+            f"  {o['slug']} ({one_line(o['assignee'])}): {title}",
+            f"    {one_line(shared)}",
+        ]
     return lines
 
 
@@ -337,8 +349,10 @@ def assignment_lines(
         lead,
         "",
         f"Task:     {t['slug']}",
-        f"Title:    {t.get('title', '')}",
-        f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}",
+        f"Title:    {one_line(t.get('title', ''))}",
+        one_line(
+            f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}"
+        ),
     ]
     for label, key in (
         ("Repo", "repo"),
@@ -346,10 +360,10 @@ def assignment_lines(
         ("Reference", "external_uri"),
     ):
         if t.get(key):
-            lines.append(f"{label}:{' ' * (10 - len(label))}{t[key]}")
+            lines.append(f"{label}:{' ' * (10 - len(label))}{one_line(t[key])}")
     if t.get("symbol_refs"):
         lines.append(
-            f"Symbols:  {', '.join(t['symbol_refs'])}  (use the code_* tools to inspect)"
+            f"Symbols:  {one_line(', '.join(t['symbol_refs']))}  (use the code_* tools to inspect)"
         )
     return [
         *lines,
