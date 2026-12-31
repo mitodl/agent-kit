@@ -9,5 +9,7 @@
 
 - A failing `python -m witan_code.github_app` logs the error without a
   traceback, so credentials do not reach the job log.
-- Refusals of a repository URI or API URL do not echo credentials in them.
+- Refusals of a repository URI or API URL do not echo credentials in them. The
+  CI indexer's script names a non-canonical repository URI by its position in
+  the list.
 - An API URL with userinfo is refused, including by `--check`.

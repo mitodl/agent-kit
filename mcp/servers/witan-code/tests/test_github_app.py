@@ -260,6 +260,8 @@ def test_an_echoed_token_is_redacted_from_a_failed_lookup():
         "https://bob:s3cret\uff20github.com/o/n",
         "bob:s3cret\uff20github.com/o/n",
         "https://[s3cret/o/n",
+        "https://github.com/s3cret/o/n",
+        "http://github.com/s3cret/n",
     ],
 )
 def test_repo_owner_name_refuses_without_echoing_credentials(uri):

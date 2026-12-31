@@ -154,8 +154,20 @@ failed=0
 # for` line. Cheap to carry, and it is the difference between a summary that
 # ends the investigation and one that starts it.
 failed_repos=""
+position=0
 
 for repo in ${WITAN_CODE_CI_REPOS}; do
+    # A URI that is not plainly canonical may hold a credential, so the log
+    # names it by its position in the list.
+    position=$((position + 1))
+    if printf '%s\n' "${repo}" | grep -Eqx \
+        'https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?'
+    then
+        label="${repo}"
+    else
+        label="#${position}(URI not shown)"
+    fi
+
     # One checkout at a time, reusing the same path: holding every repo at once
     # would need disk proportional to the whole fleet, and the graph — not the
     # working tree — is what the run produces.
@@ -170,9 +182,9 @@ for repo in ${WITAN_CODE_CI_REPOS}; do
     # call against the cost of cloning and parsing a repo is nothing.
     if [ "${github_app}" = "1" ]; then
         if ! WITAN_CODE_GH_TOKEN="$(python -m witan_code.github_app)"; then
-            echo "witan-ci-index: could not mint a token for ${repo}" >&2
+            echo "witan-ci-index: could not mint a token for ${label}" >&2
             failed=$((failed + 1))
-            failed_repos="${failed_repos} ${repo}"
+            failed_repos="${failed_repos} ${label}"
             continue
         fi
         export WITAN_CODE_GH_TOKEN
@@ -209,28 +221,28 @@ for repo in ${WITAN_CODE_CI_REPOS}; do
             # Deliberately not "assume public and carry on": the question went
             # unanswered, and the failure mode of guessing is the one this
             # guard exists to prevent.
-            echo "witan-ci-index: could not determine whether ${repo} is" \
+            echo "witan-ci-index: could not determine whether ${label} is" \
                  "private; refusing to index it" >&2
             failed=$((failed + 1))
-            failed_repos="${failed_repos} ${repo}"
+            failed_repos="${failed_repos} ${label}"
             continue
         fi
         if [ "${visibility}" = "private" ]; then
-            echo "witan-ci-index: refusing to index private repo ${repo} into" \
+            echo "witan-ci-index: refusing to index private repo ${label} into" \
                  "a shared graph: code graphs have no per-repo read scoping," \
                  "so every witan user would be able to read it. Set" \
                  "WITAN_CODE_CI_ALLOW_PRIVATE_REPOS=1 to accept that." >&2
             failed=$((failed + 1))
-            failed_repos="${failed_repos} ${repo}"
+            failed_repos="${failed_repos} ${label}"
             continue
         fi
     fi
 
-    echo "witan-ci-index: cloning ${repo}"
+    echo "witan-ci-index: cloning ${label}"
     if ! git clone --quiet --depth 1 --no-tags "${repo}" "${checkout}"; then
-        echo "witan-ci-index: clone failed for ${repo}" >&2
+        echo "witan-ci-index: clone failed for ${label}" >&2
         failed=$((failed + 1))
-        failed_repos="${failed_repos} ${repo}"
+        failed_repos="${failed_repos} ${label}"
         continue
     fi
 
@@ -243,17 +255,17 @@ for repo in ${WITAN_CODE_CI_REPOS}; do
     # untouched and no error to explain it. Non-fatal, because the fallback is
     # still right for the repos it covers.
     if ! git -C "${checkout}" remote set-head origin --auto >/dev/null 2>&1; then
-        echo "witan-ci-index: could not resolve origin/HEAD for ${repo};" \
+        echo "witan-ci-index: could not resolve origin/HEAD for ${label};" \
              "falling back to main/master detection" >&2
     fi
 
-    echo "witan-ci-index: indexing ${repo}"
+    echo "witan-ci-index: indexing ${label}"
     if (cd "${checkout}" && witan code index .); then
         indexed=$((indexed + 1))
     else
-        echo "witan-ci-index: index failed for ${repo}" >&2
+        echo "witan-ci-index: index failed for ${label}" >&2
         failed=$((failed + 1))
-        failed_repos="${failed_repos} ${repo}"
+        failed_repos="${failed_repos} ${label}"
     fi
 done
 

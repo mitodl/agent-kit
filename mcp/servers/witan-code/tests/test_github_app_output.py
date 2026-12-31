@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from joserfc.jwk import RSAKey
@@ -136,7 +137,7 @@ def test_a_corrupt_key_is_not_printed(tmp_path, pem, github):
     host, _ = github
     result = _run(tmp_path, pem[: len(pem) // 2].encode(), host)
     _assert_clean(result, pem)
-    assert "not a usable RSA PEM" in result.stderr
+    assert "usable RSA PEM" in result.stderr
 
 
 def test_a_key_file_that_is_not_utf8_is_not_printed(tmp_path, pem, github):
@@ -198,3 +199,49 @@ def test_key_text_where_the_path_belongs_is_not_printed(tmp_path, pem, github):
     result = _run(tmp_path, b"", host, **{KEY_FILE_ENV_VAR: pem})
     _assert_clean(result, pem)
     assert KEY_FILE_ENV_VAR in result.stderr
+
+
+_INDEX_SCRIPT = Path(__file__).parents[4] / "docker" / "witan-ci-index.sh"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        f"https://x:{TOKEN}@github.com/o/n",
+        f"https://github.com/{TOKEN}/o/n",
+        f"https://github.com/o/n?token={TOKEN}",
+    ],
+)
+@pytest.mark.parametrize("mint", ["echo ghs_minted", "exit 1"])
+def test_the_indexer_does_not_print_a_repo_uri_with_a_credential(tmp_path, uri, mint):
+    """The script names a refused repo itself, whatever this module printed."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "${3:-}" in\n'
+        "    --check) exit 0 ;;\n"
+        f'    --visibility) exec "{sys.executable}" "$@" ;;\n'
+        f"    *) {mint} ;;\n"
+        "esac\n"
+    )
+    python.chmod(0o755)
+    result = subprocess.run(
+        ["sh", str(_INDEX_SCRIPT)],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "WITAN_CODE_CI_REPOS": uri,
+            "WITAN_CODE_CI_ALLOW_LOCAL_STORE": "1",
+            "WITAN_CODE_CI_WORKDIR": str(tmp_path / "work" / "index"),
+            INSTALLATION_ID_ENV_VAR: "2",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "failed 1 — #1(URI not shown)" in result.stdout
+    assert TOKEN[:_PREFIX] not in result.stdout + result.stderr

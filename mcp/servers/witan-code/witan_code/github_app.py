@@ -178,7 +178,6 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
             f"it (not shown, it may carry a credential); {expected}"
         )
     shown = "a URI (not shown)" if "?" in repo or "#" in repo else repr(repo)
-    unreadable = f"Cannot read an owner and repository name out of {shown}; {expected}"
     try:
         split = urlsplit(repo.strip())
     except ValueError:
@@ -189,7 +188,11 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
     path = split.path.removesuffix(".git")
     parts = [component for component in path.split("/") if component]
     if split.scheme != "https" or len(parts) != 2:  # owner and name
-        raise GitHubAppError(unreadable)
+        # The path is not shown: any segment of it may be a credential.
+        raise GitHubAppError(
+            "Cannot read an owner and repository name out of a URI (path not "
+            f"shown) at {safe_url(repo)}; {expected}"
+        )
     if split.netloc.lower() != expected_host:
         raise GitHubAppError(
             f"Refusing to check {shown} against {safe_url(api_url)}: that API answers "
