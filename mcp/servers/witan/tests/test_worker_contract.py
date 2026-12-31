@@ -626,7 +626,12 @@ def test_a_crash_comment_names_no_identity(server):
 
 
 @requires_omnigraph
-def test_the_prompt_renders_from_records_the_graph_returns(server):
+def test_the_prompt_renders_from_records_the_graph_returns(server, monkeypatch):
+    from witan import server as srv
+
+    # The server's config is read once per process, so its author depends on
+    # which test loaded it first.
+    monkeypatch.setattr(srv, "_current_author", lambda: "alice")
     project_slug = server.workflow_project_create(
         title="P",
         description="d",
@@ -650,7 +655,7 @@ def test_the_prompt_renders_from_records_the_graph_returns(server):
         overlaps=granted["overlaps"],
     )
 
-    assert "Pre-authorized by the project author (pytest)" in prompt
+    assert "Pre-authorized by the project author (alice)" in prompt
     assert "  - deploy to QA" in prompt
     assert "  - the region" in prompt
     assert "Fan-out worker exited without recording an outcome" in prompt
