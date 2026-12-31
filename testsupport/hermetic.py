@@ -97,6 +97,8 @@ _CLEARED = (
     "WITAN_CODE_GITHUB_APP_KEY_FILE",
     "WITAN_CODE_GITHUB_API_URL",
     "WITAN_CODE_GH_TOKEN",
+    # Set, it skips the indexer's visibility check and goes on to clone.
+    "WITAN_CODE_CI_ALLOW_PRIVATE_REPOS",
     "WITAN_REPO",
     "WITAN_AGENT",
     "WITAN_MODEL",
