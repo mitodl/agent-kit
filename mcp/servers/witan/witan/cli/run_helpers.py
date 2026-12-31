@@ -313,6 +313,58 @@ def _lease_note(claim: dict) -> str:
     return f", lease {_lease_length(lease)}" if lease is not None else ""
 
 
+def assignment_lines(
+    t: dict,
+    *,
+    lead: str,
+    memories: list[dict] | None = None,
+    overlaps: list[dict] | None = None,
+) -> list[str]:
+    """What a task prompt says about the task itself, before how to work it.
+
+    Separate from the claim and closing instructions because those differ by
+    who runs the agent: ``witan task run`` tells it to renew and close, and a
+    fan-out worker (:mod:`witan.worker_contract`) must do neither.
+
+    :param t: The task record.
+    :param lead: The prompt's first line.
+    :param memories: Memories to show, in ``task_claim``'s shape.
+    :param overlaps: In-flight tasks sharing a symbol with this one.
+    :returns: The prompt's opening lines.
+    :rtype: list[str]
+    """
+    lines = [
+        lead,
+        "",
+        f"Task:     {t['slug']}",
+        f"Title:    {t.get('title', '')}",
+        f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}",
+    ]
+    for label, key in (
+        ("Repo", "repo"),
+        ("Project", "project_slug"),
+        ("Reference", "external_uri"),
+    ):
+        if t.get(key):
+            lines.append(f"{label}:{' ' * (10 - len(label))}{t[key]}")
+    if t.get("symbol_refs"):
+        lines.append(
+            f"Symbols:  {', '.join(t['symbol_refs'])}  (use the code_* tools to inspect)"
+        )
+    return [
+        *lines,
+        "",
+        "Description:",
+        t.get("description") or "(none)",
+        *_memory_lines(memories or []),
+        *_overlap_lines(overlaps or []),
+    ]
+
+
+def follow_up_line(slug: str) -> str:
+    return f'File any follow-up work with task_create(discovered_from=["{slug}"], ...).'
+
+
 def _run_prompt(
     t: dict,
     *,
@@ -333,24 +385,6 @@ def _run_prompt(
     :returns: The prompt text.
     :rtype: str
     """
-    lines = [
-        "Work on this task from the witan task graph and see it through to completion.",
-        "",
-        f"Task:     {t['slug']}",
-        f"Title:    {t.get('title', '')}",
-        f"Type:     {t.get('type')}    Priority: {t.get('priority')}    Status: {t.get('status')}",
-    ]
-    for label, key in (
-        ("Repo", "repo"),
-        ("Project", "project_slug"),
-        ("Reference", "external_uri"),
-    ):
-        if t.get(key):
-            lines.append(f"{label}:{' ' * (10 - len(label))}{t[key]}")
-    if t.get("symbol_refs"):
-        lines.append(
-            f"Symbols:  {', '.join(t['symbol_refs'])}  (use the code_* tools to inspect)"
-        )
     # Say which it is rather than instructing unconditionally: `witan task run`
     # claims before launching, so telling that agent to claim again would have
     # it re-take a lease it already holds, and telling it nothing would leave a
@@ -379,17 +413,21 @@ def _run_prompt(
         if claimed
         else f'This task is NOT claimed. Claim it before you start: task_claim(slug="{t["slug"]}").'
     )
-    lines += [
-        "",
-        "Description:",
-        t.get("description") or "(none)",
-        *_memory_lines(memories or []),
-        *_overlap_lines(overlaps or []),
+    lines = [
+        *assignment_lines(
+            t,
+            lead=(
+                "Work on this task from the witan task graph and see it through "
+                "to completion."
+            ),
+            memories=memories,
+            overlaps=overlaps,
+        ),
         "",
         held,
         (
             f'When complete, close it: task_close(slug="{t["slug"]}", resolution="<what you did>"). '
-            f'File any follow-up work with task_create(discovered_from=["{t["slug"]}"], ...).'
+            f"{follow_up_line(t['slug'])}"
         ),
     ]
     return "\n".join(lines)
