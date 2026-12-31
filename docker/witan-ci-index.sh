@@ -157,11 +157,15 @@ failed_repos=""
 position=0
 
 for repo in ${WITAN_CODE_CI_REPOS}; do
-    # A URI that is not plainly canonical may hold a credential, so the log
-    # names it by its position in the list.
+    # A URI that is not plainly canonical, or has something shaped like a
+    # GitHub token in it, may hold a credential, so the log names it by its
+    # position in the list. The token pattern is `_TOKEN_SHAPE` in
+    # witan_code/github_app.py.
     position=$((position + 1))
     if printf '%s\n' "${repo}" | grep -Eqx \
-        'https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?'
+        'https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?' &&
+        ! printf '%s\n' "${repo}" | grep -Eq \
+            '(^|[^A-Za-z0-9])((gh[pousr]|github_pat)_[A-Za-z0-9_.-]{20,}|[0-9a-f]{40}([^A-Za-z0-9]|$))'
     then
         label="${repo}"
     else

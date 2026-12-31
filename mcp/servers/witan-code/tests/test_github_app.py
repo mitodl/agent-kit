@@ -271,6 +271,27 @@ def test_repo_owner_name_refuses_without_echoing_credentials(uri):
 
 
 @pytest.mark.parametrize(
+    "token",
+    [
+        *(f"{kind}_{'a1B2' * 9}" for kind in ("ghp", "gho", "ghu", "ghs", "ghr")),
+        f"ghs_123_eyJ{'a1B2' * 9}.{'a1B2' * 9}.x-y_z",
+        f"github_pat_{'a1B2' * 9}",
+        "0123456789" * 4,
+    ],
+)
+@pytest.mark.parametrize("uri", ["{}/{}/n", "{}/o/{}", "{}/o/{}.git"])
+def test_a_token_in_place_of_an_owner_or_name_is_refused(uri, token):
+    with pytest.raises(GitHubAppError, match="looks like a GitHub token") as caught:
+        repo_owner_name(uri.format("https://github.com", token))
+    assert token not in str(caught.value)
+
+
+@pytest.mark.parametrize("name", ["ghs_tools", "laughs_and_more_words_than_twenty"])
+def test_a_name_that_only_resembles_a_token_is_accepted(name):
+    assert repo_owner_name(f"https://github.com/o/{name}") == ("o", name)
+
+
+@pytest.mark.parametrize(
     "api_url",
     [
         "https://user:s3cret@ghe.example/api/v3",

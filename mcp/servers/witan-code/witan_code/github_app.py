@@ -66,6 +66,7 @@ rather than a missing mount here.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unicodedata
 from typing import TYPE_CHECKING
@@ -126,6 +127,13 @@ API_URL_ENV_VAR = "WITAN_CODE_GITHUB_API_URL"
 # between one API call per repo and three (a JWT exchange plus the lookup).
 GH_TOKEN_ENV_VAR = "WITAN_CODE_GH_TOKEN"
 
+# A GitHub token, wherever it was pasted. Keep in step with the pattern in
+# docker/witan-ci-index.sh.
+_TOKEN_SHAPE = re.compile(
+    r"(^|[^A-Za-z0-9])((gh[pousr]|github_pat)_[A-Za-z0-9_.-]{20,}"
+    r"|[0-9a-f]{40}([^A-Za-z0-9]|$))"
+)
+
 _HTTP_TIMEOUT = 15
 _HTTP_OK = 200
 
@@ -176,6 +184,11 @@ def repo_owner_name(repo: str, *, api_url: str = GITHUB_API_URL) -> tuple[str, s
         raise GitHubAppError(
             "Cannot read an owner and repository name out of a URI with `@` in "
             f"it (not shown, it may carry a credential); {expected}"
+        )
+    if _TOKEN_SHAPE.search(repo):
+        raise GitHubAppError(
+            "Refusing a repository URI with what looks like a GitHub token in it "
+            f"(not shown); {expected}"
         )
     shown = "a URI (not shown)" if "?" in repo or "#" in repo else repr(repo)
     try:

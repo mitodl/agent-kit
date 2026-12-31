@@ -11,5 +11,5 @@
   traceback, so credentials do not reach the job log.
 - Refusals of a repository URI or API URL do not echo credentials in them. The
   CI indexer's script names a non-canonical repository URI by its position in
-  the list.
+  the list. A URI with something shaped like a GitHub token in it is refused.
 - An API URL with userinfo is refused, including by `--check`.

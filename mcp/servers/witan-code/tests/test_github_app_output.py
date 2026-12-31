@@ -204,17 +204,7 @@ def test_key_text_where_the_path_belongs_is_not_printed(tmp_path, pem, github):
 _INDEX_SCRIPT = Path(__file__).parents[4] / "docker" / "witan-ci-index.sh"
 
 
-@pytest.mark.parametrize(
-    "uri",
-    [
-        f"https://x:{TOKEN}@github.com/o/n",
-        f"https://github.com/{TOKEN}/o/n",
-        f"https://github.com/o/n?token={TOKEN}",
-    ],
-)
-@pytest.mark.parametrize("mint", ["echo ghs_minted", "exit 1"])
-def test_the_indexer_does_not_print_a_repo_uri_with_a_credential(tmp_path, uri, mint):
-    """The script names a refused repo itself, whatever this module printed."""
+def _index(tmp_path, uri: str, mint: str) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     python = bin_dir / "python"
@@ -227,7 +217,7 @@ def test_the_indexer_does_not_print_a_repo_uri_with_a_credential(tmp_path, uri, 
         "esac\n"
     )
     python.chmod(0o755)
-    result = subprocess.run(
+    return subprocess.run(
         ["sh", str(_INDEX_SCRIPT)],
         env={
             **os.environ,
@@ -242,6 +232,31 @@ def test_the_indexer_does_not_print_a_repo_uri_with_a_credential(tmp_path, uri, 
         text=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        f"https://x:{TOKEN}@github.com/o/n",
+        f"https://github.com/{TOKEN}/o/n",
+        f"https://github.com/o/n?token={TOKEN}",
+        f"https://github.com/{TOKEN}/n",
+        f"https://github.com/o/{TOKEN}",
+        f"https://github.com/o/github_pat_{TOKEN}",
+        f"https://github.com/{'0123456789' * 4}/n",
+    ],
+)
+@pytest.mark.parametrize("mint", ["echo ghs_minted", "exit 1"])
+def test_the_indexer_does_not_print_a_repo_uri_with_a_credential(tmp_path, uri, mint):
+    """The script names a refused repo itself, whatever this module printed."""
+    result = _index(tmp_path, uri, mint)
     assert result.returncode == 1
     assert "failed 1 — #1(URI not shown)" in result.stdout
-    assert TOKEN[:_PREFIX] not in result.stdout + result.stderr
+    printed = result.stdout + result.stderr
+    assert TOKEN[:_PREFIX] not in printed
+    assert "0123456789" * 2 not in printed
+
+
+def test_the_indexer_names_an_ordinary_repo(tmp_path):
+    result = _index(tmp_path, "https://github.com/o/n", "exit 1")
+    assert "failed 1 — https://github.com/o/n" in result.stdout
