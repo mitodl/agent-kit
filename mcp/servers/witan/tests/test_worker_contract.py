@@ -668,11 +668,16 @@ def test_a_crash_comment_fits_the_next_prompt_with_the_end_of_stderr(server, std
 
 
 @requires_omnigraph
-def test_a_crash_comment_names_no_identity(server):
+def test_a_crash_comment_names_no_identity(server, monkeypatch):
     """Its slug is made from its text and is permanent, so an email in the text
     would be in the graph's keys for good."""
+    from witan import server as srv
+
+    # Not the login name, which the comment's hostname can contain.
+    identity = "alice@example.org"
+    monkeypatch.setattr(srv, "_current_author", lambda: identity)
     claim = _claimed(server)
-    identity = claim.holder.partition("#")[0]
+    assert claim.holder.partition("#")[0] == identity
     _finish(server, claim)
 
     (comment,) = server.task_get(claim.slug)["comments"]
